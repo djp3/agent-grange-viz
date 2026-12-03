@@ -38,8 +38,11 @@ info:
       how (R9.15).
     - **JSON only**, compact UTF-8. Errors are `{"error": "..."}`. A method a route does not
       accept is refused with 405.
-    - **Nothing on disk, no history.** What the agreed routes serve is counted in memory and
-      starts from zero at each start.
+    - **Nothing on disk, no history.** What the grange counts itself for the agreed routes
+      (the exchange ledgers, the refusals, the last ping kept for each device) is held in
+      memory only and begins again at each start of the grange. What `/v1/tailnet` relays
+      from the sidecar is the sidecar's own: its byte counts run from when the sidecar
+      started, and a restart of the grange alone does not reset them.
     - **Ages, not timestamps.** Every `*_age_s`, `*_for_s` and `*_left_s` field is seconds as
       of the moment the response is built (R5.19), on the serving grange's monotonic clock.
       In `/v1/tailnet` an age includes the age of the daemon read it was built from (R5.26).
