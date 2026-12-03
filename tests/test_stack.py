@@ -377,6 +377,30 @@ def test_without_the_tailnet_route_the_sidecars_rows_are_not_known_and_break_not
     assert "has not answered" not in stack.diagnosis(stack.build(snap), snap, 400).plain
 
 
+def test_a_sidecar_the_grange_cannot_reach_is_not_drawn_as_live_in_the_tailnet_panel():
+    """The grange still answers then, with the devices it read last (R5.26). They are no paths
+    in use now, and a health list that was empty then says nothing of now."""
+    alice, bob = healthy("alice"), healthy("bob")
+    bob.tailnet = Tailnet(online=True, path="derp", relay="headscale", rtt_ms=140.0, handshake_age=30.0)
+    live = today([alice, bob])
+    said = "\n".join(t.plain for t in panels.tailnet(live, 100, 14))
+    assert "1 direct · 1 relayed" in said and "no warnings from tailscaled" in said and "relayed now bob 140 ms" in said
+
+    alice.tailnet.stale = bob.tailnet.stale = True
+    lost = today([alice, bob])
+    lost.sidecar = Sidecar(state="no-socket", since=14.0, home_derp="headscale")
+    said = "\n".join(t.plain for t in panels.tailnet(lost, 100, 14))
+    title, health = said.splitlines()[0], said.splitlines()[-1]
+    assert "✗ last known" in title and "direct" not in title, "no path is counted as in use"
+    assert "· last known" in said and "relayed then bob 140 ms" in said and "relayed now" not in said
+    assert "no warnings" not in said
+    assert "✗" in health and "your grange can't reach tailscaled for 14s" in health and "last read" in health
+
+    lost.sidecar = Sidecar(state="ok", home_derp="headscale")           # an old answer, and no word of a lost sidecar
+    said = "\n".join(t.plain for t in panels.tailnet(lost, 100, 14))
+    assert "last known" in said.splitlines()[0] and "no warnings" not in said and "not read lately" in said
+
+
 def test_a_path_through_another_device_is_drawn_as_relayed():
     """Tailscale can relay through a teammate's device where it used to need a DERP server.
     Either way no direct path was found, so it is drawn as relayed, and the tip says by what."""
