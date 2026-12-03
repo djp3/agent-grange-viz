@@ -873,10 +873,14 @@ components:
           description: FORGET_SECONDS minus `removed_age_s`.
         incarnation:
           type: integer
-          description: The incarnation remembered. A body must exceed the remembered incarnation and counter to be readmitted.
+          description: |
+            The incarnation remembered. A body is readmitted only when its version is greater
+            than the one remembered, the two numbers compared as a pair with the incarnation
+            first (R6.6): a greater incarnation, whatever its counter, or this incarnation
+            with a counter greater than `counter`.
         counter:
           type: integer
-          description: The counter remembered.
+          description: The counter remembered, the second number of that pair.
 
     Refusal:
       type: object
