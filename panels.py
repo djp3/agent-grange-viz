@@ -181,6 +181,9 @@ def liveness(snap: Snapshot, w: int, h: int) -> list:
 
 
 # ---- tailnet ---------------------------------------------------------------------------------------
+RELAYS = ("derp", "peer")                # the paths that are relayed: by a relay server, by another device
+
+
 def tailnet(snap: Snapshot, w: int, h: int) -> list:
     sc = snap.sidecar
     known = [p for p in snap.peers if p.tailnet is not None]
@@ -190,7 +193,7 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
     last_known = sc.state == "no-socket" or (bool(known) and all(p.tailnet.stale for p in known))
     online = [p for p in known if p.tailnet.online]
     direct = sum(1 for p in online if p.tailnet.path == "direct")
-    derp = sum(1 for p in online if p.tailnet.path in ("derp", "peer"))     # relayed, by a server or a device
+    derp = sum(1 for p in online if p.tailnet.path in RELAYS)
     idle = len(online) - direct - derp
     offline = sum(1 for p in known if p.tailnet.online is False)
     right = T(mark("good" if not derp else "none"), (f"{direct} direct", INK), (f" · {derp} relayed", MUTED))
@@ -222,7 +225,7 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
     else:
         out.append(T(("bytes  ", MUTED), ("by path: not available from this sidecar", MUTED)))
     rtts = sorted((p.tailnet.rtt_ms, _label(p), p.tailnet.path) for p in online if p.tailnet.rtt_ms is not None)
-    relayed = [f"{name} {v:.0f} ms" for v, name, path in rtts if path != "direct"]
+    relayed = [f"{name} {v:.0f} ms" for v, name, path in rtts if path in RELAYS]    # not one with no path in use
     home = (f"'{sc.home_derp}'" + (f" {sc.derp_ms:.0f} ms" if sc.derp_ms is not None else "")) if sc.home_derp else "not known"
     out.append(T(("relay  ", MUTED), ("home DERP ", MUTED), (home, INK2),
                  ("   relayed then " if last_known else "   relayed now ", MUTED),
@@ -237,7 +240,7 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
             return int((math.log10(min(300, max(0.5, v))) - lo) / (hi - lo) * (aw - 1))
         line = [Text(" ") for _ in range(aw)]
         for v, _name, path in rtts:
-            line[x_of(v)] = Text("│", style=DIRECT if path == "direct" else RELAYED)
+            line[x_of(v)] = Text("│", style=DIRECT if path == "direct" else RELAYED if path in RELAYS else MUTED)
         out.append(T(("rtt    ", MUTED), "  ", *line))
         out.append(T(("       ", MUTED), "  ", ("─" * aw, AXIS)))
         ticks = [(x_of(v), T((lab, MUTED))) for v, lab in ((1, "1 ms"), (3, "3"), (10, "10"), (30, "30"),

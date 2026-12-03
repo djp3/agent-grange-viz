@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import panels
 import stack
+import theme
 from demo import DemoSource
 from model import Event, Gone, Gossip, Peer, Record, Sidecar, Snapshot, Tailnet
 from standins import healthy, not_running, today
@@ -399,6 +400,20 @@ def test_a_sidecar_the_grange_cannot_reach_is_not_drawn_as_live_in_the_tailnet_p
     lost.sidecar = Sidecar(state="ok", home_derp="headscale")           # an old answer, and no word of a lost sidecar
     said = "\n".join(t.plain for t in panels.tailnet(lost, 100, 14))
     assert "last known" in said.splitlines()[0] and "no warnings" not in said and "not read lately" in said
+
+
+def test_an_idle_device_is_not_listed_as_relayed():
+    """Online with no session open has no path in use, whatever round trip is remembered from
+    when it had one. The panel counts it as idle, so it does not also call it relayed."""
+    idle = Peer(key="100.64.0.11:7789", name="tobias", address="100.64.0.11:7789", hostname="grange-tobias",
+                tailnet=Tailnet(online=True, path=None, rtt_ms=12.0, rtt_age=90.0, handshake_age=200.0),
+                record=Record(seen_age=3.0, farm_age=8.0, farm_stale=False, agents=1))
+    said = "\n".join(t.plain for t in panels.tailnet(today([idle, healthy("alice")]), 100, 14))
+    assert "1 direct · 0 relayed" in said and "· 1 idle" in said
+    assert "relayed now nobody" in said and "tobias 12 ms" not in said
+    drawn = next(t for t in panels.tailnet(today([idle]), 100, 14) if t.plain.startswith("rtt"))
+    ticks = [str(span.style) for span in drawn.spans if drawn.plain[span.start:span.end] == "│"]
+    assert ticks == [theme.MUTED], "its round trip is on the scale, in no path's color"
 
 
 def test_a_path_through_another_device_is_drawn_as_relayed():
