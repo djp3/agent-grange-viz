@@ -1,0 +1,144 @@
+{
+ "grange": "djp3",
+ "address": "100.64.0.5:7789",
+ "group": "default",
+ "proto": 1,
+ "incarnation": 1763974800000,
+ "rev": 1,
+ "counter": 1,
+ "cursor": 1,
+ "uptime_s": 0.0,
+ "image": {
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tag": "agent-grange-latest",
+  "tag_commit": null,
+  "verdict": "unknown"
+ },
+ "freshness": {
+  "last_polled": null,
+  "last_summary": "verified at startup by entrypoint.py; first poll in 30s",
+  "recheck_seconds": 30,
+  "polls": 0,
+  "consecutive_unchanged_polls": 0
+ },
+ "farm": {
+  "last_push_age_s": null,
+  "pushes": 0,
+  "stale": false,
+  "agents": 0
+ },
+ "local_api": {
+  "long_polls": 0
+ },
+ "gossip": {
+  "sent": {
+   "push": 0,
+   "repair": 0,
+   "probe": 0
+  },
+  "outstanding": 0,
+  "neighbours": [
+   "100.64.0.6:7789",
+   "100.64.0.10:7789"
+  ],
+  "discovered": 3,
+  "live": 2,
+  "last_ok_age_s": null,
+  "discovery_age_s": 0.0,
+  "resumes": 0,
+  "corrections": 0
+ },
+ "duplicate_id": false,
+ "duplicate_source": null,
+ "peers": [
+  {
+   "address": "100.64.0.10:7789",
+   "id": null,
+   "hostname": "grange-ivan",
+   "hint": true,
+   "failed": false,
+   "role": "neighbour",
+   "last_ok_age_s": null,
+   "last_status": null,
+   "fails": 0,
+   "last_fail_age_s": null,
+   "last_fail_status": null,
+   "last_error": "",
+   "sent": {
+    "push": 0,
+    "repair": 0,
+    "probe": 0
+   },
+   "recv": {
+    "push": 0,
+    "repair": 0
+   },
+   "bytes_out": 0,
+   "bytes_in": 0,
+   "lag": null,
+   "record": null
+  },
+  {
+   "address": "100.64.0.6:7789",
+   "id": null,
+   "hostname": "grange-alice",
+   "hint": true,
+   "failed": false,
+   "role": "successor",
+   "last_ok_age_s": null,
+   "last_status": null,
+   "fails": 0,
+   "last_fail_age_s": null,
+   "last_fail_status": null,
+   "last_error": "",
+   "sent": {
+    "push": 0,
+    "repair": 0,
+    "probe": 0
+   },
+   "recv": {
+    "push": 0,
+    "repair": 0
+   },
+   "bytes_out": 0,
+   "bytes_in": 0,
+   "lag": null,
+   "record": null
+  },
+  {
+   "address": "100.64.0.9:7789",
+   "id": null,
+   "hostname": "grange-frank",
+   "hint": false,
+   "failed": false,
+   "role": "outside",
+   "last_ok_age_s": null,
+   "last_status": null,
+   "fails": 0,
+   "last_fail_age_s": null,
+   "last_fail_status": null,
+   "last_error": "",
+   "sent": {
+    "push": 0,
+    "repair": 0,
+    "probe": 0
+   },
+   "recv": {
+    "push": 0,
+    "repair": 0
+   },
+   "bytes_out": 0,
+   "bytes_in": 0,
+   "lag": null,
+   "record": null
+  }
+ ],
+ "forgotten": [],
+ "rejected": {
+  "proto": 0,
+  "group": 0,
+  "identity": 0,
+  "overflow": 0
+ },
+ "refusals": []
+}

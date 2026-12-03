@@ -9,7 +9,7 @@ the bundle is signed and read-only, so logs go to ~/Library/Logs/agent-grange-vi
 settings to ~/Library/Application Support/agent-grange-viz.
 
 There are no secrets to keep: the viewer reads the grange's local API on 127.0.0.1, which
-asks for none, and the Docker socket, which the system guards by its file permissions.
+asks for none, and nothing else.
 """
 from __future__ import annotations
 

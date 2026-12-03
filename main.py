@@ -17,10 +17,11 @@ One window, read top to bottom:
   started or ended, one began waiting, went busy or went idle, a grange came onto the board
   or went off it. Every grange's with your own column picked, one grange's with its column.
 
-It reads and never writes: GET /health, /v1/agents and /version on the grange's local port,
-and, when allowed, `tailscale status` and `tailscale ping` in the sidecar through the Docker
-socket. It shows no pull request: those are agent-frolic's. Agents appear in one place, the
-farm news, by name and state, as GET /v1/agents serves them; the log never names one.
+It reads the grange's local port and nothing else: GET /health, /v1/agents and /version, and
+GET /v1/mesh and GET /v1/tailnet once a grange serves them. The sidecar is known through the
+grange alone; nothing is asked of Docker. It never writes: its one POST asks the grange for a
+ping. It shows no pull request: those are agent-frolic's. Agents appear in one place, the farm
+news, by name and state, as GET /v1/agents serves them; the log never names one.
 
     python main.py                 the grange on 127.0.0.1:7788 (settings: grange_port)
     python main.py --port 17981    another port
@@ -268,6 +269,9 @@ class GrangeViz(App):
         if before.has_mesh != now.has_mesh and not now.refusing:
             log.info("GET /v1/mesh %s", "answers: gossip, rev and counter are live" if now.has_mesh else
                      "has not answered")
+        if before.has_tailnet != now.has_tailnet and not now.refusing:
+            log.info("GET /v1/tailnet %s", "answers: the sidecar and its devices are live" if now.has_tailnet else
+                     "has not answered")
         if before.me.image_stale != now.me.image_stale:
             log.info("the grange's image is %s", "out of date (503)" if now.me.image_stale else "current again")
         if before.note != now.note and now.note:
@@ -389,8 +393,10 @@ class GrangeViz(App):
             if width >= 140:
                 found = me.peers_discovered if me.peers_discovered is not None else len(self.shown.peers)
                 right.append(f"{found} found" + (f" · {me.peers_live} live" if me.peers_live is not None else ""), style=MUTED)
-                if not snap.has_mesh and not snap.demo:
-                    right.append(" · /v1/mesh: no answer", style=MUTED)
+                silent = [route for route, has in (("/v1/mesh", snap.has_mesh), ("/v1/tailnet", snap.has_tailnet))
+                          if not has and not snap.demo]
+                if silent:
+                    right.append(f" · {', '.join(silent)}: no answer", style=MUTED)
         if snap.demo:                                 # where the demo is in its loop, and how fast it runs
             right.append(("   " if right.cell_len else "") + snap.loop, style=INK2)
             paused = getattr(self.source, "paused", False)
@@ -434,15 +440,14 @@ class GrangeViz(App):
 
 # ---- starting ------------------------------------------------------------------------------------------
 def make_source(args):
-    """The demo's simulation, or the real grange and its sidecar."""
+    """The demo's simulation, or the real grange."""
     if args.demo:
         from demo import DemoSource
         return DemoSource(start=args.at if args.at is not None else 100.0)
     import settings as settings_module
     from live import LiveSource
     cfg = settings_module.load()
-    return LiveSource(port=args.port or cfg.grange_port, docker_socket=cfg.docker_socket,
-                      use_docker=cfg.use_docker and not args.no_docker)
+    return LiveSource(port=args.port or cfg.grange_port)
 
 
 def parse(argv) -> argparse.Namespace:
@@ -451,7 +456,6 @@ def parse(argv) -> argparse.Namespace:
     ap.add_argument("--selfcheck", action="store_true", help="check that this copy of the app is whole, and exit")
     ap.add_argument("--demo", action="store_true", help="a made-up team on a four-minute loop; nothing real is read")
     ap.add_argument("--port", type=int, default=None, help=f"the grange's local port (default {DEFAULT_PORT}, or the settings)")
-    ap.add_argument("--no-docker", action="store_true", help="do not ask the Docker socket about the sidecar")
     ap.add_argument("--shot", metavar="FILE.svg", help="draw one frame headless, write it, and exit")
     ap.add_argument("--at", type=float, default=None, help="with --demo: seconds into the scenario to start at")
     ap.add_argument("--size", default="150x46", help="with --shot: columns x rows")
@@ -499,11 +503,10 @@ def selfcheck() -> int:
     """For the build (scripts/build_app.sh): prove this copy of the app is whole, and say so.
 
     It loads every part a packaged copy could be missing, the live readers included, and draws
-    the demo without a screen. It reads no grange and asks no Docker. Returns 0 when the Stack
-    drew with its rows and a verdict for every column."""
+    the demo without a screen. It reads no grange. Returns 0 when the Stack drew with its rows
+    and a verdict for every column."""
     import grangeapi  # noqa: F401  only that they load
     import live       # noqa: F401
-    import sidecar    # noqa: F401
     from demo import DemoSource
 
     async def look() -> str:

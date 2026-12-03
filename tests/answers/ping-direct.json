@@ -1,0 +1,11 @@
+{
+ "peer": "alice",
+ "address": "100.64.0.6:7789",
+ "ok": true,
+ "latency_ms": 2.9,
+ "path": "direct",
+ "endpoint": "192.168.1.26:41641",
+ "derp_region_id": null,
+ "derp_region_code": "",
+ "error": ""
+}

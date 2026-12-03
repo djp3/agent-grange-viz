@@ -7,7 +7,7 @@ from __future__ import annotations
 import panels
 import stack
 from demo import DemoSource
-from model import Docker, Event, Gone, Gossip, Peer, Record, Sidecar, Snapshot, Tailnet
+from model import Event, Gone, Gossip, Peer, Record, Sidecar, Snapshot, Tailnet
 from standins import healthy, not_running, today
 
 
@@ -141,7 +141,7 @@ def test_a_record_that_went_says_how():
 def test_no_sidecar_data_is_not_a_break():
     alice = Peer(key="alice", name="alice", record=Record(seen_age=3.0, farm_age=8.0, farm_stale=False, agents=2))
     snap = today([alice])
-    snap.has_sidecar, snap.sidecar = False, Sidecar(state="unknown")
+    snap.has_tailnet, snap.sidecar = False, Sidecar(state="unknown")
     cols = stack.build(snap)
     assert cols[0].at("tailnet").ghost and cols[0].brk is None
     c = col(cols, "alice")
@@ -177,7 +177,7 @@ def test_a_grange_that_refuses_everything_shows_no_record_as_held_or_as_missing(
     assert me.verdict == "stopped" and me.vtone == "you" and stack.LAYERS[me.brk] == "gossip"
     assert me.diag[0] == "you" and "not running" in me.diag[2] and "503" in me.diag[2] and me.diag[3] == "make update"
     assert "3f4d4a6" in me.diag[2] and "4fc66bd" in me.diag[2]
-    assert me.at("tailnet").tone == "ok", "the sidecar is asked through Docker: still live"
+    assert me.at("tailnet").ghost and me.at("tailnet").tone == "none", "its sidecar is known through it: not known now"
     assert me.at("gossip").lines == ["stopped", "503"]
     for layer in ("record", "farm"):
         assert me.at(layer).ghost and me.at(layer).tone == "none", layer
@@ -237,17 +237,14 @@ def test_tips_say_why_nothing_is_known_while_the_grange_refuses():
 
 
 def test_the_diagnosis_of_a_grange_that_refuses_everything():
-    snap = not_running([device("lightsail-test")], port=7788,
-                       docker=Docker(available=True, sidecar="agent-grange-tailscale-1", sidecar_state="running",
-                                     grange="agent-grange-grange-1", grange_state="running",
-                                     grange_health="unhealthy"))
+    snap = not_running([device("lightsail-test")], port=7788)
     text = stack.not_running(snap, 240).plain
     lines = text.splitlines()
     assert "not running" in lines[0] and "out of date" in lines[0]
     assert "127.0.0.1:7788" in lines[1] and "503" in lines[1] and "2h13" in lines[1]
     assert "1 commit(s) behind" in lines[1] and "3f4d4a6" in lines[1] and "4fc66bd" in lines[1]
-    assert "agent-grange-grange-1 running, unhealthy" in text and "agent-grange-tailscale-1 running" in text
-    assert "R5.16" in text and "not shown" in text
+    assert "R5.16" in text and "not shown" in text and "nor what its sidecar says" in text
+    assert "docker" not in text.replace("cd docker", ""), "nothing is asked of Docker, so nothing is said of it"
     assert lines[-1].split()[:2] == ["▲", "fix"] and "make update" in lines[-1]
     assert len(lines) <= stack.DIAG_MIN - 1, "it fits the smallest diagnosis there is"
     for width in (148, 118, 98, 60):                       # cut to the width, never wrapped onto a row more
@@ -256,8 +253,6 @@ def test_the_diagnosis_of_a_grange_that_refuses_everything():
         assert "make update" in cut.plain.splitlines()[-1]
     assert all(len(row) <= 98 for row in stack.unreachable(today(reachable=False, unreachable_for=12.0), 98).plain.splitlines())
     assert "4fc66bd" in stack.not_running(snap, 148).plain.splitlines()[1], "the commits fit the usual window"
-    snap.docker = Docker(available=False)
-    assert len(stack.not_running(snap, 240).plain.splitlines()) == len(lines) - 1, "no row for Docker"
 
 
 def test_the_liveness_panel_shows_no_record_while_the_grange_refuses():
@@ -265,7 +260,9 @@ def test_the_liveness_panel_shows_no_record_while_the_grange_refuses():
     said = "\n".join(t.plain for t in panels.liveness(snap, 72, 10))
     assert "not running" in said and "503" in said and "make update" in said
     assert "alice" not in said and "●" not in said, "no dot for a record nobody can vouch for"
-    assert "lightsail-test" in "\n".join(t.plain for t in panels.tailnet(snap, 72, 10)), "the tailnet panel is live"
+    paths = "\n".join(t.plain for t in panels.tailnet(snap, 72, 10))
+    assert "not known" in paths and "not running" in paths and "503" in paths
+    assert "lightsail-test" not in paths and "direct" not in paths, "nor a path: the sidecar is known through the grange"
 
 
 # ------------------------------------------------------------- what is said when the mesh is silent
@@ -351,12 +348,59 @@ def test_every_cell_of_the_grid_has_a_tip():
         assert f"layer:{layer}" in keys and stack.tip_for(snap, cols, f"layer:{layer}") is not None
 
 
+def test_without_the_tailnet_route_the_sidecars_rows_are_not_known_and_break_nothing():
+    """A grange older than GET /v1/tailnet says nothing of its sidecar, and nobody else is
+    asked. The headscale and tailnet rows read as not known; they are never drawn as down."""
+    alice = Peer(key="alice", name="alice", record=Record(seen_age=3.0, farm_age=8.0, farm_stale=False, agents=2))
+    snap = today([alice], has_tailnet=False)
+    snap.sidecar = Sidecar()
+    cols = stack.build(snap)
+    me, c = cols[0], col(cols, "alice")
+    assert me.at("tailnet").ghost and me.brk is None and me.verdict == "you"
+    assert c.at("tailnet").ghost and c.at("tailnet").lines[0] == stack.UNKNOWN and c.brk is None and c.verdict == "ok"
+    for key in ("layer:headscale", "layer:tailnet", "head:alice", "tailnet:alice", "tailnet:me"):
+        assert "GET /v1/tailnet" in stack.tip_for(snap, cols, key).plain, key
+    assert "GET /v1/tailnet has not answered" in stack.detail(c).plain
+    note = stack.diagnosis(cols, snap, 400).plain
+    assert "the headscale, tailnet and gossip rows, rev and counter come from GET /v1/mesh and GET /v1/tailnet" in note
+    assert "which this grange has not answered" in note
+    panel = "\n".join(t.plain for t in panels.tailnet(snap, 72, 10))
+    assert "not known" in panel and "has not answered GET /v1/tailnet" in panel
+    everything = note + panel + "".join(stack.tip_for(snap, cols, key).plain for key in ("layer:tailnet", "tailnet:me"))
+    assert "Docker" not in everything and "not implemented" not in everything
+
+    snap = today([alice], has_mesh=True, has_tailnet=False)            # only the one route silent
+    assert "the headscale and tailnet rows come from GET /v1/tailnet, which" in stack.diagnosis(stack.build(snap), snap, 400).plain
+    snap = today([healthy("alice")])                                    # and only the other
+    assert "the gossip row, rev and counter come from GET /v1/mesh, which" in stack.diagnosis(stack.build(snap), snap, 400).plain
+    snap = today([healthy("alice", bound=True)], has_mesh=True)         # both answer: nothing to say
+    assert "has not answered" not in stack.diagnosis(stack.build(snap), snap, 400).plain
+
+
+def test_a_path_through_another_device_is_drawn_as_relayed():
+    """Tailscale can relay through a teammate's device where it used to need a DERP server.
+    Either way no direct path was found, so it is drawn as relayed, and the tip says by what."""
+    via = Peer(key="100.64.0.11:7789", name="tobias", address="100.64.0.11:7789", hostname="grange-tobias",
+               tailnet=Tailnet(online=True, path="peer", relay="100.64.0.7:41641:vni:5", rtt_ms=31.4, handshake_age=20.0),
+               record=Record(seen_age=3.0, farm_age=8.0, farm_stale=False, agents=1))
+    snap = today([via, healthy("alice")])
+    cols = stack.build(snap)
+    c = col(cols, "tobias")
+    assert c.at("tailnet").glyph == "○" and c.at("tailnet").tone == "ok" and c.brk is None
+    assert col(cols, "alice").at("tailnet").glyph == "●"
+    tip = stack.tip_for(snap, cols, f"tailnet:{c.key}").plain
+    assert "relayed through another device (100.64.0.7:41641:vni:5)" in tip and "DERP" not in tip
+    assert "peer relay · via the device at 100.64.0.7:41641:vni:5" in stack.detail(c).plain
+    panel = "\n".join(t.plain for t in panels.tailnet(snap, 100, 12))
+    assert "1 direct · 1 relayed" in panel and "tobias 31 ms" in panel
+
+
 def test_tips_say_what_is_not_known_without_the_mesh():
     snap = today([healthy("alice")])
     cols = stack.build(snap)
     key = col(cols, "alice").key
     assert "/v1/mesh" in stack.tip_for(snap, cols, f"gossip:{key}").plain
-    assert "through Docker" in stack.tip_for(snap, cols, f"tailnet:{key}").plain
+    assert "relayed by your grange (GET /v1/tailnet)" in stack.tip_for(snap, cols, f"tailnet:{key}").plain
     assert "4ms" in stack.tip_for(snap, cols, f"tailnet:{key}").plain and "40 s" in stack.tip_for(snap, cols, f"tailnet:{key}").plain
 
 
@@ -383,16 +427,19 @@ def test_the_diagnosis_says_what_today_cannot_show():
     assert "every column reads green" in text and "/v1/mesh" in text
 
 
-def test_unreachable_says_what_docker_knows():
-    snap = today(reachable=False, unreachable_for=12.0, port=7788,
-                 docker=Docker(available=True, sidecar="agent-grange-tailscale-1", sidecar_state="exited",
-                               sidecar_for=12.0, grange="agent-grange-grange-1", grange_state="running",
-                               grange_health="healthy"))
+def test_unreachable_says_that_the_port_is_all_it_reads():
+    """Which container is down, or whether Docker is, the viewer cannot say: it asks nobody but
+    the grange. It says so, and says where to look."""
+    snap = today(reachable=False, unreachable_for=12.0, port=7788)
     text = stack.unreachable(snap, 200).plain
-    assert "127.0.0.1:7788" in text and "exited 12s ago" in text and "make up" in text
-    snap.docker = Docker(available=False)
-    snap.note = "Docker socket not found"
-    assert "Docker socket not found" in stack.unreachable(snap, 200).plain
+    lines = text.splitlines()
+    assert "127.0.0.1:7788" in lines[1] and "connection refused for 12s" in lines[1]
+    assert "not known from here" in text and "reads this port and nothing else" in text
+    assert "docker compose ps" in text, "where to look"
+    assert lines[-1].split()[:2] == ["▲", "fix"] and "make up" in lines[-1]
+    assert len(lines) <= stack.DIAG_MIN - 1, "it fits the smallest diagnosis there is"
+    never = stack.unreachable(today(reachable=False, ever_reached=False, unreachable_for=3.0), 200).plain
+    assert "nothing has answered yet" in never
 
 
 def test_the_height_budget_keeps_room_for_the_diagnosis_and_the_farm_news():

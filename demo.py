@@ -1,11 +1,11 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The demo source: `python main.py --demo` draws the whole Stack on made-up data, because
-today's grange cannot fill every row. It plays demosim.py's simulation and maps what one
-grange and its sidecar could tell a viewer onto model.Snapshot, as if GET /v1/mesh existed.
+The demo source: `python main.py --demo` draws the whole Stack on made-up data, so every row
+can be seen without a team to watch. It plays demosim.py's simulation and maps what one grange
+could tell a viewer onto model.Snapshot, as GET /v1/mesh and GET /v1/tailnet would.
 
-It passes on only what a real grange, its sidecar and Docker could know: the Sim's links,
+It passes on only what a real grange could know, of itself and of its sidecar: the Sim's links,
 records, forget map, counters and events. It never reads sim.team, the truth about every
 grange, so a closed lid shows as timeouts and a stale image as 503s, not as their cause.
 
@@ -37,7 +37,7 @@ from typing import Callable, Optional
 
 from demosim import DISCOVERY_S, FORGET_S, LOOP, ME, START, Ev, Link, Sim
 from farms import Watch
-from model import (DEFAULT_PORT, Agent, Docker, Event, Gone, Gossip, Me, Peer, Record, Sidecar,
+from model import (DEFAULT_PORT, Agent, Event, Gone, Gossip, Me, Peer, Record, Sidecar,
                    Snapshot, Tailnet)
 
 KEPT = ("join", "restart", "readmit", "expire", "leave", "path", "refused", "sidecar", "mark")
@@ -50,7 +50,6 @@ REFILL_S = 5.0                   # after this grange restarts, the board refilli
 WHY = {"leave": "left", "expire": "expired", "join": "first record", "readmit": "back on the board",
        "restart": "back after a restart"}
 GROUP = re.compile(r"group '([^']+)'")
-SIDECAR_NAME, GRANGE_NAME = "agent-grange-tailscale-1", "agent-grange-grange-1"
 
 
 def _age(seconds: float) -> str:
@@ -76,7 +75,6 @@ class DemoSource:
         self._back: dict = {}                    # peer -> its last restart, readmit or join
         self._group: dict = {}                   # peer -> the group its refusals named
         self._failed_refresh: set = set()        # discovery refreshes the sidecar did not answer
-        self._up_at = -3600.0                    # when the containers last came up
         self._farms = Watch()                    # what the farms say, one board against the next
         self._looked: Optional[tuple] = None     # (incarnation, cursor) of the board last compared
         self._quiet_until = -1.0                 # the board is refilling until then
@@ -136,8 +134,6 @@ class DemoSource:
             self._gone[ev.peer] = ev
         elif ev.kind in BACK:
             self._back[ev.peer] = ev
-            if ev.peer == ME:                    # make up: both containers recreated
-                self._up_at = ev.t
         elif ev.kind == "discover" and not ev.ok:
             self._failed_refresh.add(math.floor(ev.t / DISCOVERY_S) * DISCOVERY_S)
         found = GROUP.search(ev.note)
@@ -193,12 +189,8 @@ class DemoSource:
             events=events, strangers=list(strangers.values()),
             farms=self._farms.board(), farm_news=self._farms.news(now),
             farm_watched=None if self._farms.since is None else now - self._farms.since,
-            docker=Docker(available=True, sidecar=SIDECAR_NAME,
-                          sidecar_state="exited" if down else "running",
-                          sidecar_for=since if down else now - self._up_at,
-                          grange=GRANGE_NAME, grange_state="running", grange_health="healthy"),
             reachable=not down, unreachable_for=since if down else None, ever_reached=True,
-            has_mesh=True, has_sidecar=True, demo=True, port=DEFAULT_PORT,
+            has_mesh=True, has_tailnet=True, demo=True, port=DEFAULT_PORT,
             loop=f"{_age(now % LOOP)} into the loop")
 
     def _me(self) -> Me:
@@ -220,7 +212,7 @@ class DemoSource:
         state = "unknown" if me.sidecar == "down" else me.sidecar     # down: nothing can be asked
         backend = {"logged-out": "NeedsLogin", "down": ""}.get(me.sidecar, "Running")
         return Sidecar(state=state, since=since, health=tuple(me.health), backend=backend,
-                       home_derp=me.home_derp, home_region=999, derp_ms=me.derp_ms,
+                       home_derp=me.home_derp, home_region=999,       # no grange measures the way to its relay
                        path_bytes=dict(self.sim.path_bytes))
 
     def _measured_at(self, link: Link) -> float:

@@ -1,8 +1,10 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The grange's local API, read-only: GET /health, /version, /v1/agents and, once the grange has
-it, /v1/mesh (docs/openapi.yaml), all on 127.0.0.1:<GRANGE_PORT>.
+The grange's local API on 127.0.0.1:<GRANGE_PORT>: GET /health, /version and /v1/agents, and
+the three routes the viewer reads the mesh and the tailnet from once a grange has them
+(docs/openapi.yaml): GET /v1/mesh, GET /v1/tailnet and POST /v1/tailnet/ping. It is all the
+viewer reads. The sidecar is reached through the grange and no other way.
 
 Three things are told apart, because the viewer draws each differently:
 
@@ -13,19 +15,29 @@ Three things are told apart, because the viewer draws each differently:
     stale=True; it is a state to show, not an error;
   • anything else that is not a 200 raises ApiError.
 
-The viewer never writes: PUT /v1/farm is agent-farm's and is not here.
+A grange that does not have one of the three newer routes answers 404 to it. That is told
+apart too: the method answers None, which the viewer draws as "not known".
+
+The viewer never writes: PUT /v1/farm is agent-farm's and is not here. Its one POST asks the
+grange for a ping. That sends a packet and changes nothing the grange holds but the last
+result it keeps for that device.
 """
 from __future__ import annotations
 
 import http.client
 import json
 import socket
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Optional
 
 from model import DEFAULT_PORT
 
 MAX_BODY = 8 << 20                       # a grange holds at most 1000 records of 200 agents
+SIDECAR_WAIT = 2.0                       # how long a grange may wait on its sidecar's daemon before it
+                                         # answers /v1/tailnet, and for a pong (R5.26, R5.27)
+NOT_NOW = (404, 429, 502)                # a ping there is nothing to learn from: no such route or address,
+                                         # another ping still running, the daemon out of reach
 
 
 class Unreachable(OSError):
@@ -74,19 +86,44 @@ class GrangeApi:
         return self._get(path, timeout=self.timeout + max(0.0, held))
 
     def mesh(self) -> Optional[Reply]:
-        """GET /v1/mesh, or None while the grange does not have the route (404)."""
+        """GET /v1/mesh, what the grange knows itself; None while it does not have the route (404)."""
+        return self._unless(("GET", "/v1/mesh"), (404,))
+
+    def tailnet(self) -> Optional[Reply]:
+        """GET /v1/tailnet, what the sidecar reports as the grange relays it; None while the
+        grange does not have the route (404). The grange may read its sidecar first, for up
+        to two seconds, so the socket waits that much longer."""
+        return self._unless(("GET", "/v1/tailnet"), (404,), timeout=self.timeout + SIDECAR_WAIT)
+
+    def ping(self, peer: str) -> Optional[Reply]:
+        """POST /v1/tailnet/ping: one ping to one grange device, named by its address. The
+        answer says whether a pong came back within two seconds, how long it took and by what
+        path. None when there is nothing to learn: the grange has no such route or knows no
+        such address (404), another ping is still running (429), or the grange cannot reach
+        its sidecar (502)."""
+        path = "/v1/tailnet/ping?peer=" + urllib.parse.quote(peer, safe="")
+        return self._unless(("POST", path), NOT_NOW, timeout=self.timeout + SIDECAR_WAIT)
+
+    # ------------------------------------------------------------------ plumbing
+    def _unless(self, request: tuple, statuses: tuple, timeout: Optional[float] = None) -> Optional[Reply]:
+        """The Reply to a request, or None when the grange answered one of `statuses`."""
         try:
-            return self._get("/v1/mesh")
+            return self._ask(*request, timeout=timeout)
         except ApiError as e:
-            if e.status == 404:
+            if e.status in statuses:
                 return None
             raise
 
-    # ------------------------------------------------------------------ plumbing
     def _get(self, path: str, timeout: Optional[float] = None) -> Reply:
+        return self._ask("GET", path, timeout)
+
+    def _ask(self, method: str, path: str, timeout: Optional[float] = None) -> Reply:
         conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout or self.timeout)
+        headers = {"Accept": "application/json", "Connection": "close"}
+        if method != "GET":
+            headers["Content-Length"] = "0"            # the ping has no body
         try:
-            conn.request("GET", path, headers={"Accept": "application/json", "Connection": "close"})
+            conn.request(method, path, headers=headers)
             resp = conn.getresponse()
             raw = resp.read(MAX_BODY + 1)
             status = resp.status

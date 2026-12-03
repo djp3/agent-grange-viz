@@ -12,7 +12,7 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 
 datas, binaries, hiddenimports = [(os.path.join(ROOT, "VERSION"), ".")], [], []
 # textual and rich ship data files and import modules lazily. They are all the app carries
-# of anybody else's: the grange and the Docker socket are read with the standard library.
+# of anybody else's: the grange is read with the standard library.
 for pkg in ("textual", "rich"):
     d, b, h = collect_all(pkg)
     datas += d
@@ -22,7 +22,7 @@ for pkg in ("textual", "rich"):
 # wherever the import is written; naming every module that is there as well means one that
 # is only ever reached by its name in a string (a source chosen at run time) is not left out.
 OURS = ("apppaths", "settings", "model", "theme", "fmt", "stack", "panels", "news", "farms", "hints",
-        "grangeapi", "sidecar", "live", "demo", "demosim")
+        "grangeapi", "live", "demo", "demosim")
 hiddenimports += [name for name in OURS if os.path.exists(os.path.join(ROOT, name + ".py"))]
 
 a = Analysis(

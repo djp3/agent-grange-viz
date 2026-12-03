@@ -3,6 +3,15 @@
 A survey for agent-grange-viz: what the two agent-grange containers expose today, what the
 grange already holds and could expose, and what a Mac-side viewer can actually reach.
 
+> **What has happened since (2026-12-03).** This survey was written before anything was
+> agreed, and is kept as it was. agent-grange has since settled three routes, in section 5.5
+> of its requirements: `GET /v1/mesh`, `GET /v1/tailnet` and `POST /v1/tailnet/ping`.
+> [`openapi.yaml`](openapi.yaml) describes them as agreed, and differs from section 5 below:
+> the sidecar's view is a route of its own, and there is no event feed. After 0.1.7 the viewer
+> reads the grange's local API and nothing else. It no longer asks the Docker socket for
+> anything, so what sections 1 and 5 say it does through `docker exec` is how it worked up
+> to 0.1.7.
+
 The tailscale facts below were checked by hand on 2026-11-18. The check ran against
 agent-grange's local headscale stack (`docker/compose.headscale.yml`: headscale 0.29.7, three
 `tailscale/tailscale:v1.104.7` sidecars, each with a grange in its namespace), called as the

@@ -1,16 +1,17 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-What the viewer draws: one Snapshot of the communication plane, as this Mac's grange and its
-Tailscale sidecar report it. Sources build Snapshots (live.py from the real containers, demo.py
-from a simulation); the views read Snapshots and nothing else.
+What the viewer draws: one Snapshot of the communication plane, as this Mac's grange reports it
+and its Tailscale sidecar, which the grange relays. Sources build Snapshots (live.py from the
+grange's local API, demo.py from a simulation); the views read Snapshots and nothing else.
 
 Two rules hold everywhere:
 
   • None means "not known from the sources at hand", never "zero" or "no". GET /health,
     /v1/agents and /version say nothing per peer about gossip, and neither rev nor counter;
-    those come from GET /v1/mesh (docs/openapi.yaml). Where a grange has not answered it the
-    views draw None as "not known" rather than guessing.
+    those come from GET /v1/mesh, and everything of the sidecar's from GET /v1/tailnet
+    (docs/openapi.yaml). Where a grange has not answered one of them the views draw None as
+    "not known" rather than guessing.
   • Every time is an age in seconds, already worked out by the source at the moment the
     Snapshot was built. Nothing here is a timestamp, so nothing depends on anybody's clock.
 
@@ -38,6 +39,7 @@ DEFAULT_PORT = 7788              # GRANGE_PORT: the grange's local API on 127.0.
 GOSSIP_PORT = 7789               # GRANGE_GOSSIP_PORT, on the tailnet only
 
 ROLES = ("successor", "neighbour", "pool", "outside")           # R6.10
+PATHS = ("direct", "derp", "peer")       # straight to the device, through a relay server, through another device
 SIDECAR_STATES = ("ok", "no-control", "no-socket", "logged-out", "unknown")
 
 
@@ -64,17 +66,17 @@ class Gone:
 
 @dataclass
 class Tailnet:
-    """The local sidecar's view of one peer device (tailscale status, ping)."""
+    """The local sidecar's view of one peer device, as the grange relays it (/v1/tailnet)."""
     online: Optional[bool] = None        # headscale's hint, as the sidecar relays it
-    path: Optional[str] = None           # direct · derp · None when there is no path to speak of
+    path: Optional[str] = None           # one of PATHS; None when there is no path to speak of
     endpoint: str = ""                   # the peer's UDP endpoint when direct (CurAddr)
-    relay: str = ""                      # the DERP region code when relayed, or its home relay
-    rtt_ms: Optional[float] = None       # round trip of the last tailscale ping
+    relay: str = ""                      # the DERP region code of its home relay; by a peer relay, that relay
+    rtt_ms: Optional[float] = None       # round trip of the last ping that brought a pong
     rtt_age: Optional[float] = None      # how long ago that ping was
     handshake_age: Optional[float] = None  # since the last WireGuard handshake; None: never
     tx: int = 0                          # bytes sent to it over WireGuard
     rx: int = 0
-    stale: bool = False                  # last known: the sidecar is not answering right now
+    stale: bool = False                  # last known: the sidecar is not answering the grange right now
 
 
 @dataclass
@@ -120,15 +122,16 @@ class Peer:
 
 @dataclass
 class Sidecar:
-    """This Mac's own Tailscale sidecar."""
+    """This Mac's own Tailscale sidecar, as the grange relays it (/v1/tailnet)."""
     state: str = "unknown"               # one of SIDECAR_STATES
     since: Optional[float] = None        # how long it has been in that state
     health: tuple = ()                   # tailscaled's warnings, in its own words
     backend: str = ""                    # tailscaled's BackendState: Running, NeedsLogin…
     home_derp: str = ""                  # the home relay's region code
     home_region: Optional[int] = None
-    derp_ms: Optional[float] = None      # round trip to the home relay
-    path_bytes: dict = field(default_factory=dict)   # direct · derp -> bytes, both ways (usermetrics)
+    derp_ms: Optional[float] = None      # round trip to the home relay; no grange measures it
+    path_bytes: dict = field(default_factory=dict)   # direct · derp -> bytes, both ways. "derp" is all
+                                                     # that was relayed, a peer relay's bytes with it
 
 
 @dataclass
@@ -198,18 +201,6 @@ class FarmChange:
 
 
 @dataclass
-class Docker:
-    """What Docker says about the two containers, when the viewer may ask it."""
-    available: bool = False              # the Docker socket answered
-    sidecar: str = ""                    # the sidecar container's name
-    sidecar_state: str = ""              # running · exited · …
-    sidecar_for: Optional[float] = None  # how long it has been in that state
-    grange: str = ""
-    grange_state: str = ""
-    grange_health: str = ""              # healthy · unhealthy · starting · ""
-
-
-@dataclass
 class Snapshot:
     me: Me = field(default_factory=Me)
     sidecar: Sidecar = field(default_factory=Sidecar)
@@ -221,16 +212,15 @@ class Snapshot:
                                                      # farm has not reported since its grange started
     farm_news: list = field(default_factory=list)    # [FarmChange], oldest first
     farm_watched: Optional[float] = None             # how long answers have been compared; None: not yet
-    docker: Docker = field(default_factory=Docker)
     reachable: bool = True               # the grange answered on its local API
     unreachable_for: Optional[float] = None   # how long nothing has answered
     ever_reached: bool = True            # False until the first answer: "not started" reads differently
     has_mesh: bool = False               # GET /v1/mesh answered: gossip, bindings, rev and counter are real
-    has_sidecar: bool = False            # the sidecar could be asked (through /v1/mesh, or Docker)
+    has_tailnet: bool = False            # GET /v1/tailnet answered: the sidecar and the devices are real
     demo: bool = False                   # every name and number is made up
     port: int = DEFAULT_PORT
     loop: str = ""                       # the demo's place in its loop, for the top line; else nothing
-    note: str = ""                       # one line a source wants shown, e.g. why Docker is unavailable
+    note: str = ""                       # one line a source wants shown, e.g. what the grange answered oddly
 
     @property
     def refusing(self) -> bool:

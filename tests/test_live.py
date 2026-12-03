@@ -1,17 +1,20 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The live source against a stand-in grange and a stand-in Docker: what a Snapshot holds,
-how its ages tick, and what it works out when records, paths and containers change. Each test
-runs the source's rounds by hand, on a clock it moves itself."""
+"""The live source against a stand-in grange: what a Snapshot holds, how its ages tick, and
+what it works out when records, paths and the sidecar change. Each test runs the source's
+rounds by hand, on a clock it moves itself."""
+import copy
+import json
+import pathlib
 import time
 
 import pytest
 
-from live import LiveSource, sidecar_state
+from live import LiveSource, path_of
 from model import FORGET_S
-from standins import METRICS, STALE_BODY, FakeClock, FakeDocker, FakeGrange, closed_port, entry, status_json
+from standins import STALE_BODY, FakeClock, FakeGrange, closed_port, device, entry, no_pong, pong, tailnet
 
-WALL = 1795050000.0                      # the wall clock the stand-in handshakes are measured against
+ANSWERS = pathlib.Path(__file__).parent / "answers"      # what a real grange's handler served
 
 
 @pytest.fixture
@@ -21,30 +24,18 @@ def grange():
     g.close()
 
 
-@pytest.fixture
-def docker(grange):
-    d = FakeDocker()
-    d.add("ts", "agent-grange-tailscale-1", "tailscale", port=grange.port, up_for=600)
-    d.add("gr", "agent-grange-grange-1", "grange", network="container:ts")
-    d.script[("tailscale", "metrics", "print")] = (METRICS, "", 0)
-    d.script[("tailscale", "ping")] = lambda cmd: (f"pong from x ({cmd[-1]}) via 10.0.0.9:41641 in 7ms\n", "", 0)
-    yield d
-    d.close()
-
-
-def devices(docker, *peers, **kw) -> None:
-    docker.script[("tailscale", "status", "--json")] = (status_json(peers=list(peers), **kw), "", 0)
+def devices(grange, *listed, **kw) -> None:
+    """What the sidecar lists, as the grange relays it in GET /v1/tailnet."""
+    grange.tailnet = tailnet(listed, **kw)
 
 
 def dev(name: str, octet: int, **kw) -> dict:
-    return {"host": f"grange-{name}", "ip": f"100.64.0.{octet}", **kw}
+    return device(f"grange-{name}", f"100.64.0.{octet}", **kw)
 
 
-def source(grange, docker=None, **kw):
+def source(grange, **kw):
     clock = FakeClock()
-    src = LiveSource(port=grange.port, docker_socket=docker.path if docker else "", use_docker=docker is not None,
-                     agents_wait=0, clock=clock, wall=lambda: WALL + (clock.t - 1000.0), **kw)
-    return src, clock
+    return LiveSource(port=grange.port, agents_wait=0, clock=clock, **kw), clock
 
 
 def by_name(snap) -> dict:
@@ -55,18 +46,25 @@ def kinds(snap) -> list:
     return [(e.kind, e.peer) for e in snap.events]
 
 
+def answer(name: str) -> dict:
+    return json.loads((ANSWERS / name).read_text())
+
+
 # ---- the picture -----------------------------------------------------------------------------------
-def test_records_are_joined_to_devices_by_hostname(grange, docker):
+def test_records_are_joined_to_devices_by_hostname(grange):
+    """A grange that answers GET /v1/tailnet and not GET /v1/mesh: nothing says which address
+    is whose but the hostname grange-<id>."""
     grange.set_granges([entry("alice", seen=2.0, farm=8.0, agents=3), entry("bob", seen=4.0, farm=None, stale=True, agents=0)])
     grange.health.update(peers_discovered=2, peers_live=2, last_gossip_age_s=0.5)
-    devices(docker, dev("alice", 6, cur_addr="192.168.1.26:41641", handshake=WALL - 40, rx=100, tx=200),
+    devices(grange, dev("alice", 6, cur_addr="192.168.1.26:41641", handshake=40.0, rx=100, tx=200),
             dev("carol", 13, relay="nyc"))
-    src, _ = source(grange, docker)
-    assert src.poll_api() and src.poll_sidecar()
+    src, _ = source(grange)
+    assert src.poll_api() and src.poll_tailnet()
     snap = src.snapshot()
     assert snap.reachable and snap.ever_reached and snap.unreachable_for is None
-    assert snap.has_sidecar and not snap.has_mesh and not snap.demo and snap.port == grange.port
+    assert snap.has_tailnet and not snap.has_mesh and not snap.demo and snap.port == grange.port
     assert not hasattr(snap, "clock") and snap.loop == "", "no time of day goes to the window"
+    assert not hasattr(snap, "docker"), "nothing is asked of Docker"
     peers = by_name(snap)
     assert set(peers) == {"alice", "bob", "carol"}
 
@@ -76,7 +74,8 @@ def test_records_are_joined_to_devices_by_hostname(grange, docker):
     assert alice.record.agents == 3 and not alice.record.farm_stale
     assert alice.record.rev is None and alice.record.counter is None       # needs /v1/mesh
     assert alice.tailnet.online and alice.tailnet.path == "direct" and alice.tailnet.endpoint == "192.168.1.26:41641"
-    assert alice.tailnet.handshake_age == pytest.approx(40.0, abs=0.5) and (alice.tailnet.rx, alice.tailnet.tx) == (100, 200)
+    assert alice.tailnet.handshake_age == pytest.approx(40.0) and (alice.tailnet.rx, alice.tailnet.tx) == (100, 200)
+    assert not alice.tailnet.stale
     assert alice.bound is None and alice.gossip is None                    # needs /v1/mesh too
 
     bob = peers["bob"]                                   # a record, and no device by that name
@@ -96,19 +95,18 @@ def test_records_are_joined_to_devices_by_hostname(grange, docker):
     assert me.fresh_polls == 3 and me.fresh_unchanged == 3
     assert me.rev is None and me.sent is None and me.longpolls is None
 
-    assert snap.sidecar.state == "ok" and snap.sidecar.backend == "Running" and snap.sidecar.home_derp == "hs"
-    assert snap.sidecar.path_bytes == {"derp": 2000, "direct": 102000}
-    assert snap.docker.available and snap.docker.sidecar == "agent-grange-tailscale-1"
-    assert snap.docker.sidecar_state == "running" and snap.docker.grange_health == "healthy"
+    sc = snap.sidecar
+    assert sc.state == "ok" and sc.backend == "Running" and (sc.home_derp, sc.home_region) == ("hs", 999)
+    assert sc.since == pytest.approx(600.0) and sc.path_bytes == {"derp": 2000, "direct": 102000}
     assert snap.events == [] and snap.strangers == [] and snap.note == ""
     assert grange.wrote() == []                          # it reads; farm writes
 
 
-def test_ages_tick_between_reads(grange, docker):
+def test_ages_tick_between_reads(grange):
     grange.set_granges([entry("alice", seen=2.0, farm=8.0)])
-    devices(docker, dev("alice", 6, cur_addr="1.2.3.4:5", handshake=WALL - 40))
-    src, clock = source(grange, docker)
-    src.poll_api(), src.poll_sidecar(), src.poll_ping()
+    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5", handshake=40.0))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet(), src.poll_ping()
     before = src.snapshot()
     clock.tick(3)
     after = src.snapshot()
@@ -120,7 +118,6 @@ def test_ages_tick_between_reads(grange, docker):
     assert a0.tailnet.rtt_ms == 7.0 and a1.tailnet.rtt_age - a0.tailnet.rtt_age == pytest.approx(3)
     assert after.me.farm_age - before.me.farm_age == pytest.approx(3)
     assert after.me.last_gossip_age - before.me.last_gossip_age == pytest.approx(3)
-    assert after.docker.sidecar_for - before.docker.sidecar_for == pytest.approx(3)
     assert after.sidecar.since - before.sidecar.since == pytest.approx(3)
 
 
@@ -196,32 +193,32 @@ def test_a_gone_record_is_remembered_ten_minutes_and_events_five(grange):
     assert src.snapshot().peers == []
 
 
-def test_a_gone_record_stays_while_its_device_is_listed(grange, docker):
+def test_a_gone_record_stays_while_its_device_is_listed(grange):
     grange.set_granges([entry("alice")])
-    devices(docker, dev("alice", 6, cur_addr="1.2.3.4:5"))
-    src, clock = source(grange, docker)
-    src.poll_api(), src.poll_sidecar()
+    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
     grange.set_granges([])
     src.poll_api()
     clock.tick(FORGET_S + 100)
-    src.poll_sidecar()
+    src.poll_tailnet()
     alice = by_name(src.snapshot())["alice"]
     assert alice.gone.kind == "left" and alice.gone.age == pytest.approx(FORGET_S + 100)
     assert alice.tailnet.online and alice.key == "100.64.0.6:7789"
 
 
 # ---- nothing answers, the image is stale, the grange restarts --------------------------------------
-def test_nothing_answering_freezes_the_last_picture(grange, docker):
+def test_nothing_answering_freezes_the_last_picture(grange):
+    """The port is the sidecar's to publish, so a sidecar that stops takes the grange's whole
+    API with it, what it said of the tailnet included. What was last read stays, and stops."""
     grange.set_granges([entry("alice", seen=2.0, farm=8.0)])
-    devices(docker, dev("alice", 6, cur_addr="1.2.3.4:5", handshake=WALL - 10))
-    src, clock = source(grange, docker)
+    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5", handshake=10.0))
+    src, clock = source(grange)
     src.api.timeout = 0.5
-    src.poll_api(), src.poll_sidecar()
+    src.poll_api(), src.poll_tailnet()
     clock.tick(4)
-    grange.close()                                       # the sidecar stops: the port goes with it
-    docker.stop("ts", down_for=1)
-    assert src.poll_api() is False
-    src.poll_sidecar()
+    grange.close()
+    assert src.poll_api() is False and src.poll_tailnet() is False and src.poll_ping() is False
     clock.tick(6)
     src.poll_api()
     snap = src.snapshot()
@@ -230,71 +227,67 @@ def test_nothing_answering_freezes_the_last_picture(grange, docker):
     assert alice.record.seen_age == pytest.approx(6.0)   # 2 s, plus the 4 s before it went: then it stops
     assert alice.record.farm_age == pytest.approx(12.0)
     assert snap.me.farm_age == pytest.approx(9.0)
-    assert alice.tailnet.stale and not snap.has_sidecar  # last known: nobody to ask
-    assert snap.docker.sidecar_state == "exited" and snap.docker.sidecar_for == pytest.approx(7, abs=2)
-    assert snap.docker.grange_state == "running"         # still up, with no network
-    assert snap.sidecar.state == "unknown"
-    assert ("sidecar", "djp3") in kinds(snap)
+    assert alice.tailnet.stale and alice.tailnet.path == "direct", "last known: nobody to ask"
+    assert alice.tailnet.handshake_age == pytest.approx(14.0), "and its ages stopped with the rest"
+    assert snap.sidecar.since == pytest.approx(604.0)
 
 
-def test_a_grange_never_reached_says_so(docker):
-    src = LiveSource(port=closed_port(), docker_socket=docker.path, agents_wait=0, clock=(clock := FakeClock()))
+def test_a_grange_never_reached_says_so():
+    src = LiveSource(port=closed_port(), agents_wait=0, clock=(clock := FakeClock()))
     src.api.timeout = 0.5
-    assert src.poll_api() is False
+    assert src.poll_api() is False and src.poll_tailnet() is False and src.poll_ping() is False
     clock.tick(5)
     snap = src.snapshot()
     assert not snap.reachable and not snap.ever_reached and snap.unreachable_for == pytest.approx(5)
     assert snap.peers == [] and snap.me.gid == ""
-    src.poll_sidecar()
-    assert "publishes port" in src.snapshot().note       # Docker is there; our sidecar is not
+    assert not snap.has_tailnet and not snap.has_mesh and snap.sidecar.state == "unknown"
 
 
-def test_a_stale_image_stops_the_grange_and_nothing_it_said_is_handed_on(grange, docker):
+def test_a_stale_image_stops_the_grange_and_nothing_it_said_is_handed_on(grange):
     """The tag moved: every route answers 503 and the grange gossips with nobody (R5.16).
-    Nothing keeps up what it said before, so none of it is in the Snapshot. What the sidecar
-    says through Docker still is."""
+    Nothing keeps up what it said before, so none of it is in the Snapshot. Nor is anything
+    of its sidecar: GET /v1/tailnet answers 503 with the rest (R5.19)."""
     grange.set_granges([entry("alice", seen=2.0, farm=8.0, agents=3), entry("bob", seen=4.0)])
     grange.health.update(peers_discovered=2, peers_live=2, last_gossip_age_s=0.5)
-    devices(docker, dev("alice", 6, cur_addr="192.168.1.26:41641", handshake=WALL - 40))
-    src, clock = source(grange, docker)
-    assert src.poll_api() and src.poll_sidecar()
+    devices(grange, dev("alice", 6, cur_addr="192.168.1.26:41641", handshake=40.0))
+    src, clock = source(grange)
+    assert src.poll_api() and src.poll_tailnet()
     before = src.snapshot()
     assert not before.refusing and by_name(before)["alice"].record is not None and before.me.agents == 1
+    assert before.has_tailnet and by_name(before)["alice"].tailnet.path == "direct"
     assert len(before.farms["alice"]) == 3 and before.farm_watched is not None
     clock.tick(3)
     grange.stale = STALE_BODY                            # the tag moved
     assert src.poll_api() is False
     clock.tick(10)
     src.poll_api()
-    src.poll_sidecar()
+    assert src.poll_tailnet() is False and src.poll_ping() is False
     snap = src.snapshot()
     assert snap.reachable and snap.unreachable_for is None and snap.refusing
     me = snap.me
     assert me.image_stale and me.built == "bf6e87e" and me.tag_commit == "c0ffee1"
     assert me.fresh_summary == "the tag moved past this image"
     assert me.stale_for == pytest.approx(10.0)
-    assert me.gid == "djp3" and me.address == "100.64.0.5:7789"           # who and where: still true
+    assert me.gid == "djp3" and me.address == "", "who it is, and no more: where it is came from its sidecar"
     assert me.farm_age is None and me.last_gossip_age is None and me.agents == 0 and me.cursor == 0
     assert me.peers_live is None and me.peers_discovered is None
-    peers = by_name(snap)
-    assert set(peers) == {"alice"}, "bob was a record and no device: nothing says he is there now"
-    alice = peers["alice"]
-    assert alice.record is None and alice.gone is None and alice.gossip is None and alice.back_age is None
-    assert alice.tailnet.online and alice.tailnet.path == "direct" and not alice.tailnet.stale
-    assert snap.has_sidecar and snap.sidecar.state == "ok"
+    assert snap.peers == [], "nothing says who is there now, not even the sidecar"
+    assert not snap.has_tailnet and snap.sidecar.state == "unknown" and snap.sidecar.path_bytes == {}
     assert ("refused", 503) in [(e.kind, e.status) for e in snap.events]
     assert snap.farms == {} and snap.farm_news == [] and snap.farm_watched is None, "nor any agent"
     clock.tick(50)
     assert src.snapshot().me.stale_for == pytest.approx(60.0)
     grange.stale = None                                  # make update
     src.poll_api()
+    assert src.poll_tailnet(), "asked again the moment it runs, not a minute later"
     snap = src.snapshot()
     assert not snap.refusing and snap.me.stale_for is None
     assert by_name(snap)["alice"].record.seen_age == pytest.approx(2.0) and "bob" in by_name(snap)
+    assert snap.has_tailnet and by_name(snap)["alice"].tailnet.path == "direct"
     assert len(snap.farms["alice"]) == 3
 
 
-def test_a_stale_image_with_no_docker_leaves_only_that_it_is_stale(grange):
+def test_a_stale_image_met_with_nothing_but_the_board_leaves_only_that_it_is_stale(grange):
     grange.set_granges([entry("alice", seen=2.0)])
     src, clock = source(grange)
     src.poll_api()
@@ -302,7 +295,7 @@ def test_a_stale_image_with_no_docker_leaves_only_that_it_is_stale(grange):
     src.poll_api()
     clock.tick(4)
     snap = src.snapshot()
-    assert snap.refusing and snap.peers == [] and not snap.has_sidecar
+    assert snap.refusing and snap.peers == [] and not snap.has_tailnet
     assert snap.me.image_stale and snap.me.stale_for == pytest.approx(4.0)
 
 
@@ -567,277 +560,443 @@ def test_a_corrected_incarnation_is_not_a_restart(grange):
     assert snap.me.incarnation == 1001 and snap.events == []
 
 
-# ---- the sidecar -----------------------------------------------------------------------------------
-def test_sidecar_state_from_tailscaleds_own_words():
-    assert sidecar_state("Running", []) == "ok"
-    assert sidecar_state("Running", ["Unable to connect to the Tailscale coordination server"]) == "no-control"
-    assert sidecar_state("Running", ["not connected to control"]) == "no-control"
-    assert sidecar_state("Running", ["some other warning"]) == "ok"
-    assert sidecar_state("NeedsLogin", []) == "logged-out"
-    assert sidecar_state("Stopped", []) == "logged-out"
-    assert sidecar_state("Starting", []) == "unknown"        # passes by at every start, as NoState does
-    assert sidecar_state("NoState", []) == "unknown"
+# ---- the sidecar, as the grange relays it (GET /v1/tailnet) -----------------------------------------
+def test_how_a_device_is_reached_is_read_from_what_the_sidecar_lists():
+    a = ("grange-alice", "100.64.0.6")
+    assert path_of(device(*a, cur_addr="1.2.3.4:5")) == "direct"
+    assert path_of(device(*a)) == "derp"
+    assert path_of(device(*a, peer_relay="100.64.0.7:41641:vni:5")) == "peer"
+    assert path_of(device(*a, cur_addr="1.2.3.4:5", peer_relay="100.64.0.7:41641:vni:5")) == "direct"
+    assert path_of(device(*a, cur_addr="1.2.3.4:5", active=False)) is None, "online with no session: no path in use"
+    assert path_of(device(*a, online=False, active=False)) is None
 
 
-def test_a_sidecar_that_changes_state_is_an_event(grange, docker):
-    devices(docker, dev("alice", 6))
-    src, clock = source(grange, docker)
-    src.poll_api(), src.poll_sidecar()
+def test_a_sidecar_that_changes_state_is_an_event(grange):
+    devices(grange, dev("alice", 6))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
     assert src.snapshot().sidecar.state == "ok" and src.snapshot().events == []
     clock.tick(5)
-    devices(docker, dev("alice", 6), health=["Unable to connect to the Tailscale coordination server"])
-    src.poll_sidecar()
+    devices(grange, dev("alice", 6), state="no-control", state_age=0.0,
+            health=["Unable to connect to the Tailscale coordination server"])
+    src.poll_tailnet()
     clock.tick(2)
     snap = src.snapshot()
     assert snap.sidecar.state == "no-control" and snap.sidecar.since == pytest.approx(2)
     assert snap.sidecar.health == ("Unable to connect to the Tailscale coordination server",)
     assert [(e.kind, e.peer, e.ok) for e in snap.events] == [("sidecar", "djp3", False)]
-    devices(docker, backend="NeedsLogin")
-    src.poll_sidecar()
+    devices(grange, state="logged-out", state_age=0.0, backend="NeedsLogin")
+    src.poll_tailnet()
     assert src.snapshot().sidecar.state == "logged-out"
-    devices(docker, dev("alice", 6))
-    src.poll_sidecar()
+    devices(grange, dev("alice", 6))
+    src.poll_tailnet()
     assert src.snapshot().sidecar.state == "ok" and src.snapshot().events[-1].ok
 
 
-def test_a_path_that_changes_is_an_event(grange, docker):
-    devices(docker, dev("tobias", 11, cur_addr="192.168.51.31:41641"))
-    src, clock = source(grange, docker)
-    src.poll_api(), src.poll_sidecar()
+def test_a_sidecar_the_grange_cannot_reach_leaves_its_devices_as_last_known(grange):
+    """The route still answers then, with what the grange last read (R5.26)."""
+    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5", handshake=10.0))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    assert src.poll_ping()
+    clock.tick(2)
+    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5", handshake=26.0), state="no-socket", state_age=12.0,
+            reachable=False, unreachable_for=14.0, status_age=16.0)
+    src.poll_tailnet()
+    snap = src.snapshot()
+    assert snap.has_tailnet and snap.sidecar.state == "no-socket"
+    assert snap.sidecar.since == pytest.approx(14.0), "since the first call the daemon did not answer"
+    alice = by_name(snap)["alice"]
+    assert alice.tailnet.stale and alice.tailnet.path == "direct" and alice.tailnet.handshake_age == pytest.approx(26.0)
+    assert [(e.kind, e.ok, e.note) for e in snap.events] == [("sidecar", False, "the grange can't reach its sidecar")]
+    asked = len(grange.pinged())
+    assert src.poll_ping() is False and len(grange.pinged()) == asked, "a ping would only be answered 502"
+
+
+def test_a_grange_with_no_sidecar_has_none_to_show(grange):
+    """Plain mode. The state is unknown, which is not a sidecar lost: nothing here is drawn as
+    broken, and nobody is pinged."""
+    grange.tailnet = tailnet(state="unknown", state_age=None, reachable=False, status_age=None, backend="",
+                             ip="", relay="", relay_id=None, direct=0, derp=0)
+    src, _ = source(grange)
+    src.poll_api()
+    assert src.poll_tailnet() and src.poll_ping() is False
+    snap = src.snapshot()
+    assert snap.has_tailnet and snap.sidecar.state == "unknown" and snap.sidecar.since is None
+    assert snap.sidecar.path_bytes == {} and snap.me.address == "" and snap.peers == [] and snap.events == []
+
+
+def test_a_path_that_changes_is_an_event(grange):
+    devices(grange, dev("tobias", 11, cur_addr="192.168.51.31:41641"))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
     clock.tick(5)
-    devices(docker, dev("tobias", 11, cur_addr="", relay="headscale"))
-    src.poll_sidecar()
+    devices(grange, dev("tobias", 11, relay="headscale"))
+    src.poll_tailnet()
     snap = src.snapshot()
     assert by_name(snap)["tobias"].tailnet.path == "derp"
     assert [(e.kind, e.peer, e.ok) for e in snap.events] == [("path", "tobias", False)]
     assert "headscale" in snap.events[0].note
     clock.tick(5)
-    devices(docker, dev("tobias", 11, cur_addr="192.168.51.31:41641"))
-    src.poll_sidecar()
+    devices(grange, dev("tobias", 11, relay="headscale", peer_relay="100.64.0.7:41641:vni:5"))
+    src.poll_tailnet()
+    tobias = by_name(src.snapshot())["tobias"]
+    assert tobias.tailnet.path == "peer" and tobias.tailnet.relay == "100.64.0.7:41641:vni:5"
+    assert len(src.snapshot().events) == 1, "one relay for another is not news"
+    clock.tick(5)
+    devices(grange, dev("tobias", 11, cur_addr="192.168.51.31:41641"))
+    src.poll_tailnet()
     assert [(e.kind, e.ok) for e in src.snapshot().events] == [("path", False), ("path", True)]
 
 
-def test_a_young_sidecar_and_an_idle_link_are_not_path_news(grange, docker):
-    docker.add("ts", "agent-grange-tailscale-1", "tailscale", port=grange.port, up_for=5)     # just started
-    devices(docker, dev("alice", 6, cur_addr="", active=True), dev("bob", 1, cur_addr="1.2.3.4:5"))
-    src, clock = source(grange, docker)
-    src.poll_api(), src.poll_sidecar()
-    devices(docker, dev("alice", 6, cur_addr="9.9.9.9:1"), dev("bob", 1, cur_addr="", active=False))
-    src.poll_sidecar()                                   # DERP first, then direct: how every start goes
+def test_a_sidecar_new_to_its_state_and_an_idle_link_are_not_path_news(grange):
+    devices(grange, dev("alice", 6), dev("bob", 1, cur_addr="1.2.3.4:5"), state_age=5.0)        # just up
+    src, _ = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    devices(grange, dev("alice", 6, cur_addr="9.9.9.9:1"), dev("bob", 1, active=False), state_age=7.0)
+    src.poll_tailnet()                                   # DERP first, then direct: how every start goes
     snap = src.snapshot()
     assert snap.events == []
-    assert by_name(snap)["bob"].tailnet.path == "derp"   # shown as what traffic would start on
-    docker.add("ts", "agent-grange-tailscale-1", "tailscale", port=grange.port, up_for=600)
-    devices(docker, dev("alice", 6, cur_addr="9.9.9.9:1"), dev("bob", 1, cur_addr="1.2.3.4:5"))
-    src.poll_sidecar()
+    assert by_name(snap)["bob"].tailnet.path is None, "online with no session is idle, not relayed"
+    devices(grange, dev("alice", 6, cur_addr="9.9.9.9:1"), dev("bob", 1, cur_addr="1.2.3.4:5"))
+    src.poll_tailnet()
     assert src.snapshot().events == []                   # idle and back: nothing was relayed
 
 
-def test_pings_go_round_the_online_peers(grange, docker):
-    devices(docker, dev("alice", 6, cur_addr="1.1.1.1:1"), dev("bob", 1, cur_addr="2.2.2.2:2"),
-            dev("frank", 12, online=False))
-    src, clock = source(grange, docker)
-    src.poll_api(), src.poll_sidecar()
+def test_what_was_relayed_is_counted_together_whichever_way_it_went(grange):
+    devices(grange, direct=1000, derp=200, peer_relay=50)
+    src, _ = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    assert src.snapshot().sidecar.path_bytes == {"direct": 1000, "derp": 250}
+
+
+# ---- the pings, which the grange sends when asked (POST /v1/tailnet/ping) ----------------------------
+def test_pings_go_round_the_online_devices(grange):
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1"), dev("bob", 1, cur_addr="2.2.2.2:2"),
+            dev("frank", 12, online=False, active=False))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
     assert src.poll_ping() and src.poll_ping() and src.poll_ping()
-    pinged = [cmd[-1] for _, cmd in docker.execs.values() if cmd[:2] == ["tailscale", "ping"]]
-    assert pinged == ["100.64.0.1", "100.64.0.6", "100.64.0.1"]            # in turn, never the offline one
+    assert grange.pinged() == ["100.64.0.1:7789", "100.64.0.6:7789", "100.64.0.1:7789"], "in turn, never the offline one"
     clock.tick(2)
     peers = by_name(src.snapshot())
     assert peers["alice"].tailnet.rtt_ms == 7.0 and peers["alice"].tailnet.rtt_age == pytest.approx(2)
     assert peers["frank"].tailnet.rtt_ms is None and peers["frank"].tailnet.path is None
     assert not peers["frank"].tailnet.online
+    assert grange.wrote() == [], "asking for a ping writes nothing"
 
 
-def test_without_docker_the_records_still_show(grange):
+def test_a_ping_with_no_pong_keeps_the_last_round_trip(grange):
+    """The grange keeps the last ping for a device, answered or not. The last one that brought
+    a pong is remembered here, with its age."""
+    a = "100.64.0.6:7789"
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1"))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    grange.pongs[a] = pong(a, 4.5, peer="alice")
+    assert src.poll_ping()
+    clock.tick(3)
+    grange.pongs[a] = no_pong(a, peer="alice")
+    lost = {k: v for k, v in no_pong(a).items() if k not in ("peer", "address")}
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping={**lost, "age_s": 0.2}))
+    src.poll_tailnet()
+    assert src.poll_ping() is False
+    alice = by_name(src.snapshot())["alice"]
+    assert alice.tailnet.rtt_ms == 4.5 and alice.tailnet.rtt_age == pytest.approx(3)
+    for nothing_to_learn in (429, 502, 404):             # one still running; no daemon; no such address yet
+        grange.pongs[a] = nothing_to_learn
+        assert src.poll_ping() is False
+    assert by_name(src.snapshot())["alice"].tailnet.rtt_ms == 4.5 and src.snapshot().note == ""
+
+
+def test_a_viewer_just_opened_takes_the_round_trip_the_grange_last_measured(grange):
+    def last(result: dict, age: float) -> dict:          # a device's ping: the answer without peer and address
+        return {**{k: v for k, v in result.items() if k not in ("peer", "address")}, "age_s": age}
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping=last(pong("100.64.0.6:7789", 2.9), 3.0)),
+            dev("bob", 1, ping=last(no_pong("100.64.0.1:7789"), 1.0)), dev("carol", 13))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    clock.tick(1)
+    peers = by_name(src.snapshot())
+    assert peers["alice"].tailnet.rtt_ms == 2.9 and peers["alice"].tailnet.rtt_age == pytest.approx(4.0)
+    assert peers["bob"].tailnet.rtt_ms is None and peers["carol"].tailnet.rtt_ms is None
+
+
+# ---- a grange that does not have the routes ----------------------------------------------------------
+def test_a_grange_without_the_routes_still_shows_its_records(grange):
+    """An older grange answers 404 to GET /v1/mesh and GET /v1/tailnet. Its board is read as
+    ever; of its sidecar nothing is known, and nothing else is asked for it."""
     grange.set_granges([entry("alice", seen=2.0)])
-    src, _ = source(grange)                              # use_docker off
-    assert src.poll_api() and src.poll_sidecar() is False and src.poll_ping() is False
+    src, clock = source(grange)
+    assert src.poll_api() and src.poll_tailnet() is False and src.poll_ping() is False
     snap = src.snapshot()
     alice = by_name(snap)["alice"]
-    assert alice.record.seen_age == pytest.approx(2.0) and alice.tailnet is None and alice.key == "alice"
-    assert not snap.has_sidecar and not snap.docker.available and snap.sidecar.state == "unknown"
-    assert "Docker is not asked" in snap.note
+    assert alice.record.seen_age == pytest.approx(2.0) and alice.key == "alice"
+    assert alice.tailnet is None and alice.gossip is None and alice.bound is None
+    assert not snap.has_tailnet and not snap.has_mesh and snap.sidecar.state == "unknown" and snap.me.address == ""
+    assert snap.note == ""
+
+    def asked(path: str) -> int:
+        return sum(1 for _, p in grange.requests if p == path)
+    assert (asked("/v1/mesh"), asked("/v1/tailnet")) == (1, 1) and grange.pinged() == []
+    clock.tick(30)
+    src.poll_api(), src.poll_tailnet()
+    assert (asked("/v1/mesh"), asked("/v1/tailnet")) == (1, 1), "each is asked again once a minute, not every round"
+    clock.tick(31)
+    devices(grange, dev("alice", 6))
+    src.poll_api()
+    assert src.poll_tailnet() and src.snapshot().has_tailnet and asked("/v1/mesh") == 2
 
 
-def test_docker_that_is_not_there_is_a_note(grange, tmp_path):
-    src = LiveSource(port=grange.port, docker_socket=str(tmp_path / "none.sock"), agents_wait=0, clock=FakeClock())
-    src.poll_api(), src.poll_sidecar()
+def test_a_grange_that_restarts_is_asked_at_once_what_it_serves(grange):
+    """make update: the new grange may have routes the old one had not."""
+    grange.set_granges([entry("alice")])
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    assert not src.snapshot().has_mesh and not src.snapshot().has_tailnet
+    clock.tick(5)
+    src._lost()                                          # make down ...
+    grange.mesh = MESH
+    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
+    grange.restart(2000, [entry("alice")])               # ... make up, five seconds after the last time it was asked
+    src.poll_api()
+    assert src.poll_tailnet()
     snap = src.snapshot()
-    assert snap.reachable and not snap.docker.available and not snap.has_sidecar
-    assert snap.note.startswith("Docker: Docker does not answer")
+    assert snap.has_mesh and snap.has_tailnet and by_name(snap)["alice"].gossip is not None
 
 
-# ---- GET /v1/mesh, when the grange has it -----------------------------------------------------------
+# ---- GET /v1/mesh, joined to GET /v1/tailnet by address ----------------------------------------------
 MESH = {
-    "grange": "djp3", "address": "100.64.0.5:7789", "group": "default", "incarnation": 1000, "rev": 14,
+    "grange": "djp3", "address": "100.64.0.5:7789", "group": "default", "proto": 1, "incarnation": 1000, "rev": 14,
     "counter": 912, "cursor": 2, "uptime_s": 5321.4,
-    "farm": {"last_push_age_s": 7.2, "pushes": 180, "stale": False},
+    "image": {"commit": "bf6e87e21b0775d37e39f5892a95d358f84f73d1", "tag": "agent-grange-latest",
+              "tag_commit": "bf6e87e21b0775d37e39f5892a95d358f84f73d1", "verdict": "fresh"},
+    "freshness": {"last_polled": None, "last_summary": "current", "recheck_seconds": 30.0, "polls": 3,
+                  "consecutive_unchanged_polls": 3},
+    "farm": {"last_push_age_s": 7.2, "pushes": 180, "stale": False, "agents": 1},
     "local_api": {"long_polls": 1},
     "gossip": {"sent": {"push": 812, "repair": 1774, "probe": 59}, "outstanding": 0,
-               "neighbours": ["100.64.0.6:7789", "100.64.0.9:7789"], "resumes": 0, "corrections": 0},
+               "neighbours": ["100.64.0.6:7789"], "discovered": 2, "live": 1, "last_ok_age_s": 0.8,
+               "discovery_age_s": 12.0, "resumes": 0, "corrections": 0},
+    "duplicate_id": False, "duplicate_source": None,
     "peers": [
+        {"address": "100.64.0.14:7789", "id": None, "hostname": "grange-judy", "hint": True, "failed": True,
+         "role": "outside", "last_ok_age_s": None, "last_status": 409, "fails": 3, "last_fail_age_s": 20.0,
+         "last_fail_status": 409, "last_error": "group 'default' is not 'proto-judy'",
+         "sent": {"push": 0, "repair": 3, "probe": 0}, "recv": {"push": 0, "repair": 0},
+         "bytes_out": 2574, "bytes_in": 6681, "lag": None, "record": None},
         {"address": "100.64.0.6:7789", "id": "alice", "hostname": "grange-alice", "hint": True, "failed": False,
-         "role": "successor", "last_ok_age_s": 0.8, "last_fail_age_s": None, "last_status": 204,
+         "role": "successor", "last_ok_age_s": 0.8, "last_status": 204, "fails": 1, "last_fail_age_s": 40.0,
+         "last_fail_status": None, "last_error": "timeout",
          "sent": {"push": 61, "repair": 40, "probe": 0}, "recv": {"push": 58, "repair": 37},
          "bytes_out": 74120, "bytes_in": 69311, "lag": 0,
          "record": {"incarnation": 1795040000047, "rev": 9, "counter": 530, "seen_age_s": 0.8, "farm_age_s": 12.0,
-                    "farm_stale": False, "agents": 5},
-         "tailnet": {"cur_addr": "192.168.1.26:41641", "relay": "headscale", "rx": 81233, "tx": 86010,
-                     "last_handshake_age_s": 61.0, "latency_ms": 2.9}},
-        {"address": "100.64.0.14:7789", "id": None, "hostname": "grange-judy", "hint": True, "failed": True,
-         "role": "outside", "last_ok_age_s": None, "last_fail_age_s": 20.0, "last_status": 409, "fails": 3,
-         "sent": {"probe": 3}, "recv": {}, "bytes_out": 0, "bytes_in": 0,
-         "record": None, "tailnet": {"cur_addr": "", "relay": "headscale", "rx": 0, "tx": 0,
-                                     "last_handshake_age_s": None, "latency_ms": 5.6}},
+                    "farm_stale": False, "agents": 5, "held_for_s": 12.0, "admitted": "restart"}},
     ],
-    "forgotten": [{"id": "frank", "removed_age_s": 30.2, "why": "expired"}],
+    "forgotten": [{"id": "frank", "why": "expired", "removed_age_s": 30.2, "forget_left_s": 569.8,
+                   "incarnation": 1795040000091, "counter": 418}],
     "rejected": {"proto": 0, "group": 9, "identity": 1, "overflow": 0},
-    "tailnet": {"backend": "Running", "home_derp": "headscale", "health": [],
-                "bytes": {"direct": 1882113, "derp": 20211}},
+    "refusals": [
+        {"source": "100.64.0.14", "address": "100.64.0.14:7789", "kind": "group", "status": 409, "count": 9,
+         "last_age_s": 2.0, "note": "group 'proto-judy' is not 'default'"},
+        {"source": "100.64.0.40", "address": None, "kind": "identity", "status": 403, "count": 1,
+         "last_age_s": 15.0, "note": "source device does not carry the grange tag"},
+    ],
 }
+ALICES_LAST_PING = {"ok": True, "latency_ms": 2.9, "path": "direct", "endpoint": "192.168.1.26:41641",
+                    "derp_region_id": None, "derp_region_code": "", "error": "", "age_s": 3.0}
 
 
-def test_mesh_slots_in_when_the_grange_has_it(grange):
+def team() -> dict:
+    """GET /v1/tailnet beside MESH: judy and alice, whom the grange has discovered, and zoe,
+    whose device the sidecar lists and the grange's next discovery has yet to find."""
+    return tailnet([dev("judy", 14, active=False, relay="headscale"),
+                    dev("alice", 6, cur_addr="192.168.1.26:41641", relay="headscale", rx=81233, tx=86010,
+                        handshake=61.0, ping=ALICES_LAST_PING),
+                    dev("zoe", 20, cur_addr="10.9.9.9:41641", relay="headscale")],
+                   relay="headscale", direct=1882113, derp=20211, peer_relay=100)
+
+
+def test_the_mesh_and_the_tailnet_are_joined_by_address(grange):
     grange.set_granges([entry("alice", seen=0.8, agents=5)])
     src, clock = source(grange)
-    src.poll_api()
-    assert not src.snapshot().has_mesh
-    grange.mesh = MESH
-    clock.tick(60)                                       # the next probe
-    src.poll_api()
+    src.poll_api(), src.poll_tailnet()
+    assert not src.snapshot().has_mesh and not src.snapshot().has_tailnet
+    grange.mesh, grange.tailnet = MESH, team()
+    clock.tick(60)                                       # the next time each is asked
+    src.poll_api(), src.poll_tailnet()
     clock.tick(2)
     snap = src.snapshot()
-    assert snap.has_mesh and snap.has_sidecar
+    assert snap.has_mesh and snap.has_tailnet
     peers = by_name(snap)
-    assert set(peers) == {"alice", "judy", "frank"}
+    assert set(peers) == {"alice", "judy", "frank", "zoe"}
 
     alice = peers["alice"]
-    assert alice.bound is True and alice.key == "100.64.0.6:7789"
-    assert alice.gossip.role == "successor" and not alice.gossip.failing
-    assert alice.gossip.last_ok_age == pytest.approx(2.8) and alice.gossip.last_status is None
+    assert alice.bound is True and alice.key == alice.address == "100.64.0.6:7789"
+    assert alice.gossip.role == "successor" and not alice.gossip.failing, "it failed once, and has answered since"
+    assert alice.gossip.last_ok_age == pytest.approx(2.8) and alice.gossip.last_fail_age == pytest.approx(42.0)
+    assert alice.gossip.last_status is None and alice.gossip.last_note == "timeout" and alice.gossip.fails == 1
     assert alice.gossip.sent == {"push": 61, "repair": 40, "probe": 0} and alice.gossip.bytes_out == 74120
     assert (alice.record.rev, alice.record.counter, alice.record.incarnation) == (9, 530, 1795040000047)
     assert alice.record.seen_age == pytest.approx(2.8) and alice.record.agents == 5
-    assert alice.tailnet.path == "direct" and alice.tailnet.rtt_ms == 2.9
-    assert alice.tailnet.handshake_age == pytest.approx(63.0)
+    assert alice.record.held_for == pytest.approx(14.0) and (alice.back_kind, alice.back_age) == ("restart", pytest.approx(14.0))
+    assert alice.tailnet.path == "direct" and alice.tailnet.endpoint == "192.168.1.26:41641" and not alice.tailnet.stale
+    assert alice.tailnet.rtt_ms == 2.9 and alice.tailnet.rtt_age == pytest.approx(5.0)
+    assert alice.tailnet.handshake_age == pytest.approx(63.0) and (alice.tailnet.rx, alice.tailnet.tx) == (81233, 86010)
 
     judy = peers["judy"]                                 # answers, refused: never bound
     assert judy.bound is False and judy.record is None and judy.hostname == "grange-judy"
     assert judy.gossip.failing and judy.gossip.failed and judy.gossip.last_status == 409 and judy.gossip.fails == 3
-    assert judy.tailnet.path == "derp" and judy.tailnet.handshake_age is None
+    assert "proto-judy" in judy.gossip.last_note
+    assert judy.tailnet.online and judy.tailnet.path is None and judy.tailnet.handshake_age is None
 
     frank = peers["frank"]                               # in the forget map only
     assert frank.gone.kind == "expired" and frank.gone.age == pytest.approx(32.2)
-    assert frank.gone.forget_left == pytest.approx(FORGET_S - 32.2)
+    assert frank.gone.forget_left == pytest.approx(567.8)
+
+    zoe = peers["zoe"]                                   # a device, and not yet an address of the grange's
+    assert zoe.key == zoe.address == "100.64.0.20:7789" and zoe.bound is False
+    assert zoe.gossip is None and zoe.record is None and zoe.tailnet.path == "direct"
 
     me = snap.me
     assert (me.rev, me.counter, me.group, me.address) == (14, 912, "default", "100.64.0.5:7789")
-    assert me.sent == {"push": 812, "repair": 1774, "probe": 59} and me.neighbours == 2 and me.longpolls == 1
+    assert me.sent == {"push": 812, "repair": 1774, "probe": 59} and me.neighbours == 1 and me.longpolls == 1
     assert me.farm_pushes == 180 and me.farm_age == pytest.approx(9.2)
     assert me.rejected == {"proto": 0, "group": 9, "identity": 1, "overflow": 0}
-    assert snap.sidecar.state == "ok" and snap.sidecar.home_derp == "headscale"
-    assert snap.sidecar.path_bytes == {"direct": 1882113, "derp": 20211}
+    assert (me.peers_discovered, me.peers_live) == (2, 1)
+    assert [(e.peer, e.status) for e in snap.strangers] == [("100.64.0.40", 403)], "judy's refusals are hers, above"
+    sc = snap.sidecar
+    assert sc.state == "ok" and (sc.home_derp, sc.home_region) == ("headscale", 999)
+    assert sc.path_bytes == {"direct": 1882113, "derp": 20311}
+    assert grange.wrote() == []
 
 
-def test_a_stale_image_drops_what_the_mesh_said_too(grange, docker):
-    """With the mesh the tailnet values are the grange's own relay of its sidecar. Once it
-    refuses everything they are as old as the rest: the sidecar is asked through Docker."""
+def test_a_stale_image_drops_what_the_mesh_and_the_tailnet_said(grange):
     grange.set_granges([entry("alice", seen=0.8, agents=5)])
-    grange.mesh = MESH
-    devices(docker, dev("alice", 6, cur_addr="192.168.1.26:41641", handshake=WALL - 40))
-    src, clock = source(grange, docker)
-    assert src.poll_api() and src.poll_sidecar()
+    grange.mesh, grange.tailnet = MESH, team()
+    src, clock = source(grange)
+    assert src.poll_api() and src.poll_tailnet()
     before = src.snapshot()
     assert before.has_mesh and by_name(before)["judy"].gossip.failing and before.me.rev == 14
     grange.stale = STALE_BODY
     assert src.poll_api() is False
     clock.tick(5)
-    src.poll_sidecar()
+    src.poll_tailnet()
     snap = src.snapshot()
-    assert snap.refusing and not snap.has_mesh
-    assert set(by_name(snap)) == {"alice"}, "judy and frank were the grange's to name"
-    alice = by_name(snap)["alice"]
-    assert alice.gossip is None and alice.record is None and alice.bound is None
-    assert alice.tailnet.path == "direct" and alice.tailnet.handshake_age == pytest.approx(45.0, abs=0.5)
+    assert snap.refusing and not snap.has_mesh and not snap.has_tailnet and snap.peers == []
     assert snap.me.rev is None and snap.me.sent is None and snap.me.group == "" and snap.strangers == []
     grange.stale = None                                  # make update
-    assert src.poll_api()
-    assert src.snapshot().has_mesh and by_name(src.snapshot())["alice"].gossip is not None
-
-
-def test_mesh_says_when_the_grange_lost_its_sidecar(grange):
-    grange.mesh = dict(MESH, tailnet=None)
-    src, _ = source(grange)
-    src.poll_api()
-    assert src.snapshot().sidecar.state == "no-socket"   # only the grange can know this one
-
-
-def test_mesh_is_read_by_the_names_the_openapi_spec_gives(grange):
-    """docs/openapi.yaml adds to the sketch: the last failure's own status and words, whether a
-    session is active, how a record came to be held, the forget map's time left, refusals of
-    sources that are no peer, and the sidecar's state as the grange sees it."""
-    mesh = dict(MESH)
-    mesh["gossip"] = dict(MESH["gossip"], discovered=13, live=11)
-    mesh["peers"] = [
-        dict(MESH["peers"][0], last_fail_age_s=40.0, last_fail_status=None, last_error="", fails=1,
-             record=dict(MESH["peers"][0]["record"], held_for_s=12.0, admitted="restart"),
-             tailnet=dict(MESH["peers"][0]["tailnet"], online=True, active=True, latency_age_s=3.0)),
-        dict(MESH["peers"][1], last_status=409, last_fail_status=409, last_error="group 'proto-judy' is not 'default'",
-             tailnet=dict(MESH["peers"][1]["tailnet"], online=True, active=False)),
-    ]
-    mesh["forgotten"] = [{"id": "frank", "removed_age_s": 30.0, "why": "left", "forget_left_s": 570.0}]
-    mesh["refusals"] = [
-        {"source": "100.64.0.14", "address": "100.64.0.14:7789", "kind": "group", "status": 409, "count": 9,
-         "last_age_s": 2.0, "note": "group 'proto-judy' is not 'default'"},
-        {"source": "100.64.0.40", "address": None, "kind": "identity", "status": 403, "count": 1,
-         "last_age_s": 15.0, "note": "device does not carry tag:grange"},
-    ]
-    mesh["tailnet"] = {"state": "no-control", "state_age_s": 7.0, "reachable": True, "backend": "Running",
-                       "health": ["can't reach the coordination server"], "home_derp": "headscale",
-                       "home_derp_id": 999, "derp_latency_ms": None, "bytes": {"direct": 10, "derp": 2}}
-    grange.mesh = mesh
-    grange.set_granges([entry("alice", seen=0.8, agents=5)])
-    src, _ = source(grange)
-    src.poll_api()
+    assert src.poll_api() and src.poll_tailnet()
     snap = src.snapshot()
-    peers = by_name(snap)
+    assert snap.has_mesh and snap.has_tailnet and by_name(snap)["alice"].gossip is not None
 
-    alice = peers["alice"]
-    assert not alice.gossip.failing and alice.gossip.last_status is None and alice.gossip.fails == 1
-    assert alice.tailnet.path == "direct" and alice.tailnet.rtt_age == pytest.approx(3.0, abs=0.5)
-    assert alice.back_kind == "restart" and alice.back_age == pytest.approx(12.0, abs=0.5)
-    assert alice.record.held_for == pytest.approx(12.0, abs=0.5)
 
-    judy = peers["judy"]
-    assert judy.gossip.last_status == 409 and "proto-judy" in judy.gossip.last_note
-    assert judy.tailnet.online and judy.tailnet.path is None, "online with no session is idle, not relayed"
+def test_the_mesh_without_the_tailnet_has_the_hint_of_the_last_discovery(grange):
+    grange.mesh = MESH
+    src, _ = source(grange)
+    assert src.poll_api() and src.poll_tailnet() is False
+    snap = src.snapshot()
+    alice = by_name(snap)["alice"]
+    assert alice.gossip is not None and alice.tailnet.online is True and alice.tailnet.stale and alice.tailnet.path is None
+    assert snap.sidecar.state == "unknown" and snap.me.address == "100.64.0.5:7789", "the grange says where it is"
 
-    assert peers["frank"].gone.kind == "left" and peers["frank"].gone.forget_left == pytest.approx(570.0, abs=0.5)
-    assert [(e.peer, e.status) for e in snap.strangers] == [("100.64.0.40", 403)]
-    assert snap.me.peers_discovered == 13 and snap.me.peers_live == 11
+
+def test_words_from_other_machines_come_in_as_one_line_with_no_control_character(grange):
+    """A sidecar's hostname and what a refusal said were typed on somebody else's machine."""
+    mesh = copy.deepcopy(MESH)
+    mesh["peers"][0].update(hostname="grange-ju\x1b[31mdy\n", last_error="group\x1b]0;owned\x07 'x'\nis not 'y'")
+    mesh["refusals"][1].update(source="100.64.0.40\n", note="no\ttag\x1b[2J")
+    grange.mesh = mesh
+    devices(grange, dev("ju\x1b[31mdy\n", 14, relay="hs\x1b[0m"), health=["warn\x07ing\nmore"])
+    src, _ = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    snap = src.snapshot()
+    judy = next(p for p in snap.peers if p.address == "100.64.0.14:7789")
+    assert judy.hostname == "grange-ju[31mdy" and judy.name == "ju[31mdy"
+    assert judy.gossip.last_note == "group]0;owned 'x' is not 'y'" and judy.tailnet.relay == "hs[0m"
+    assert [(e.peer, e.note) for e in snap.strangers] == [("100.64.0.40", "no tag[2J")]
+    assert snap.sidecar.health == ("warning more",)
+
+
+# ---- what a real grange's handler served (tests/answers) --------------------------------------------
+def test_the_answers_a_real_grange_gave_are_read(grange):
+    grange.mesh, grange.tailnet = answer("mesh-afternoon.json"), answer("tailnet-with-pings.json")
+    src, _ = source(grange)
+    assert src.poll_api() and src.poll_tailnet()
+    snap = src.snapshot()
+    assert snap.has_mesh and snap.has_tailnet and snap.note == ""
+    peers = {p.address: p for p in snap.peers}
+    assert set(peers) == {"100.64.0.6:7789", "100.64.0.9:7789", "100.64.0.10:7789"}
+
+    alice = peers["100.64.0.6:7789"]                     # bound and healthy, with a record, reached directly
+    assert alice.name == "alice" and alice.bound and alice.gossip.role == "successor" and not alice.gossip.failing
+    assert alice.gossip.last_ok_age == pytest.approx(3.0) and alice.gossip.sent == {"push": 2, "repair": 0, "probe": 0}
+    assert (alice.record.rev, alice.record.counter, alice.record.agents) == (2, 2, 1)
+    assert (alice.back_kind, alice.back_age) == ("join", pytest.approx(3.0))
+    assert alice.tailnet.path == "direct" and alice.tailnet.rtt_ms == 2.9 and alice.tailnet.rtt_age == pytest.approx(3.0)
+
+    frank = peers["100.64.0.9:7789"]                     # failed with a timeout; his record has expired
+    assert frank.name == "frank" and frank.bound and frank.gossip.failing and frank.gossip.role == "outside"
+    assert frank.gossip.last_status is None and frank.gossip.last_note == "timeout" and frank.gossip.fails == 1
+    assert frank.record is None and frank.gone.kind == "expired" and frank.gone.forget_left == pytest.approx(566.8)
+    assert frank.tailnet.online is False and frank.tailnet.path is None and frank.tailnet.handshake_age is None
+
+    ivan = peers["100.64.0.10:7789"]                     # discovered, never yet bound: named by his hostname
+    assert ivan.name == "ivan" and ivan.bound is False and ivan.record is None
+    assert ivan.gossip.role == "neighbour" and ivan.gossip.last_ok_age is None and not ivan.gossip.failing
+    assert ivan.tailnet.path == "derp" and ivan.tailnet.relay == "headscale"
+    assert ivan.tailnet.rtt_ms is None, "his last ping brought no pong"
+
+    me = snap.me
+    assert (me.gid, me.address, me.group, me.rev, me.counter) == ("djp3", "100.64.0.5:7789", "default", 2, 2)
+    assert me.farm_pushes == 1 and me.neighbours == 2 and me.longpolls == 0
+    assert [(e.peer, e.status, e.note) for e in snap.strangers] == [
+        ("100.64.0.40", 403, "source device does not carry the grange tag")]
     sc = snap.sidecar
-    assert sc.state == "no-control" and sc.since == pytest.approx(7.0, abs=0.5) and sc.home_region == 999
-    assert sc.path_bytes == {"direct": 10, "derp": 2}
+    assert sc.state == "ok" and sc.backend == "Running" and (sc.home_derp, sc.home_region) == ("headscale", 999)
+    assert sc.path_bytes == {"direct": 1882113, "derp": 20221}
 
-    grange.mesh = dict(mesh, tailnet={"state": "no-socket", "reachable": False, "unreachable_for_s": 8.0})
-    src2, _ = source(grange)
-    src2.poll_api()
-    side = src2.snapshot().sidecar
-    assert side.state == "no-socket" and side.since == pytest.approx(8.0, abs=0.5)
+
+def test_a_real_grange_that_has_done_nothing_yet_is_all_unbound(grange):
+    grange.mesh, grange.tailnet = answer("mesh-empty.json"), answer("tailnet-first-read.json")
+    src, _ = source(grange)
+    assert src.poll_api() and src.poll_tailnet()
+    peers = {p.address: p for p in src.snapshot().peers}
+    assert sorted(p.name for p in peers.values()) == ["alice", "frank", "ivan"], "by hostname: no exchange has named anyone"
+    assert all(p.bound is False and p.record is None and p.gone is None for p in peers.values())
+    assert all(p.gossip.last_ok_age is None and not p.gossip.failing for p in peers.values())
+    assert {p.gossip.role for p in peers.values()} == {"successor", "neighbour", "outside"}
+    assert all(p.tailnet.rtt_ms is None for p in peers.values())
+    assert peers["100.64.0.6:7789"].tailnet.path == "direct" and peers["100.64.0.9:7789"].tailnet.online is False
+
+
+def test_a_real_granges_answers_without_a_sidecar_that_answers(grange):
+    grange.tailnet = answer("tailnet-daemon-silent.json")
+    src, _ = source(grange)
+    assert src.poll_api() and src.poll_tailnet()
+    snap = src.snapshot()
+    assert snap.sidecar.state == "no-socket" and snap.sidecar.since == pytest.approx(0.0)
+    assert len(snap.peers) == 3 and all(p.tailnet.stale for p in snap.peers)
+    assert src.poll_ping() is False and grange.pinged() == []
+
+    grange.tailnet = answer("tailnet-plain-mode.json")
+    assert src.poll_tailnet()
+    snap = src.snapshot()
+    assert snap.sidecar.state == "unknown" and snap.peers == [] and snap.sidecar.path_bytes == {}
 
 
 # ---- the threads -----------------------------------------------------------------------------------
-def test_start_reads_and_stop_stops(grange, docker):
+def test_start_reads_and_stop_stops(grange):
     grange.set_granges([entry("alice", seen=2.0)])
-    devices(docker, dev("alice", 6, cur_addr="1.2.3.4:5"))
-    src = LiveSource(port=grange.port, docker_socket=docker.path, agents_wait=0.2, status_every=0.2, ping_every=0.1)
+    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
+    src = LiveSource(port=grange.port, agents_wait=0.2, tailnet_every=0.2, ping_every=0.1)
     src.start()
     try:
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             snap = src.snapshot()
             peers = by_name(snap)
-            if snap.reachable and snap.has_sidecar and "alice" in peers and peers["alice"].tailnet \
+            if snap.reachable and snap.has_tailnet and "alice" in peers and peers["alice"].tailnet \
                     and peers["alice"].tailnet.rtt_ms is not None:
                 break
             time.sleep(0.05)

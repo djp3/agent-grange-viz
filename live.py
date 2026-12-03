@@ -1,34 +1,44 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The live source: Snapshots of a real grange and its sidecar.
+The live source: Snapshots of a real grange, read from its local API on 127.0.0.1:<port> and
+from nowhere else (grangeapi.py).
 
-  the grange   GET /v1/agents, /health and /version on 127.0.0.1:<port>   (grangeapi.py)
-  the sidecar  tailscale status, ping and metrics, through `docker exec`   (sidecar.py)
-  Docker       the two containers' state, for when nothing answers         (sidecar.py)
+  GET /v1/agents, /health, /version   the board, the summary, the build
+  GET /v1/mesh                        what the grange knows itself: each discovered address, how
+                                      its exchanges went, the record held for it, what was
+                                      forgotten and what was refused
+  GET /v1/tailnet                     what its Tailscale sidecar reports, relayed: the sidecar's
+                                      state, its bytes by path, each grange device and its path
+  POST /v1/tailnet/ping               one ping to one device, which the grange asks its sidecar for
 
-and GET /v1/mesh when the grange answers it (docs/openapi.yaml): it is asked at start and
-once a minute, and when it answers it replaces the join below and fills what the three routes
-above cannot say (gossip per address, bindings, roles, rev and counter, the forget map).
+The sidecar is reached through the grange and no other way. Nothing is asked of Docker.
 
-Without it a column is made by joining two lists that know nothing of each other: the records
-in /v1/agents, keyed by grange id, and the tagged devices in the sidecar's status, whose
-hostname grange-<id> is a hint of the id (R6.19). A device with no record and a record with no
-device each get a column of their own.
+A grange older than the last three routes answers 404 to them. Each is then asked again once a
+minute, and at once when the grange restarts, and what it would have said is None in the
+Snapshot: "not known". With both, a column is an address of /v1/mesh joined to its device in
+/v1/tailnet by `address`, the same string in each; a device the grange has not discovered yet
+gets a column of its own. Without /v1/mesh a column is a record of /v1/agents, keyed by grange
+id, joined to a device (when /v1/tailnet lists any) by the hostname grange-<id>, which is a
+hint of the id (R6.19).
 
 How it reads:
 
   • /v1/agents is long-polled on the cursor with a wait of one second, not thirty: a change
     answers at once, and the ages are fresh every second. A longer wait would not do, because
     heartbeats refresh seen_age_s without moving the cursor (R5.6);
-  • /health every 2 s; /version once and again after the grange restarts;
-  • the sidecar's status and the containers every 5 s, one ping a second round-robin over the
-    online peers, its byte counters every 15 s.
+  • /health every 2 s; /version once and again after the grange restarts; /v1/mesh with them;
+  • /v1/tailnet every 2 s, on a thread of its own: the grange may wait up to two seconds on its
+    sidecar before it answers (R5.26), and that must not hold up the board;
+  • one ping a second, to the online devices in turn. A grange pings nobody unless asked
+    (R5.27), so the round trips on the screen are there because this viewer is open.
 
-What it works out for itself, having no history to ask for: a record that disappears is
-"expired" when it was last seen close to the 60 s limit and "left" otherwise; one that comes
-back is a "readmit", a first appearance a "join"; a path that changes between direct and DERP,
-and a sidecar that changes state, are events too. Events are kept five minutes.
+What it works out for itself, having no history to ask for: without /v1/mesh, a record that
+disappears is "expired" when it was last seen close to the 60 s limit and "left" otherwise; one
+that comes back is a "readmit", a first appearance a "join". A path that changes between direct
+and relayed, and a sidecar that changes state, are events too. Events are kept five minutes.
+The last ping that brought a pong is remembered here as well, because the grange keeps only
+the last ping, answered or not.
 
 The farm news is worked out the same way. Every answer of /v1/agents is the whole board, each
 grange's agents by name and state, so one answer is compared with the next (farms.py): an
@@ -44,8 +54,11 @@ were: the view freezes and dims it.
 When the image is out of date, every route answers 503 and the grange gossips with nobody
 (R5.16). That is an answer, so the grange is reachable; but nothing keeps up what it said
 before, and a record whose age stands still reads as live. So the Snapshot then holds none of
-it, whichever route it came from: no record, no farm, no agent, no gossip, no count. It holds
-that the image is stale and for how long, and what the sidecar still says through Docker.
+it, whichever route it came from: no record, no farm, no agent, no gossip, no count, no
+device. It holds that the image is stale and for how long.
+
+Words that were typed on another machine (a sidecar's hostname, what a refusal said) are made
+one line with no control character in it where they come in (fmt.one_line).
 
 The poll_*() methods each do one round and are what the threads loop on; tests call them
 directly with a clock of their own.
@@ -57,19 +70,22 @@ import time
 from collections import deque
 from typing import Callable, Optional
 
-import sidecar as sidecar_mod
 from farms import Watch
 from fmt import one_line
 from grangeapi import ApiError, GrangeApi, Unreachable
-from model import (DEFAULT_PORT, EXPIRE_S, FORGET_S, GOSSIP_PORT, Agent, Docker, Event, Gone, Gossip, Me, Peer,
-                   Record, Sidecar, Snapshot, Tailnet)
+from model import (DEFAULT_PORT, EXPIRE_S, FORGET_S, GOSSIP_PORT, ROLES, SIDECAR_STATES, Agent, Event, Gone, Gossip,
+                   Me, Peer, Record, Sidecar, Snapshot, Tailnet)
 
 EVENTS_S = 300.0                         # how long an event is kept
 BACK_S = 60.0                            # how long a return counts as "lately"
 EXPIRED_NEAR = EXPIRE_S - 15.0           # a record last seen this old that disappears: expired
-PATH_SETTLE_S = 30.0                     # a sidecar younger than this is still finding its direct paths
+PATH_SETTLE_S = 30.0                     # a sidecar this new to its state is still finding its direct paths
 HOSTNAME_PREFIX = "grange-"
-LOGGED_OUT = ("NeedsLogin", "NeedsMachineAuth", "Stopped")   # NoState and Starting pass by at every start
+SIDECAR_SAYS = {"ok": "the sidecar is fine again",
+                "no-control": "tailscaled can't reach the coordination server",
+                "logged-out": "tailscaled is logged out",
+                "no-socket": "the grange can't reach its sidecar",
+                "unknown": "the sidecar's state is not known"}
 
 
 def _name_of(hostname: str) -> str:
@@ -81,30 +97,28 @@ def _plus(value, extra: float):
     return None if value is None else float(value) + max(0.0, extra)
 
 
-def sidecar_state(backend: str, health) -> str:
-    """ok · no-control · logged-out · unknown, from tailscaled's own words."""
-    if backend in LOGGED_OUT:
-        return "logged-out"
-    if any(w in str(h).lower() for h in health or () for w in ("control", "coordination")):
-        return "no-control"
-    return "ok" if backend == "Running" else "unknown"
+def path_of(device: dict) -> Optional[str]:
+    """How the sidecar reaches a device, from what its daemon lists of it (docs/openapi.yaml,
+    Device). No path is in use unless the device is online and the daemon has a session with
+    it. Then it is direct when the device has an endpoint, through another device when a peer
+    relay is named, and through a relay server otherwise."""
+    if not (device.get("online") and device.get("active", True)):
+        return None
+    if device.get("cur_addr"):
+        return "direct"
+    return "peer" if device.get("peer_relay") else "derp"
 
 
 class LiveSource:
-    def __init__(self, port: int = DEFAULT_PORT, docker_socket: str = "", use_docker: bool = True,
-                 tag: str = "tag:grange", *, host: str = "127.0.0.1", agents_wait: float = 1.0,
-                 health_every: float = 2.0, mesh_every: float = 60.0, status_every: float = 5.0,
-                 ping_every: float = 1.0, metrics_every: float = 15.0,
-                 clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
-                 api: Optional[GrangeApi] = None, side: Optional[sidecar_mod.Sidecar] = None):
+    def __init__(self, port: int = DEFAULT_PORT, *, host: str = "127.0.0.1", agents_wait: float = 1.0,
+                 health_every: float = 2.0, probe_every: float = 60.0, tailnet_every: float = 2.0,
+                 ping_every: float = 1.0, clock: Callable[[], float] = time.monotonic,
+                 api: Optional[GrangeApi] = None):
         self.port = port
-        self.use_docker = use_docker
-        self.tag = tag
         self.api = api or GrangeApi(port, host)
-        self.side = side or sidecar_mod.Sidecar(port, docker_socket, tag)
-        self.agents_wait, self.health_every, self.mesh_every = agents_wait, health_every, mesh_every
-        self.status_every, self.ping_every, self.metrics_every = status_every, ping_every, metrics_every
-        self._clock, self._wall = clock, wall
+        self.agents_wait, self.health_every, self.probe_every = agents_wait, health_every, probe_every
+        self.tailnet_every, self.ping_every = tailnet_every, ping_every
+        self._clock = clock
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._threads: list = []
@@ -127,30 +141,24 @@ class LiveSource:
         self._stale_at: Optional[float] = None       # since when, as far as this source saw
         self._mesh: Optional[dict] = None
         self._mesh_at = now
-        self._mesh_due = now
+        self._mesh_due = now                         # when a grange without the route is asked again
         self._has_mesh = False
         self._api_note = ""
-        # the sidecar and Docker
-        self._docker = Docker()
-        self._docker_at = now
-        self._docker_note = "" if use_docker else "Docker is not asked (use_docker is off): no tailnet rows"
-        self._status: Optional[dict] = None
-        self._status_at = now
-        self._status_ok = False                      # the last attempt to ask the sidecar worked
-        self._status_wall = wall()
-        self._pings: dict = {}                       # ip -> (rtt ms, at, derp region)
+        # the sidecar, as the grange relays it
+        self._tailnet: Optional[dict] = None
+        self._tailnet_at = now
+        self._tailnet_due = now
+        self._has_tailnet = False
+        self._pings: dict = {}                       # address -> (rtt ms, at): the last ping that brought a pong
         self._ping_turn = 0
-        self._path_bytes: dict = {}
-        self._metrics_due = now
-        self._side_state = "unknown"
-        self._side_since: Optional[float] = None
+        self._side_state: Optional[str] = None       # the sidecar's state at the last read; None: never read
+        self._paths: dict = {}                       # address -> the path last seen in use
         # what it works out for itself
         self._held: dict = {}                        # id -> since when its record is on the board
         self._seen: dict = {}                        # id -> (seen_age_s, at): the last reading
         self._gone: dict = {}                        # id -> (kind, at)
         self._back: dict = {}                        # id -> (kind, at)
         self._known: set = set()                     # every id ever on the board
-        self._paths: dict = {}                       # ip -> direct · derp
         self._events: deque = deque()                # (at, kind, peer, ok, status, note)
         self._baseline_until = now                   # appearances before this are not news
         self._farms = Watch()                        # what the farms say, one answer against the next
@@ -160,10 +168,8 @@ class LiveSource:
         if self._threads:
             return
         self._stop.clear()
-        loops = [("grange-api", self._api_loop)]
-        if self.use_docker:
-            loops += [("sidecar-status", self._sidecar_loop), ("sidecar-ping", self._ping_loop)]
-        for name, fn in loops:
+        for name, fn in (("grange-api", self._api_loop), ("grange-tailnet", self._tailnet_loop),
+                         ("grange-ping", self._ping_loop)):
             t = threading.Thread(target=fn, name=name, daemon=True)
             t.start()
             self._threads.append(t)
@@ -179,10 +185,10 @@ class LiveSource:
             if not ok:
                 self._stop.wait(1.0)                 # nothing answers, or 503: do not spin
 
-    def _sidecar_loop(self) -> None:
+    def _tailnet_loop(self) -> None:
         while not self._stop.is_set():
-            self._guard(self.poll_sidecar)
-            self._stop.wait(self.status_every)
+            self._guard(self.poll_tailnet)
+            self._stop.wait(self.tailnet_every)
 
     def _ping_loop(self) -> None:
         while not self._stop.is_set():
@@ -230,7 +236,7 @@ class LiveSource:
                     with self._lock:
                         self._version = version.body
             if self._has_mesh or now >= self._mesh_due:
-                self._mesh_due = now + self.mesh_every
+                self._mesh_due = now + self.probe_every
                 mesh = self.api.mesh()
                 with self._lock:
                     self._has_mesh = mesh is not None and not mesh.stale
@@ -267,6 +273,9 @@ class LiveSource:
                 self._stale_at = now
                 self._event(now, "refused", self._gid(), False, 503,
                             "this grange's image is out of date: every route answers 503 (R5.16)")
+            if self._stale is None:                  # what it said is gone with it; asked again when
+                self._has_mesh = self._has_tailnet = False     # it runs again
+                self._mesh, self._tailnet = None, None
             self._stale = body
             if self._frozen_at is None and self._picture is not None:
                 self._frozen_at = now
@@ -282,6 +291,8 @@ class LiveSource:
             now = self._clock()
             first = self._picture is None
             self._reachable, self._ever, self._lost_at = True, True, None
+            if self._stale is not None:              # it runs again: ask what it serves now
+                self._mesh_due = self._tailnet_due = now
             self._stale, self._stale_at, self._frozen_at = None, None, None
             incarnation, cursor = body.get("incarnation"), body.get("cursor")
             # A restart starts the cursor again from 1 with a new incarnation (R5.8). A new
@@ -296,6 +307,7 @@ class LiveSource:
                 self._held.clear()                   # and what the old board held did not "leave"
                 self._seen.clear()
                 self._farms.forget()                 # nor did its agents end
+                self._mesh_due = self._tailnet_due = now     # and it may serve routes the old one had not
             me = body.get("grange")
             before = set(self._held)
             present = {}
@@ -345,69 +357,81 @@ class LiveSource:
                 for a in g.get("agents") or () if isinstance(a, dict)]
 
     # ------------------------------------------------------------------ one round of the sidecar
-    def poll_sidecar(self) -> bool:
-        """The two containers' state, the sidecar's status, and its byte counters when due."""
-        if not self.use_docker:
-            return False
-        info = self.side.containers()
-        note = self.side.reason
-        status = self.side.status() if info.sidecar_state == "running" else None
-        if info.sidecar_state == "running" and status is None:
-            note = self.side.reason
-        now = self._clock()
-        bytes_ = None
-        if status is not None and now >= self._metrics_due:
-            self._metrics_due = now + self.metrics_every
-            bytes_ = self.side.path_bytes()
+    def poll_tailnet(self) -> bool:
+        """One read of GET /v1/tailnet when it is due: every round once the grange answers it,
+        once a minute while it does not have the route. False when nothing was read."""
         with self._lock:
             now = self._clock()
-            self._docker, self._docker_at = info, now
-            self._docker_note = ("Docker: " + note) if note else ""
-            state = "unknown"
-            self._status_ok = status is not None
-            if status is not None:
-                self._status, self._status_at, self._status_wall = status, now, self._wall()
-                state = sidecar_state(status["backend"], status["health"])
-                # A sidecar that just started reaches everyone through DERP first, and an idle
-                # link has no path in use: neither is a path change worth telling.
-                settled = info.sidecar_for is None or info.sidecar_for >= PATH_SETTLE_S
-                for p in status["peers"]:
-                    path = "direct" if p["cur_addr"] else ("derp" if p["online"] and p["active"] else None)
-                    old = self._paths.get(p["ip"])
-                    if path and old and path != old and settled:
-                        self._event(now, "path", _name_of(p["hostname"]) or p["ip"], path == "direct", None,
-                                    "direct again" if path == "direct"
-                                    else f"direct UDP lost: relayed through DERP '{p['relay']}'")
-                    if path:
-                        self._paths[p["ip"]] = path
-                if bytes_:
-                    self._path_bytes = bytes_
-            if state != self._side_state:
-                if self._side_since is not None:      # the first reading is not a change
-                    self._event(now, "sidecar", self._gid(), state == "ok", None,
-                                {"ok": "the sidecar is fine again",
-                                 "no-control": "tailscaled can't reach the coordination server",
-                                 "logged-out": "tailscaled is logged out",
-                                 "unknown": "the sidecar can't be asked"}.get(state, state))
-                self._side_state, self._side_since = state, now
-        return status is not None
+            if not (self._has_tailnet or now >= self._tailnet_due):
+                return False
+            self._tailnet_due = now + self.probe_every
+        try:
+            reply = self.api.tailnet()
+        except Unreachable:                          # the board's loop says so; what was read stays, and ages
+            return False
+        with self._lock:
+            if reply is None or reply.stale or not isinstance(reply.body, dict):
+                self._has_tailnet, self._tailnet = False, None
+                return False
+            now = self._clock()
+            self._has_tailnet, self._tailnet, self._tailnet_at = True, reply.body, now
+            self._notice(reply.body, now)
+        return True
+
+    def _notice(self, tn: dict, now: float) -> None:
+        """What changed since the last read of the sidecar: its state, and a device's path."""
+        state = tn.get("state") or "unknown"
+        if state != self._side_state:
+            if self._side_state is not None:         # the first reading is not a change
+                self._event(now, "sidecar", self._gid(), state == "ok", None,
+                            SIDECAR_SAYS.get(state, one_line(state)))
+            self._side_state = state
+        if tn.get("reachable") is False:             # the devices are the last the grange read: nothing new
+            return
+        # A sidecar that has just come up reaches everyone through DERP first, and an idle link
+        # has no path in use: neither is a path change worth telling. Nor is a change from one
+        # kind of relay to the other.
+        state_age = tn.get("state_age_s")
+        settled = state_age is None or state_age >= PATH_SETTLE_S
+        for d in tn.get("devices") or ():
+            if not isinstance(d, dict) or not d.get("address"):
+                continue
+            path, was = path_of(d), self._paths.get(d["address"])
+            if path and was and (path == "direct") != (was == "direct") and settled:
+                self._event(now, "path", _name_of(one_line(d.get("hostname") or "")) or d["address"],
+                            path == "direct", None,
+                            "direct again" if path == "direct" else
+                            "direct UDP lost: relayed through another device" if path == "peer" else
+                            f"direct UDP lost: relayed through DERP '{one_line(d.get('relay') or '')}'")
+            if path:
+                self._paths[d["address"]] = path
 
     def poll_ping(self) -> bool:
-        """One Tailscale ping to the next online peer in turn."""
+        """One ping, asked of the grange, to the next online device in turn. True when a pong
+        came back."""
         with self._lock:
-            status = self._status
-            fresh = (status is not None and self._status_ok
-                     and self._clock() - self._status_at < 3 * self.status_every)
-            ips = sorted(p["ip"] for p in status["peers"] if p["online"]) if fresh else []
-            if not ips:
+            now = self._clock()
+            tn = self._tailnet if self._has_tailnet and self._stale is None else None
+            fresh = (tn is not None and tn.get("reachable") is not False
+                     and now - self._tailnet_at < 3 * self.tailnet_every)
+            online = sorted(d["address"] for d in (tn.get("devices") or () if fresh else ())
+                            if isinstance(d, dict) and d.get("online") and d.get("address"))
+            if not online:
                 return False
-            ip = ips[self._ping_turn % len(ips)]
+            address = online[self._ping_turn % len(online)]
             self._ping_turn += 1
-        pong = self.side.ping(ip)
+        try:
+            reply = self.api.ping(address)
+        except Unreachable:
+            return False
+        if reply is None or reply.stale or not isinstance(reply.body, dict):
+            return False
+        pong = reply.body
+        if not pong.get("ok") or pong.get("latency_ms") is None:
+            return False
         with self._lock:
-            if pong is not None:
-                self._pings[ip] = (pong.rtt_ms, self._clock(), pong.derp)
-            return pong is not None
+            self._pings[address] = (float(pong["latency_ms"]), self._clock())
+        return True
 
     # ------------------------------------------------------------------ events
     def _event(self, at: float, kind: str, peer: str, ok: bool, status: Optional[int], note: str) -> None:
@@ -425,16 +449,14 @@ class LiveSource:
             snap.unreachable_for = None if self._reachable or self._lost_at is None else now - self._lost_at
             stale = self._stale is not None           # 503 on every route: nothing it said is handed on
             snap.has_mesh = self._has_mesh and self._mesh is not None and not stale
-            status_fresh = (self._status is not None and self._status_ok
-                            and now - self._status_at < 3 * self.status_every)
-            snap.has_sidecar = status_fresh or bool(snap.has_mesh and self._mesh.get("tailnet"))
+            snap.has_tailnet = self._has_tailnet and self._tailnet is not None and not stale
             # how old the picture's own ages have become; they stop where the picture froze
             pic_extra = (self._frozen_at or now) - self._picture_at
-            snap.me = self._me_stale(now) if stale else self._me(now, pic_extra)
-            snap.sidecar = self._sidecar(now, snap.has_mesh)
-            snap.docker = self._docker_now(now)
-            snap.peers = (self._peers_mesh(now) if snap.has_mesh else
-                          self._peers_joined(now, pic_extra, status_fresh, records=not stale))
+            snap.me = self._me_stale(now) if stale else self._me(now, pic_extra, snap.has_tailnet)
+            snap.sidecar = self._sidecar(now) if snap.has_tailnet else Sidecar()
+            if not stale:
+                snap.peers = (self._peers_mesh(now, snap.has_tailnet) if snap.has_mesh else
+                              self._peers_joined(now, pic_extra, snap.has_tailnet))
             snap.events = [Event(now - at, kind, peer, ok, status, note)
                            for at, kind, peer, ok, status, note in self._events if now - at <= EVENTS_S]
             if not stale:                             # as of the picture: its ages stop where it froze
@@ -444,18 +466,15 @@ class LiveSource:
                 snap.farm_watched = None if self._farms.since is None else as_of - self._farms.since
             if snap.has_mesh:                         # refusals of sources that are no discovered address
                 extra = (self._frozen_at or now) - self._mesh_at
-                snap.strangers = [Event(_plus(r.get("last_age_s") or 0.0, extra), "refused", r.get("source") or "?",
-                                        False, r.get("status"), r.get("note") or r.get("kind") or "")
-                                  for r in self._mesh.get("refusals") or () if not r.get("address")]
-            snap.note = self._docker_note or self._api_note
+                snap.strangers = [Event(_plus(r.get("last_age_s") or 0.0, extra), "refused",
+                                        one_line(r.get("source") or "?"), False, r.get("status"),
+                                        one_line(r.get("note") or r.get("kind") or ""))
+                                  for r in self._mesh.get("refusals") or ()
+                                  if isinstance(r, dict) and not r.get("address")]
+            snap.note = self._api_note
             return snap
 
-    def _docker_now(self, now: float) -> Docker:
-        d = self._docker
-        return Docker(d.available, d.sidecar, d.sidecar_state, _plus(d.sidecar_for, now - self._docker_at),
-                      d.grange, d.grange_state, d.grange_health)
-
-    def _me(self, now: float, pic_extra: float) -> Me:
+    def _me(self, now: float, pic_extra: float, has_tailnet: bool) -> Me:
         me = Me()
         pic, health = self._picture or {}, self._health or {}
         me.gid = pic.get("grange") or health.get("grange") or ""
@@ -477,22 +496,21 @@ class LiveSource:
             me.fresh_unchanged = int(fresh.get("consecutive_unchanged_polls") or 0)
             me.fresh_summary = fresh.get("last_summary") or ""
         me.built = ((self._version or {}).get("commit") or "")[:7]
-        if self._status is not None and self._status["self"]["ip"]:
-            me.address = f"{self._status['self']['ip']}:{GOSSIP_PORT}"
+        if has_tailnet and self._tailnet.get("ip"):
+            me.address = f"{one_line(self._tailnet['ip'])}:{GOSSIP_PORT}"
         if self._has_mesh and self._mesh:
             self._me_mesh(me, self._mesh, (self._frozen_at or now) - self._mesh_at)
         return me
 
     def _me_stale(self, now: float) -> Me:
-        """This grange while its image is out of date: who it is, where, what the 503 says,
-        and for how long. Nothing it counted or held before."""
+        """This grange while its image is out of date: who it is, what the 503 says, and for
+        how long. Nothing it counted or held before, and nothing of its sidecar: that route
+        answers 503 as well."""
         stale = self._stale or {}
         me = Me(gid=self._gid(), image_stale=True,
                 stale_for=None if self._stale_at is None else now - self._stale_at,
                 built=(stale.get("built_commit") or (self._version or {}).get("commit") or "")[:7],
                 tag_commit=(stale.get("tag_commit") or "")[:7], fresh_summary=stale.get("summary") or "")
-        if self._status is not None and self._status["self"]["ip"]:
-            me.address = f"{self._status['self']['ip']}:{GOSSIP_PORT}"
         return me
 
     @staticmethod
@@ -516,50 +534,62 @@ class LiveSource:
         if isinstance(mesh.get("rejected"), dict):
             me.rejected = dict(mesh["rejected"])
 
-    def _sidecar(self, now: float, mesh: bool) -> Sidecar:
-        sc = Sidecar(state=self._side_state,
-                     since=None if self._side_since is None else now - self._side_since,
-                     path_bytes=dict(self._path_bytes))
-        if self._status is not None:
-            sc.health = tuple(self._status["health"])
-            sc.backend = self._status["backend"]
-            sc.home_derp = self._status["self"]["relay"]
-        if mesh:                                     # the grange's own word on its sidecar, while it gives one
-            tailnet = self._mesh.get("tailnet")
-            if not tailnet or tailnet.get("reachable") is False or tailnet.get("state") == "no-socket":
-                sc.state = "no-socket"               # the grange itself cannot reach its sidecar
-                if tailnet and tailnet.get("unreachable_for_s") is not None:
-                    sc.since = tailnet["unreachable_for_s"] + (now - self._mesh_at)
-            else:
-                sc.backend = tailnet.get("backend") or sc.backend
-                sc.health = tuple(tailnet.get("health") or ())
-                sc.home_derp = tailnet.get("home_derp") or sc.home_derp
-                sc.home_region = tailnet.get("home_derp_id", sc.home_region)
-                sc.derp_ms = tailnet.get("derp_latency_ms", sc.derp_ms)
-                sc.state = tailnet.get("state") or sidecar_state(sc.backend, sc.health)
-                if tailnet.get("state_age_s") is not None:
-                    sc.since = tailnet["state_age_s"] + (now - self._mesh_at)
-                if isinstance(tailnet.get("bytes"), dict):
-                    sc.path_bytes = dict(tailnet["bytes"])
+    # ---- the sidecar and its devices, from GET /v1/tailnet
+    def _sidecar(self, now: float) -> Sidecar:
+        """The sidecar as the grange last relayed it; its ages have gone on from there."""
+        tn = self._tailnet
+        extra = (self._frozen_at or now) - self._tailnet_at
+        state = tn.get("state")
+        sc = Sidecar(state=state if state in SIDECAR_STATES else "unknown",
+                     since=_plus(tn.get("state_age_s"), extra),
+                     health=tuple(one_line(h) for h in tn.get("health") or ()),
+                     backend=one_line(tn.get("backend") or ""), home_derp=one_line(tn.get("home_derp") or ""),
+                     home_region=tn.get("home_derp_id"))
+        if sc.state == "no-socket" and tn.get("unreachable_for_s") is not None:
+            sc.since = _plus(tn["unreachable_for_s"], extra)     # since the first call it did not answer
+        counts = tn.get("bytes")
+        if isinstance(counts, dict) and tn.get("status_age_s") is not None:
+            sc.path_bytes = {"direct": int(counts.get("direct") or 0),      # relayed: by a server or a device
+                             "derp": int(counts.get("derp") or 0) + int(counts.get("peer_relay") or 0)}
         return sc
 
-    # ---- columns without the mesh: records joined to the sidecar's tagged devices
-    def _peers_joined(self, now: float, pic_extra: float, status_fresh: bool, records: bool = True) -> list:
-        """With `records` False (the image is stale) only the sidecar's devices: no record, no
-        mark of one that went, and no column for a grange that was a record and nothing else."""
+    def _devices(self, now: float, has_tailnet: bool) -> dict:
+        """address -> (the device as the grange relayed it, its Tailnet), for every grange device
+        the sidecar lists; nothing while the grange has not answered GET /v1/tailnet."""
+        if not has_tailnet:
+            return {}
+        tn = self._tailnet
+        extra = (self._frozen_at or now) - self._tailnet_at
+        # Last known, not live: the grange could not reach its sidecar for this answer, or the
+        # answer is old because nothing has answered this viewer since.
+        stale = tn.get("reachable") is False or now - self._tailnet_at >= 3 * self.tailnet_every
+        return {d["address"]: (d, self._device(d, now, extra, stale))
+                for d in tn.get("devices") or () if isinstance(d, dict) and d.get("address")}
+
+    def _device(self, d: dict, now: float, extra: float, stale: bool) -> Tailnet:
+        path = path_of(d)
+        tn = Tailnet(online=None if d.get("online") is None else bool(d["online"]), path=path,
+                     endpoint=one_line(d.get("cur_addr") or ""),
+                     relay=one_line((d.get("peer_relay") if path == "peer" else d.get("relay")) or ""),
+                     handshake_age=_plus(d.get("last_handshake_age_s"), extra),
+                     tx=int(d.get("tx") or 0), rx=int(d.get("rx") or 0), stale=stale)
+        mine, theirs = self._pings.get(d["address"]), d.get("ping")
+        if mine is not None:                           # the last pong this viewer was told of
+            tn.rtt_ms, tn.rtt_age = mine[0], now - mine[1]
+        elif isinstance(theirs, dict) and theirs.get("ok") and theirs.get("latency_ms") is not None:
+            tn.rtt_ms, tn.rtt_age = float(theirs["latency_ms"]), _plus(theirs.get("age_s") or 0.0, extra)
+        return tn
+
+    # ---- columns without the mesh: the records, joined to the sidecar's devices when it lists any
+    def _peers_joined(self, now: float, pic_extra: float, has_tailnet: bool) -> list:
         pic = self._picture or {}
         me = pic.get("grange")
         peers, used = [], set()
-        status_extra = now - self._status_at
-        if self._status is not None:
-            for dev in self._status["peers"]:
-                name = _name_of(dev["hostname"]) or dev["ip"]
-                peers.append(Peer(key=f"{dev['ip']}:{GOSSIP_PORT}", name=name, address=f"{dev['ip']}:{GOSSIP_PORT}",
-                                  hostname=dev["hostname"],
-                                  tailnet=self._tailnet(dev, now, status_extra, not status_fresh)))
-                used.add(name)
-        if not records:
-            return peers
+        for address, (d, tn) in sorted(self._devices(now, has_tailnet).items()):
+            host = one_line(d.get("hostname") or "")
+            name = _name_of(host) or address
+            peers.append(Peer(key=address, name=name, address=address, hostname=host, tailnet=tn))
+            used.add(name)
         records = {g.get("grange"): g for g in pic.get("granges") or () if g.get("grange") != me}
         for peer in peers:
             self._fill(peer, peer.name, records.get(peer.name), now, pic_extra)
@@ -595,51 +625,31 @@ class LiveSource:
             else:
                 del self._back[gid]
 
-    def _tailnet(self, dev: dict, now: float, status_extra: float, stale: bool) -> Tailnet:
-        online = dev["online"]
-        tn = Tailnet(online=online, endpoint=dev["cur_addr"], relay=dev["relay"], tx=dev["tx"], rx=dev["rx"],
-                     stale=stale)
-        tn.path = "direct" if dev["cur_addr"] else ("derp" if online else None)
-        if dev["handshake"] is not None:
-            tn.handshake_age = max(0.0, self._status_wall - dev["handshake"]) + status_extra
-        ping = self._pings.get(dev["ip"])
-        if ping is not None:
-            tn.rtt_ms, tn.rtt_age = ping[0], now - ping[1]
-        return tn
-
-    # ---- columns from GET /v1/mesh (the sketch in docs/data-sources.md section 5)
-    def _peers_mesh(self, now: float) -> list:
+    # ---- columns from GET /v1/mesh, each joined to its device in GET /v1/tailnet by address
+    def _peers_mesh(self, now: float, has_tailnet: bool) -> list:
         mesh = self._mesh or {}
         extra = (self._frozen_at or now) - self._mesh_at
-        peers, by_id = [], {}
+        devices = self._devices(now, has_tailnet)
+        peers, by_id, joined = [], {}, set()
         for p in mesh.get("peers") or ():
-            gid, host = p.get("id"), p.get("hostname") or ""
-            peer = Peer(key=p.get("address") or gid or host, name=gid or _name_of(host) or p.get("address", ""),
-                        address=p.get("address") or "", hostname=host, bound=gid is not None)
-            if "last_fail_status" in p:                # null is a timeout
-                fail_status = p.get("last_fail_status")
-            else:                                      # only last_status: a failure when it is one
-                last_status = p.get("last_status")
-                fail_status = last_status if isinstance(last_status, int) and last_status >= 400 else None
-            peer.gossip = Gossip(role=p.get("role") or "outside", failed=bool(p.get("failed")),
+            if not isinstance(p, dict):
+                continue
+            address, gid, host = p.get("address") or "", p.get("id"), one_line(p.get("hostname") or "")
+            peer = Peer(key=address or gid or host, name=gid or _name_of(host) or address, address=address,
+                        hostname=host, bound=gid is not None)
+            role = p.get("role")
+            peer.gossip = Gossip(role=role if role in ROLES else "outside", failed=bool(p.get("failed")),
                                  last_ok_age=_plus(p.get("last_ok_age_s"), extra),
                                  last_fail_age=_plus(p.get("last_fail_age_s"), extra),
-                                 last_status=fail_status,
-                                 last_note=p.get("last_error") or "", fails=int(p.get("fails") or 0),
+                                 last_status=p.get("last_fail_status"),        # null is a timeout
+                                 last_note=one_line(p.get("last_error") or ""), fails=int(p.get("fails") or 0),
                                  sent=dict(p.get("sent") or {}), recv=dict(p.get("recv") or {}),
                                  bytes_out=int(p.get("bytes_out") or 0), bytes_in=int(p.get("bytes_in") or 0))
-            tn = p.get("tailnet")
-            if isinstance(tn, dict):
-                hint = tn.get("online", p.get("hint"))
-                active = tn.get("active", hint)          # without it, an online peer is taken to have a session
-                peer.tailnet = Tailnet(online=hint, endpoint=tn.get("cur_addr") or "", relay=tn.get("relay") or "",
-                                       path=None if not (hint and active) else
-                                       ("direct" if tn.get("cur_addr") else "derp"),
-                                       rtt_ms=tn.get("latency_ms"), rtt_age=_plus(tn.get("latency_age_s"), extra),
-                                       handshake_age=_plus(tn.get("last_handshake_age_s"), extra),
-                                       tx=int(tn.get("tx") or 0), rx=int(tn.get("rx") or 0))
-            elif "hint" in p:
-                peer.tailnet = Tailnet(online=p.get("hint"), stale=True)
+            if address in devices:
+                peer.tailnet = devices[address][1]
+                joined.add(address)
+            elif "hint" in p:                          # no such device in the sidecar's list: the hint of
+                peer.tailnet = Tailnet(online=bool(p.get("hint")), stale=True)   # the last discovery, last known
             rec = p.get("record")
             if isinstance(rec, dict):
                 held = self._held.get(gid)
@@ -659,6 +669,11 @@ class LiveSource:
             if gid:
                 by_id[gid] = peer
             peers.append(peer)
+        for address, (d, tn) in sorted(devices.items()):   # a device the grange has not discovered yet:
+            if address not in joined:                      # nobody is bound there, and nothing is held
+                host = one_line(d.get("hostname") or "")
+                peers.append(Peer(key=address, name=_name_of(host) or address, address=address, hostname=host,
+                                  bound=False, tailnet=tn))
         for f in mesh.get("forgotten") or ():
             gid = f.get("id")
             age = _plus(f.get("removed_age_s") or 0.0, extra)

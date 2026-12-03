@@ -186,16 +186,19 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
     known = [p for p in snap.peers if p.tailnet is not None]
     online = [p for p in known if p.tailnet.online]
     direct = sum(1 for p in online if p.tailnet.path == "direct")
-    derp = sum(1 for p in online if p.tailnet.path == "derp")
+    derp = sum(1 for p in online if p.tailnet.path in ("derp", "peer"))     # relayed, by a server or a device
     idle = len(online) - direct - derp
     offline = sum(1 for p in known if p.tailnet.online is False)
-    right = T(mark("good" if not derp else "none"), (f"{direct} direct", INK), (f" · {derp} via DERP", MUTED))
-    out = [_title("tailnet", "the sidecars' paths · tailscale status and ping", right, w)]
+    right = T(mark("good" if not derp else "none"), (f"{direct} direct", INK), (f" · {derp} relayed", MUTED))
+    if not snap.has_tailnet:                          # nobody can vouch for a path: none is counted
+        right = T(mark("crit" if snap.refusing else "none"), ("not known", INK))
+    out = [_title("tailnet", "the sidecars' paths · relayed by your grange", right, w)]
     h -= 1
-    if not snap.has_sidecar:
-        out.append(T(("  no sidecar data", INK2)))
-        out.append(T(("  " + (snap.note or "the sidecar could not be asked"), MUTED)))
-        out.append(T(("  paths, round trips and handshakes come from tailscale status and ping", MUTED)))
+    if not snap.has_tailnet:
+        out.append(T(("  your grange is not running: it answers 503 to this too" if snap.refusing else
+                      "  this grange has not answered GET /v1/tailnet", MUTED)))
+        out.append(T(("  paths, round trips and handshakes are your sidecar's, and reach", MUTED)))
+        out.append(T(("  the viewer through the grange and no other way", MUTED)))
         return out
     n = direct + derp
     pw = max(4, min(w - 30, max(n, 1) * 3))
@@ -212,7 +215,7 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
     else:
         out.append(T(("bytes  ", MUTED), ("by path: not available from this sidecar", MUTED)))
     rtts = sorted((p.tailnet.rtt_ms, _label(p), p.tailnet.path) for p in online if p.tailnet.rtt_ms is not None)
-    relayed = [f"{name} {v:.0f} ms" for v, name, path in rtts if path == "derp"]
+    relayed = [f"{name} {v:.0f} ms" for v, name, path in rtts if path != "direct"]
     home = (f"'{sc.home_derp}'" + (f" {sc.derp_ms:.0f} ms" if sc.derp_ms is not None else "")) if sc.home_derp else "not known"
     out.append(T(("relay  ", MUTED), ("home DERP ", MUTED), (home, INK2),
                  ("   relayed now ", MUTED), (", ".join(relayed) if relayed else "nobody", INK2)))
