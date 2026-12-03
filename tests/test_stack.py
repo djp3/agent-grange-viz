@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import panels
 import stack
+import theme
 from demo import DemoSource
 from model import Event, Gone, Gossip, Peer, Record, Sidecar, Snapshot, Tailnet
 from standins import healthy, not_running, today
@@ -377,6 +378,44 @@ def test_without_the_tailnet_route_the_sidecars_rows_are_not_known_and_break_not
     assert "has not answered" not in stack.diagnosis(stack.build(snap), snap, 400).plain
 
 
+def test_a_sidecar_the_grange_cannot_reach_is_not_drawn_as_live_in_the_tailnet_panel():
+    """The grange still answers then, with the devices it read last (R5.26). They are no paths
+    in use now, and a health list that was empty then says nothing of now."""
+    alice, bob = healthy("alice"), healthy("bob")
+    bob.tailnet = Tailnet(online=True, path="derp", relay="headscale", rtt_ms=140.0, handshake_age=30.0)
+    live = today([alice, bob])
+    said = "\n".join(t.plain for t in panels.tailnet(live, 100, 14))
+    assert "1 direct · 1 relayed" in said and "no warnings from tailscaled" in said and "relayed now bob 140 ms" in said
+
+    alice.tailnet.stale = bob.tailnet.stale = True
+    lost = today([alice, bob])
+    lost.sidecar = Sidecar(state="no-socket", since=14.0, home_derp="headscale")
+    said = "\n".join(t.plain for t in panels.tailnet(lost, 100, 14))
+    title, health = said.splitlines()[0], said.splitlines()[-1]
+    assert "✗ last known" in title and "direct" not in title, "no path is counted as in use"
+    assert "· last known" in said and "relayed then bob 140 ms" in said and "relayed now" not in said
+    assert "no warnings" not in said
+    assert "✗" in health and "your grange can't reach tailscaled for 14s" in health and "last read" in health
+
+    lost.sidecar = Sidecar(state="ok", home_derp="headscale")           # an old answer, and no word of a lost sidecar
+    said = "\n".join(t.plain for t in panels.tailnet(lost, 100, 14))
+    assert "last known" in said.splitlines()[0] and "no warnings" not in said and "not read lately" in said
+
+
+def test_an_idle_device_is_not_listed_as_relayed():
+    """Online with no session open has no path in use, whatever round trip is remembered from
+    when it had one. The panel counts it as idle, so it does not also call it relayed."""
+    idle = Peer(key="100.64.0.11:7789", name="tobias", address="100.64.0.11:7789", hostname="grange-tobias",
+                tailnet=Tailnet(online=True, path=None, rtt_ms=12.0, rtt_age=90.0, handshake_age=200.0),
+                record=Record(seen_age=3.0, farm_age=8.0, farm_stale=False, agents=1))
+    said = "\n".join(t.plain for t in panels.tailnet(today([idle, healthy("alice")]), 100, 14))
+    assert "1 direct · 0 relayed" in said and "· 1 idle" in said
+    assert "relayed now nobody" in said and "tobias 12 ms" not in said
+    drawn = next(t for t in panels.tailnet(today([idle]), 100, 14) if t.plain.startswith("rtt"))
+    ticks = [str(span.style) for span in drawn.spans if drawn.plain[span.start:span.end] == "│"]
+    assert ticks == [theme.MUTED], "its round trip is on the scale, in no path's color"
+
+
 def test_a_path_through_another_device_is_drawn_as_relayed():
     """Tailscale can relay through a teammate's device where it used to need a DERP server.
     Either way no direct path was found, so it is drawn as relayed, and the tip says by what."""
@@ -393,6 +432,13 @@ def test_a_path_through_another_device_is_drawn_as_relayed():
     assert "peer relay · via the device at 100.64.0.7:41641:vni:5" in stack.detail(c).plain
     panel = "\n".join(t.plain for t in panels.tailnet(snap, 100, 12))
     assert "1 direct · 1 relayed" in panel and "tobias 31 ms" in panel
+    assert "■ direct  ■ relayed" in panel and "max 31 ms tobias via a peer relay" in panel
+
+    snap.events = [Event(40.0, "path", "tobias", False, None, "direct UDP lost: relayed through another device"),
+                   Event(5.0, "path", "ivan", True, None, "direct again")]
+    moved = next(t.plain for t in panels.tailnet(snap, 100, 12) if t.plain.startswith("moved"))
+    assert moved == "moved  ivan → direct 5s ago · tobias → relayed 40s ago"
+    assert "DERP" not in "\n".join(t.plain for t in panels.tailnet(snap, 100, 12)).replace("home DERP", "")
 
 
 def test_tips_say_what_is_not_known_without_the_mesh():

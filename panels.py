@@ -7,7 +7,7 @@ lines of rich Text, title line first; `Panel` is the widget that draws one.
   liveness   R6.4: every record's seen age as a dot on a 0–60 s axis with the expiry wall, the
              laggards named, what has no record and why, lifecycle counts for five minutes,
              the oldest farm age and who is farm_stale
-  tailnet    the sidecars' paths: direct vs DERP by peers and by bytes, the home relay, round
+  tailnet    the sidecars' paths: direct vs relayed by peers and by bytes, the home relay, round
              trips on a log axis with the slowest named, path changes, tailscaled's health
 """
 from __future__ import annotations
@@ -181,17 +181,26 @@ def liveness(snap: Snapshot, w: int, h: int) -> list:
 
 
 # ---- tailnet ---------------------------------------------------------------------------------------
+RELAYS = ("derp", "peer")                # the paths that are relayed: by a relay server, by another device
+
+
 def tailnet(snap: Snapshot, w: int, h: int) -> list:
     sc = snap.sidecar
     known = [p for p in snap.peers if p.tailnet is not None]
+    # Last known, not live: the grange could not reach its sidecar for this answer and handed on
+    # what it read before (R5.26), or nothing has been read since. No path below is one in use
+    # now, so none is counted as one, and the health line says what happened.
+    last_known = sc.state == "no-socket" or (bool(known) and all(p.tailnet.stale for p in known))
     online = [p for p in known if p.tailnet.online]
     direct = sum(1 for p in online if p.tailnet.path == "direct")
-    derp = sum(1 for p in online if p.tailnet.path in ("derp", "peer"))     # relayed, by a server or a device
+    derp = sum(1 for p in online if p.tailnet.path in RELAYS)
     idle = len(online) - direct - derp
     offline = sum(1 for p in known if p.tailnet.online is False)
     right = T(mark("good" if not derp else "none"), (f"{direct} direct", INK), (f" · {derp} relayed", MUTED))
     if not snap.has_tailnet:                          # nobody can vouch for a path: none is counted
         right = T(mark("crit" if snap.refusing else "none"), ("not known", INK))
+    elif last_known:
+        right = T(mark("crit" if sc.state == "no-socket" else "none"), ("last known", INK))
     out = [_title("tailnet", "the sidecars' paths · relayed by your grange", right, w)]
     h -= 1
     if not snap.has_tailnet:
@@ -204,8 +213,9 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
     pw = max(4, min(w - 30, max(n, 1) * 3))
     peers_bar = stacked([(direct, DIRECT), (derp, RELAYED)], pw) if n else Text("─" * pw, style=AXIS)
     extra = "".join(f"  · {count} {word}" for count, word in ((offline, "offline"), (idle, "idle")) if count)
+    extra += "  · last known" if last_known else ""
     out.append(T(("peers  ", MUTED), peers_bar, ("  ", ""), ("■", DIRECT), (" direct  ", INK2),
-                 ("■", RELAYED), (" DERP", INK2), (extra, MUTED)))
+                 ("■", RELAYED), (" relayed", INK2), (extra, MUTED)))
     pb = sc.path_bytes
     if pb:
         tb = (pb.get("direct", 0) + pb.get("derp", 0)) or 1
@@ -215,10 +225,11 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
     else:
         out.append(T(("bytes  ", MUTED), ("by path: not available from this sidecar", MUTED)))
     rtts = sorted((p.tailnet.rtt_ms, _label(p), p.tailnet.path) for p in online if p.tailnet.rtt_ms is not None)
-    relayed = [f"{name} {v:.0f} ms" for v, name, path in rtts if path != "direct"]
+    relayed = [f"{name} {v:.0f} ms" for v, name, path in rtts if path in RELAYS]    # not one with no path in use
     home = (f"'{sc.home_derp}'" + (f" {sc.derp_ms:.0f} ms" if sc.derp_ms is not None else "")) if sc.home_derp else "not known"
     out.append(T(("relay  ", MUTED), ("home DERP ", MUTED), (home, INK2),
-                 ("   relayed now ", MUTED), (", ".join(relayed) if relayed else "nobody", INK2)))
+                 ("   relayed then " if last_known else "   relayed now ", MUTED),
+                 (", ".join(relayed) if relayed else "nobody", INK2)))
     if h >= 11:
         out.append(Text(""))
     if rtts:
@@ -229,7 +240,7 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
             return int((math.log10(min(300, max(0.5, v))) - lo) / (hi - lo) * (aw - 1))
         line = [Text(" ") for _ in range(aw)]
         for v, _name, path in rtts:
-            line[x_of(v)] = Text("│", style=DIRECT if path == "direct" else RELAYED)
+            line[x_of(v)] = Text("│", style=DIRECT if path == "direct" else RELAYED if path in RELAYS else MUTED)
         out.append(T(("rtt    ", MUTED), "  ", *line))
         out.append(T(("       ", MUTED), "  ", ("─" * aw, AXIS)))
         ticks = [(x_of(v), T((lab, MUTED))) for v, lab in ((1, "1 ms"), (3, "3"), (10, "10"), (30, "30"),
@@ -239,14 +250,21 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
         slow = rtts[-1]
         out.append(T(("       min ", MUTED), (f"{rtts[0][0]:.1f}", INK2), (" · median ", MUTED),
                      (f"{med:.1f}", INK2), (" · max ", MUTED), (f"{slow[0]:.0f} ms ", INK2),
-                     (f"{slow[1]}{' via DERP' if slow[2] == 'derp' else ''}", INK)))
+                     (slow[1] + {"derp": " via DERP", "peer": " via a peer relay"}.get(slow[2], ""), INK)))
     else:
         out.append(T(("rtt    ", MUTED), ("no round trips measured yet", MUTED)))
     moved = [e for e in snap.events if e.kind == "path" and e.age <= 300][-3:]
-    changes = " · ".join(f"{e.peer} {'→ DERP' if not e.ok else '→ direct'} {age(e.age)} ago" for e in reversed(moved))
+    # a path event is told when a path goes to direct or leaves it: by which relay is in its note
+    changes = " · ".join(f"{e.peer} {'→ relayed' if not e.ok else '→ direct'} {age(e.age)} ago" for e in reversed(moved))
     out.append(T(("moved  ", MUTED), (changes or "no path changes in 5 min", INK2 if changes else MUTED)))
     if sc.state == "unknown":
         out.append(T(("health ", MUTED), mark("none"), ("tailscaled could not be asked", MUTED)))
+    elif sc.state == "no-socket":                     # its last warnings, or none, say nothing of now
+        since = f" for {age(sc.since)}" if sc.since is not None else ""
+        out.append(T(("health ", MUTED), mark("crit"),
+                     (f"your grange can't reach tailscaled{since}: the above is what it last read", INK2)))
+    elif last_known:
+        out.append(T(("health ", MUTED), mark("none"), ("not read lately: the above is what it last said", MUTED)))
     else:
         out.append(T(("health ", MUTED), mark("warn" if sc.health else "good"),
                      (", ".join(sc.health) if sc.health else "no warnings from tailscaled", INK2)))

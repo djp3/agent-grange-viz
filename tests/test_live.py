@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+from grangeapi import Unreachable
 from live import LiveSource, path_of
 from model import FORGET_S
 from standins import STALE_BODY, FakeClock, FakeGrange, closed_port, device, entry, no_pong, pong, tailnet
@@ -48,6 +49,12 @@ def kinds(snap) -> list:
 
 def answer(name: str) -> dict:
     return json.loads((ANSWERS / name).read_text())
+
+
+def kept(result: dict, age: float) -> dict:
+    """A device's `ping` in GET /v1/tailnet: the answer of the last ping the grange sent it,
+    without peer and address, and how long ago it was."""
+    return {**{k: v for k, v in result.items() if k not in ("peer", "address")}, "age_s": age}
 
 
 # ---- the picture -----------------------------------------------------------------------------------
@@ -722,6 +729,43 @@ def test_a_viewer_just_opened_takes_the_round_trip_the_grange_last_measured(gran
     assert peers["bob"].tailnet.rtt_ms is None and peers["carol"].tailnet.rtt_ms is None
 
 
+def test_a_round_trip_read_from_the_grange_is_kept_when_the_next_ping_brings_no_pong(grange):
+    """It was measured before this viewer opened. The viewer's first ping to her then brings no
+    pong, and what the grange keeps for her becomes that failure."""
+    a = "100.64.0.6:7789"
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping=kept(pong(a, 2.9), 3.0)))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    grange.pongs[a] = no_pong(a)
+    assert src.poll_ping() is False
+    clock.tick(2)
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping=kept(no_pong(a), 2.0)))
+    src.poll_tailnet()
+    alice = by_name(src.snapshot())["alice"]
+    assert alice.tailnet.rtt_ms == 2.9 and alice.tailnet.rtt_age == pytest.approx(5.0), "the last one that came back"
+
+
+def test_the_newest_pong_is_shown_whoever_asked_for_it(grange):
+    a = "100.64.0.6:7789"
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1"))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    grange.pongs[a] = pong(a, 9.0)
+    assert src.poll_ping()
+    clock.tick(4)
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping=kept(pong(a, 3.0), 1.0)))    # asked by another, a second ago
+    src.poll_tailnet()
+    alice = by_name(src.snapshot())["alice"]
+    assert alice.tailnet.rtt_ms == 3.0 and alice.tailnet.rtt_age == pytest.approx(1.0)
+    grange.pongs[a] = pong(a, 5.0)
+    assert src.poll_ping()                               # and this viewer's own, newer still
+    clock.tick(1)
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping=kept(pong(a, 3.0), 2.0)))    # the older one, read again
+    src.poll_tailnet()
+    alice = by_name(src.snapshot())["alice"]
+    assert alice.tailnet.rtt_ms == 5.0 and alice.tailnet.rtt_age == pytest.approx(1.0)
+
+
 # ---- a grange that does not have the routes ----------------------------------------------------------
 def test_a_grange_without_the_routes_still_shows_its_records(grange):
     """An older grange answers 404 to GET /v1/mesh and GET /v1/tailnet. Its board is read as
@@ -746,6 +790,37 @@ def test_a_grange_without_the_routes_still_shows_its_records(grange):
     devices(grange, dev("alice", 6))
     src.poll_api()
     assert src.poll_tailnet() and src.snapshot().has_tailnet and asked("/v1/mesh") == 2
+
+
+def test_a_viewer_opened_before_the_grange_reads_its_routes_as_soon_as_it_answers(grange):
+    """Nothing answering is no word on which routes a grange has. Only a grange that has said
+    it lacks one is left alone for a minute."""
+    grange.set_granges([entry("alice")])
+    grange.mesh = MESH
+    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
+    src = LiveSource(port=closed_port(), agents_wait=0, clock=(clock := FakeClock()))
+    src.api.timeout = 0.5
+    assert src.poll_api() is False and src.poll_tailnet() is False       # the grange is not up yet ...
+    clock.tick(3)
+    src.api.port = grange.port                                           # ... and now it is: make up
+    assert src.poll_api() and src.poll_tailnet(), "at the next round, not a minute later"
+    snap = src.snapshot()
+    assert snap.has_mesh and snap.has_tailnet and by_name(snap)["alice"].tailnet.path == "direct"
+
+
+def test_a_grange_that_drops_out_between_two_reads_is_asked_for_the_mesh_at_the_next_round(grange):
+    grange.set_granges([entry("alice")])
+    grange.mesh = MESH
+    src, clock = source(grange)
+    real = src.api.mesh
+
+    def nobody():
+        raise Unreachable("the grange went away after the board was read")
+    src.api.mesh = nobody
+    assert src.poll_api() is False and not src.snapshot().has_mesh
+    src.api.mesh = real
+    clock.tick(1)
+    assert src.poll_api() and src.snapshot().has_mesh, "the same grange, back: not a minute later"
 
 
 def test_a_grange_that_restarts_is_asked_at_once_what_it_serves(grange):
