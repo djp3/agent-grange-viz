@@ -432,6 +432,13 @@ def test_a_path_through_another_device_is_drawn_as_relayed():
     assert "peer relay · via the device at 100.64.0.7:41641:vni:5" in stack.detail(c).plain
     panel = "\n".join(t.plain for t in panels.tailnet(snap, 100, 12))
     assert "1 direct · 1 relayed" in panel and "tobias 31 ms" in panel
+    assert "■ direct  ■ relayed" in panel and "max 31 ms tobias via a peer relay" in panel
+
+    snap.events = [Event(40.0, "path", "tobias", False, None, "direct UDP lost: relayed through another device"),
+                   Event(5.0, "path", "ivan", True, None, "direct again")]
+    moved = next(t.plain for t in panels.tailnet(snap, 100, 12) if t.plain.startswith("moved"))
+    assert moved == "moved  ivan → direct 5s ago · tobias → relayed 40s ago"
+    assert "DERP" not in "\n".join(t.plain for t in panels.tailnet(snap, 100, 12)).replace("home DERP", "")
 
 
 def test_tips_say_what_is_not_known_without_the_mesh():

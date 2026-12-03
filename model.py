@@ -172,7 +172,7 @@ class Event:
     kind: str                            # join · restart · readmit · expire · leave · gone · back ·
                                          # path · refused · sidecar · mark
     peer: str                            # a grange id, or an address when none is known
-    ok: bool = True                      # path: False is "fell back to DERP"
+    ok: bool = True                      # path: False is "fell back to a relay", a server's or a device's
     status: Optional[int] = None
     note: str = ""
 

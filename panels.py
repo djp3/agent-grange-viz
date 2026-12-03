@@ -7,7 +7,7 @@ lines of rich Text, title line first; `Panel` is the widget that draws one.
   liveness   R6.4: every record's seen age as a dot on a 0–60 s axis with the expiry wall, the
              laggards named, what has no record and why, lifecycle counts for five minutes,
              the oldest farm age and who is farm_stale
-  tailnet    the sidecars' paths: direct vs DERP by peers and by bytes, the home relay, round
+  tailnet    the sidecars' paths: direct vs relayed by peers and by bytes, the home relay, round
              trips on a log axis with the slowest named, path changes, tailscaled's health
 """
 from __future__ import annotations
@@ -215,7 +215,7 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
     extra = "".join(f"  · {count} {word}" for count, word in ((offline, "offline"), (idle, "idle")) if count)
     extra += "  · last known" if last_known else ""
     out.append(T(("peers  ", MUTED), peers_bar, ("  ", ""), ("■", DIRECT), (" direct  ", INK2),
-                 ("■", RELAYED), (" DERP", INK2), (extra, MUTED)))
+                 ("■", RELAYED), (" relayed", INK2), (extra, MUTED)))
     pb = sc.path_bytes
     if pb:
         tb = (pb.get("direct", 0) + pb.get("derp", 0)) or 1
@@ -250,11 +250,12 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
         slow = rtts[-1]
         out.append(T(("       min ", MUTED), (f"{rtts[0][0]:.1f}", INK2), (" · median ", MUTED),
                      (f"{med:.1f}", INK2), (" · max ", MUTED), (f"{slow[0]:.0f} ms ", INK2),
-                     (f"{slow[1]}{' via DERP' if slow[2] == 'derp' else ''}", INK)))
+                     (slow[1] + {"derp": " via DERP", "peer": " via a peer relay"}.get(slow[2], ""), INK)))
     else:
         out.append(T(("rtt    ", MUTED), ("no round trips measured yet", MUTED)))
     moved = [e for e in snap.events if e.kind == "path" and e.age <= 300][-3:]
-    changes = " · ".join(f"{e.peer} {'→ DERP' if not e.ok else '→ direct'} {age(e.age)} ago" for e in reversed(moved))
+    # a path event is told when a path goes to direct or leaves it: by which relay is in its note
+    changes = " · ".join(f"{e.peer} {'→ relayed' if not e.ok else '→ direct'} {age(e.age)} ago" for e in reversed(moved))
     out.append(T(("moved  ", MUTED), (changes or "no path changes in 5 min", INK2 if changes else MUTED)))
     if sc.state == "unknown":
         out.append(T(("health ", MUTED), mark("none"), ("tailscaled could not be asked", MUTED)))
