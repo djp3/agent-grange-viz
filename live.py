@@ -236,12 +236,13 @@ class LiveSource:
                     with self._lock:
                         self._version = version.body
             if self._has_mesh or now >= self._mesh_due:
-                self._mesh_due = now + self.probe_every
                 mesh = self.api.mesh()
                 with self._lock:
                     self._has_mesh = mesh is not None and not mesh.stale
                     if self._has_mesh:
                         self._mesh, self._mesh_at = mesh.body, self._clock()
+                    else:                            # it answered, and does not serve this: in a minute, then.
+                        self._mesh_due = now + self.probe_every      # Nothing answering is no such word
         except Unreachable:
             self._lost()
             return False
@@ -359,21 +360,21 @@ class LiveSource:
     # ------------------------------------------------------------------ one round of the sidecar
     def poll_tailnet(self) -> bool:
         """One read of GET /v1/tailnet when it is due: every round once the grange answers it,
-        once a minute while it does not have the route. False when nothing was read."""
+        once a minute after a grange has said it does not have the route. False when nothing
+        was read."""
         with self._lock:
-            now = self._clock()
-            if not (self._has_tailnet or now >= self._tailnet_due):
+            if not (self._has_tailnet or self._clock() >= self._tailnet_due):
                 return False
-            self._tailnet_due = now + self.probe_every
         try:
             reply = self.api.tailnet()
-        except Unreachable:                          # the board's loop says so; what was read stays, and ages
-            return False
+        except Unreachable:                          # the board's loop says so; what was read stays, and ages.
+            return False                             # It is no word on the route: asked again next round
         with self._lock:
+            now = self._clock()
             if reply is None or reply.stale or not isinstance(reply.body, dict):
                 self._has_tailnet, self._tailnet = False, None
+                self._tailnet_due = now + self.probe_every       # it answered, and does not serve this
                 return False
-            now = self._clock()
             self._has_tailnet, self._tailnet, self._tailnet_at = True, reply.body, now
             self._notice(reply.body, now)
         return True
