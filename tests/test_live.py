@@ -51,6 +51,12 @@ def answer(name: str) -> dict:
     return json.loads((ANSWERS / name).read_text())
 
 
+def kept(result: dict, age: float) -> dict:
+    """A device's `ping` in GET /v1/tailnet: the answer of the last ping the grange sent it,
+    without peer and address, and how long ago it was."""
+    return {**{k: v for k, v in result.items() if k not in ("peer", "address")}, "age_s": age}
+
+
 # ---- the picture -----------------------------------------------------------------------------------
 def test_records_are_joined_to_devices_by_hostname(grange):
     """A grange that answers GET /v1/tailnet and not GET /v1/mesh: nothing says which address
@@ -721,6 +727,43 @@ def test_a_viewer_just_opened_takes_the_round_trip_the_grange_last_measured(gran
     peers = by_name(src.snapshot())
     assert peers["alice"].tailnet.rtt_ms == 2.9 and peers["alice"].tailnet.rtt_age == pytest.approx(4.0)
     assert peers["bob"].tailnet.rtt_ms is None and peers["carol"].tailnet.rtt_ms is None
+
+
+def test_a_round_trip_read_from_the_grange_is_kept_when_the_next_ping_brings_no_pong(grange):
+    """It was measured before this viewer opened. The viewer's first ping to her then brings no
+    pong, and what the grange keeps for her becomes that failure."""
+    a = "100.64.0.6:7789"
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping=kept(pong(a, 2.9), 3.0)))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    grange.pongs[a] = no_pong(a)
+    assert src.poll_ping() is False
+    clock.tick(2)
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping=kept(no_pong(a), 2.0)))
+    src.poll_tailnet()
+    alice = by_name(src.snapshot())["alice"]
+    assert alice.tailnet.rtt_ms == 2.9 and alice.tailnet.rtt_age == pytest.approx(5.0), "the last one that came back"
+
+
+def test_the_newest_pong_is_shown_whoever_asked_for_it(grange):
+    a = "100.64.0.6:7789"
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1"))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    grange.pongs[a] = pong(a, 9.0)
+    assert src.poll_ping()
+    clock.tick(4)
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping=kept(pong(a, 3.0), 1.0)))    # asked by another, a second ago
+    src.poll_tailnet()
+    alice = by_name(src.snapshot())["alice"]
+    assert alice.tailnet.rtt_ms == 3.0 and alice.tailnet.rtt_age == pytest.approx(1.0)
+    grange.pongs[a] = pong(a, 5.0)
+    assert src.poll_ping()                               # and this viewer's own, newer still
+    clock.tick(1)
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping=kept(pong(a, 3.0), 2.0)))    # the older one, read again
+    src.poll_tailnet()
+    alice = by_name(src.snapshot())["alice"]
+    assert alice.tailnet.rtt_ms == 5.0 and alice.tailnet.rtt_age == pytest.approx(1.0)
 
 
 # ---- a grange that does not have the routes ----------------------------------------------------------

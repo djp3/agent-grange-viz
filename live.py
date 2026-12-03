@@ -37,8 +37,9 @@ What it works out for itself, having no history to ask for: without /v1/mesh, a 
 disappears is "expired" when it was last seen close to the 60 s limit and "left" otherwise; one
 that comes back is a "readmit", a first appearance a "join". A path that changes between direct
 and relayed, and a sidecar that changes state, are events too. Events are kept five minutes.
-The last ping that brought a pong is remembered here as well, because the grange keeps only
-the last ping, answered or not.
+The newest ping that brought a pong is remembered here as well, whether this viewer asked for
+it or read it in what the grange had kept: the grange keeps only the last ping, answered or
+not.
 
 The farm news is worked out the same way. Every answer of /v1/agents is the whole board, each
 grange's agents by name and state, so one answer is compared with the next (farms.py): an
@@ -149,7 +150,8 @@ class LiveSource:
         self._tailnet_at = now
         self._tailnet_due = now
         self._has_tailnet = False
-        self._pings: dict = {}                       # address -> (rtt ms, at): the last ping that brought a pong
+        self._pings: dict = {}                       # address -> (rtt ms, at): the newest pong heard of, from
+                                                     # a ping asked for here or one the grange had kept
         self._ping_turn = 0
         self._side_state: Optional[str] = None       # the sidecar's state at the last read; None: never read
         self._paths: dict = {}                       # address -> the path last seen in use
@@ -377,6 +379,20 @@ class LiveSource:
                 return False
             self._has_tailnet, self._tailnet, self._tailnet_at = True, reply.body, now
             self._notice(reply.body, now)
+            for d in reply.body.get("devices") or ():    # a pong the grange has kept: from before this viewer
+                last = d.get("ping") if isinstance(d, dict) else None     # opened, or asked for by another
+                if isinstance(last, dict) and d.get("address"):
+                    self._pong(d["address"], last, now - float(last.get("age_s") or 0.0))
+        return True
+
+    def _pong(self, address: str, result: dict, at: float) -> bool:
+        """Keep a ping's round trip when a pong came back and none newer is held for the address.
+        The grange keeps the last ping, answered or not; the last one answered is kept here."""
+        if not result.get("ok") or result.get("latency_ms") is None:
+            return False
+        held = self._pings.get(address)
+        if held is None or at >= held[1]:
+            self._pings[address] = (float(result["latency_ms"]), at)
         return True
 
     def _notice(self, tn: dict, now: float) -> None:
@@ -427,12 +443,8 @@ class LiveSource:
             return False
         if reply is None or reply.stale or not isinstance(reply.body, dict):
             return False
-        pong = reply.body
-        if not pong.get("ok") or pong.get("latency_ms") is None:
-            return False
         with self._lock:
-            self._pings[address] = (float(pong["latency_ms"]), self._clock())
-        return True
+            return self._pong(address, reply.body, self._clock())
 
     # ------------------------------------------------------------------ events
     def _event(self, at: float, kind: str, peer: str, ok: bool, status: Optional[int], note: str) -> None:
@@ -574,11 +586,9 @@ class LiveSource:
                      relay=one_line((d.get("peer_relay") if path == "peer" else d.get("relay")) or ""),
                      handshake_age=_plus(d.get("last_handshake_age_s"), extra),
                      tx=int(d.get("tx") or 0), rx=int(d.get("rx") or 0), stale=stale)
-        mine, theirs = self._pings.get(d["address"]), d.get("ping")
-        if mine is not None:                           # the last pong this viewer was told of
-            tn.rtt_ms, tn.rtt_age = mine[0], now - mine[1]
-        elif isinstance(theirs, dict) and theirs.get("ok") and theirs.get("latency_ms") is not None:
-            tn.rtt_ms, tn.rtt_age = float(theirs["latency_ms"]), _plus(theirs.get("age_s") or 0.0, extra)
+        pong = self._pings.get(d["address"])           # the newest pong heard of, wherever it was read
+        if pong is not None:
+            tn.rtt_ms, tn.rtt_age = pong[0], now - pong[1]
         return tn
 
     # ---- columns without the mesh: the records, joined to the sidecar's devices when it lists any
