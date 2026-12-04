@@ -1,0 +1,11 @@
+{
+ "peer": "teammate-2",
+ "address": "100.64.0.2:7789",
+ "ok": true,
+ "latency_ms": 190.4,
+ "path": "derp",
+ "endpoint": "",
+ "derp_region_id": 999,
+ "derp_region_code": "headscale",
+ "error": ""
+}

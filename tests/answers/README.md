@@ -21,3 +21,23 @@ only against answers written by the same hand as the reader (`tests/test_live.py
 
 Not among them, because that stand-in could not produce them honestly: a ping through a peer
 relay, and a full answer with the sidecar logged out or cut off from its control server.
+
+## From a real grange, with a real sidecar behind it
+
+Four more, taken on 2026-12-04 from a running grange (agent-grange commit `adb4a72`) whose
+sidecar is tailscale 1.104.7 on a headscale tailnet. Before they were kept, the teammates'
+grange ids and hostnames were replaced with `teammate-1` and `teammate-2`, every address was
+renumbered into `100.64.0.x`, and the relay's region code was written as `headscale`. Nothing
+else was altered. Keep them in that form.
+
+| file | what it is |
+|---|---|
+| `mesh-real-grange.json` | `GET /v1/mesh` 80 seconds after the grange started: one bound peer, a healthy successor with a record; one address that is discovered, times out and is bound to nobody; and the record once held for that teammate, expired and in the forget map |
+| `tailnet-real-daemon.json` | `GET /v1/tailnet` at the same moment: two devices, both reached through the relay, each with its last ping |
+| `ping-real-through-relay.json` | a ping that came back through the relay server |
+| `ping-real-no-pong.json` | a ping to a device headscale lists as online, which never answered: 200, `ok` false, after two seconds |
+
+What the real daemon showed that the stand-in had not: its version carries a build id after
+the number; a device reached through the relay has no endpoint and can be listed online and
+active with no handshake yet and nothing received; and a relayed ping has no endpoint, and the
+relay's region id and code.

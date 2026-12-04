@@ -1,0 +1,11 @@
+{
+ "peer": null,
+ "address": "100.64.0.3:7789",
+ "ok": false,
+ "latency_ms": null,
+ "path": null,
+ "endpoint": "",
+ "derp_region_id": null,
+ "derp_region_code": "",
+ "error": "no reply within 2 s"
+}
