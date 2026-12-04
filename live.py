@@ -154,6 +154,8 @@ class LiveSource:
                                                      # a ping asked for here or one the grange had kept
         self._ping_turn = 0
         self._side_state: Optional[str] = None       # the sidecar's state at the last read; None: never read
+        self._epoch = 0                              # moves when the grange restarts, goes stale or runs again:
+                                                     # an answer asked for before that is not the grange's of now
         self._paths: dict = {}                       # address -> the path last seen in use
         # what it works out for itself
         self._held: dict = {}                        # id -> since when its record is on the board
@@ -278,6 +280,7 @@ class LiveSource:
                             "this grange's image is out of date: every route answers 503 (R5.16)")
             if self._stale is None:                  # what it said is gone with it; asked again when
                 self._has_mesh = self._has_tailnet = False     # it runs again
+                self._epoch += 1
                 self._mesh, self._tailnet = None, None
             self._stale = body
             if self._frozen_at is None and self._picture is not None:
@@ -296,6 +299,7 @@ class LiveSource:
             self._reachable, self._ever, self._lost_at = True, True, None
             if self._stale is not None:              # it runs again: ask what it serves now
                 self._mesh_due = self._tailnet_due = now
+                self._epoch += 1
             self._stale, self._stale_at, self._frozen_at = None, None, None
             incarnation, cursor = body.get("incarnation"), body.get("cursor")
             # A restart starts the cursor again from 1 with a new incarnation (R5.8). A new
@@ -311,6 +315,7 @@ class LiveSource:
                 self._seen.clear()
                 self._farms.forget()                 # nor did its agents end
                 self._mesh_due = self._tailnet_due = now     # and it may serve routes the old one had not
+                self._epoch += 1
             me = body.get("grange")
             before = set(self._held)
             present = {}
@@ -367,12 +372,15 @@ class LiveSource:
         with self._lock:
             if not (self._has_tailnet or self._clock() >= self._tailnet_due):
                 return False
+            asked_in = self._epoch
         try:
             reply = self.api.tailnet()
         except Unreachable:                          # the board's loop says so; what was read stays, and ages.
             return False                             # It is no word on the route: asked again next round
         with self._lock:
-            now = self._clock()
+            if self._epoch != asked_in:              # the board's thread has since seen the grange restart, go
+                return False                         # stale or run again: this is the answer of the one before,
+            now = self._clock()                      # and what that reset is left as it is
             if reply is None or reply.stale or not isinstance(reply.body, dict):
                 self._has_tailnet, self._tailnet = False, None
                 self._tailnet_due = now + self.probe_every       # it answered, and does not serve this

@@ -861,6 +861,31 @@ def test_a_grange_that_drops_out_between_two_reads_is_asked_for_the_mesh_at_the_
     assert src.poll_api() and src.snapshot().has_mesh, "the same grange, back: not a minute later"
 
 
+def test_an_answer_asked_of_the_grange_before_it_restarted_is_not_taken(grange):
+    """The tailnet is read on a thread of its own. An answer of the old grange's ("no such
+    route") that lands after the board's thread has met the new one must not put the new
+    grange off for a minute."""
+    grange.set_granges([entry("alice")])
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()                   # an old grange: no such route, asked again in a minute
+    clock.tick(61)
+    real = src.api.tailnet
+
+    def overtaken():
+        reply = real()                                   # the old grange's answer is on its way ...
+        src._lost()
+        devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
+        grange.restart(2000, [entry("alice")])
+        src.poll_api()                                   # ... and the board's thread meets the new grange first
+        return reply
+    src.api.tailnet = overtaken
+    assert src.poll_tailnet() is False
+    src.api.tailnet = real
+    clock.tick(2)
+    assert src.poll_tailnet(), "at the next round, not a minute after the old grange's answer"
+    assert by_name(src.snapshot())["alice"].tailnet.path == "direct"
+
+
 def test_a_grange_that_restarts_is_asked_at_once_what_it_serves(grange):
     """make update: the new grange may have routes the old one had not."""
     grange.set_granges([entry("alice")])
