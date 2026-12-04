@@ -397,9 +397,30 @@ def test_a_sidecar_the_grange_cannot_reach_is_not_drawn_as_live_in_the_tailnet_p
     assert "no warnings" not in said
     assert "✗" in health and "your grange can't reach tailscaled for 14s" in health and "last read" in health
 
-    lost.sidecar = Sidecar(state="ok", home_derp="headscale")           # an old answer, and no word of a lost sidecar
+    lost.sidecar = Sidecar(state="ok", home_derp="headscale", stale=True)    # an old answer, and no word of a lost sidecar
     said = "\n".join(t.plain for t in panels.tailnet(lost, 100, 14))
     assert "last known" in said.splitlines()[0] and "no warnings" not in said and "not read lately" in said
+
+
+def test_a_discovered_address_the_sidecar_does_not_list_does_not_make_the_panel_last_known():
+    """The grange has discovered an address and the sidecar's fresh answer lists no device for
+    it: all that is known of it is the online hint of the last discovery. That is no path, and
+    it is no reason to doubt what the sidecar has just said."""
+    hint = Peer(key="100.64.0.14:7789", name="judy", address="100.64.0.14:7789", hostname="grange-judy", bound=False,
+                tailnet=Tailnet(online=True, stale=True))
+    alone = today([hint], has_mesh=True)
+    said = "\n".join(t.plain for t in panels.tailnet(alone, 100, 14))
+    assert "last known" not in said and "not read lately" not in said
+    assert "0 direct · 0 relayed" in said.splitlines()[0] and "idle" not in said, "no path of hers is known: none is counted"
+    assert "● no warnings from tailscaled" in said, "the sidecar answered just now, and is well"
+
+    beside = today([hint, healthy("alice", bound=True)], has_mesh=True)
+    said = "\n".join(t.plain for t in panels.tailnet(beside, 100, 14))
+    assert "● 1 direct · 0 relayed" in said.splitlines()[0] and "last known" not in said and "idle" not in said
+
+    stale = today([hint, healthy("alice", bound=True)], has_mesh=True)   # and when the answer itself is old, all of it is
+    stale.sidecar = Sidecar(state="ok", home_derp="headscale", stale=True)
+    assert "last known" in "\n".join(t.plain for t in panels.tailnet(stale, 100, 14)).splitlines()[0]
 
 
 def test_your_own_sidecar_is_last_known_once_its_route_has_gone_quiet():
