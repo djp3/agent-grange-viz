@@ -7,7 +7,7 @@ import time
 import pytest
 
 from grangeapi import ApiError, GrangeApi, Unreachable
-from standins import STALE_BODY, FakeGrange, closed_port, entry
+from standins import STALE_BODY, FakeGrange, closed_port, device, entry, no_pong, pong, tailnet
 
 
 @pytest.fixture
@@ -54,10 +54,61 @@ def test_mesh_is_none_until_the_grange_has_it(grange):
     assert api.mesh().body["grange"] == "djp3"
 
 
+def test_the_tailnet_is_none_until_the_grange_has_it(grange):
+    api = GrangeApi(grange.port)
+    assert api.tailnet() is None
+    grange.tailnet = tailnet([device("grange-alice", "100.64.0.6")])
+    assert api.tailnet().body["devices"][0]["address"] == "100.64.0.6:7789"
+
+
+def test_a_ping_is_asked_of_the_grange_by_address(grange):
+    api = GrangeApi(grange.port)
+    alice = "100.64.0.6:7789"
+    assert api.ping(alice) is None, "a grange without the route: nothing to learn"
+    grange.tailnet = tailnet([device("grange-alice", "100.64.0.6")])
+    grange.pongs[alice] = pong(alice, 2.9, peer="alice")
+    reply = api.ping(alice)
+    assert reply.body["ok"] and reply.body["latency_ms"] == 2.9 and reply.body["peer"] == "alice"
+    assert grange.requests[-1] == ("POST", "/v1/tailnet/ping?peer=100.64.0.6%3A7789"), "the address is one value"
+    grange.pongs[alice] = no_pong(alice)
+    reply = api.ping(alice)
+    assert reply.status == 200 and reply.body["ok"] is False, "no pong is an answer, not an error"
+
+
+def test_a_ping_there_is_nothing_to_learn_from_is_none(grange):
+    """No such address yet (404), another ping still running (429), the daemon out of reach
+    (502). None of them is the grange failing."""
+    api = GrangeApi(grange.port)
+    grange.tailnet = tailnet([device("grange-alice", "100.64.0.6")])
+    assert api.ping("100.64.0.99:7789") is None
+    for status in (429, 502):
+        grange.pongs["100.64.0.6:7789"] = status
+        assert api.ping("100.64.0.6:7789") is None
+    grange.pongs["100.64.0.6:7789"] = 500
+    with pytest.raises(ApiError):
+        api.ping("100.64.0.6:7789")
+    with pytest.raises(ApiError) as e:
+        api.ping("")
+    assert e.value.status == 400
+
+
+def test_the_socket_outlasts_the_grange_waiting_on_its_sidecar(grange):
+    """A grange may read its sidecar for two seconds before it answers, and wait as long for a
+    pong (R5.26, R5.27). That is not the grange being gone."""
+    seen = []
+    api = GrangeApi(grange.port, timeout=0.3)
+    ask = api._ask
+    api._ask = lambda method, path, timeout=None: (seen.append((path.split("?")[0], timeout)), ask(method, path, timeout))[1]
+    grange.tailnet = tailnet([device("grange-alice", "100.64.0.6")])
+    api.health(), api.mesh(), api.tailnet(), api.ping("100.64.0.6:7789")
+    assert seen == [("/health", None), ("/v1/mesh", None), ("/v1/tailnet", pytest.approx(2.3)),
+                    ("/v1/tailnet/ping", pytest.approx(2.3))]
+
+
 def test_a_stale_image_is_a_state_not_an_error(grange):
     grange.stale = STALE_BODY
     api = GrangeApi(grange.port)
-    for reply in (api.health(), api.agents(), api.version(), api.mesh()):
+    for reply in (api.health(), api.agents(), api.version(), api.mesh(), api.tailnet(), api.ping("100.64.0.6:7789")):
         assert reply.stale and reply.status == 503
         assert reply.body["tag_commit"].startswith("c0ffee")
         assert reply.body["fix"] == "make update"
@@ -93,6 +144,13 @@ def test_anything_else_is_an_api_error(grange):
 
 def test_it_only_reads(grange):
     api = GrangeApi(grange.port)
-    api.health(), api.version(), api.agents(), api.agents(after=1, wait=0), api.mesh()
+    api.health(), api.version(), api.agents(), api.agents(after=1, wait=0), api.mesh(), api.tailnet()
     assert grange.wrote() == []
     assert not hasattr(api, "farm")
+
+
+def test_its_one_post_asks_for_a_ping_and_nothing_else(grange):
+    grange.tailnet = tailnet([device("grange-alice", "100.64.0.6")])
+    GrangeApi(grange.port).ping("100.64.0.6:7789")
+    posts = [path for method, path in grange.requests if method != "GET"]
+    assert posts == ["/v1/tailnet/ping?peer=100.64.0.6%3A7789"] and grange.wrote() == []

@@ -180,11 +180,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Loca
         if let v = version {
             env.append("AGENT_GRANGE_VIZ_VERSION=\(v)")
         }
-        // Where Docker listens, when whoever started the app said so. Started from the Finder
-        // nobody did, and the viewer looks in the usual places (settings.py: docker_socket).
-        if let docker = mine["DOCKER_HOST"], !docker.isEmpty {
-            env.append("DOCKER_HOST=\(docker)")
-        }
         return env
     }
 

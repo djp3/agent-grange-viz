@@ -8,7 +8,7 @@ default; unknown or malformed keys in the file are ignored so an old file never 
 startup.
 
 Nothing secret belongs here, and the viewer has none: the grange's local API asks for no
-token, and the Docker socket is guarded by its own file permissions.
+token, and it is all the viewer reads.
 """
 from __future__ import annotations
 
@@ -29,12 +29,6 @@ DEFAULT_PATH = data_dir() / "settings.json"
 @dataclass
 class Settings:
     grange_port: int = 7788         # the grange's local API on 127.0.0.1: GRANGE_PORT in its .env (1 to PORT_MOST)
-    use_docker: bool = True         # may the viewer ask the Docker socket about the two containers, and run
-                                    # `tailscale status` and `tailscale ping` in the sidecar. Without it the
-                                    # headscale and tailnet rows have nothing to show until the grange
-                                    # serves GET /v1/mesh
-    docker_socket: str = ""         # the Docker socket's path; "" finds it: DOCKER_HOST, then
-                                    # /var/run/docker.sock, then ~/.docker/run/docker.sock
 
     PORT_DEFAULT: ClassVar[int] = 7788
     PORT_MOST: ClassVar[int] = 65535

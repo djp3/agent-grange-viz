@@ -18,19 +18,18 @@ only Python's standard library.
 | `news.py` | the farm news under the diagnosis: what the farms reported, drawn from a `Snapshot` |
 | `farms.py` | how a source works that news out: one whole board from `GET /v1/agents` compared with the next |
 | `hints.py` | the bar at the foot of the window: the keys, drawn as agent-farm's footer and agent-frolic's hints are, fitted to the window's width |
-| `live.py` | the live source: reads the grange and the sidecar on threads of its own, and works every age out as of now |
-| `grangeapi.py` | the grange's local API, read-only: `GET /health`, `/version`, `/v1/agents`, `/v1/mesh` |
-| `sidecar.py` | the Docker side: the two containers' state, and `tailscale status`, `ping` and `metrics` through `docker exec` |
+| `live.py` | the live source: reads the grange on threads of its own, the sidecar through it, and works every age out as of now |
+| `grangeapi.py` | the grange's local API, which is all the viewer reads: `GET /health`, `/version`, `/v1/agents`, `/v1/mesh`, `/v1/tailnet`, and `POST /v1/tailnet/ping` |
 | `demo.py`, `demosim.py` | the demo source, and the simulation of a made-up team behind it |
 | `theme.py`, `fmt.py` | the colors, and how numbers are written |
 | `settings.py` | persisted settings; a new setting is a dataclass field with a default |
 | `apppaths.py` | where the log and the settings live: next to the code from a checkout, under `~/Library` in the app |
-| `docs/` | `openapi.yaml`, the specification of `GET /v1/mesh` and its companions; `data-sources.md`, the survey behind it; `screenshot.png`, for the README |
+| `docs/` | `openapi.yaml`, the specification of the grange's routes, the three the viewer reads the mesh and the tailnet from among them; `data-sources.md`, the survey that came before them; `screenshot.png`, for the README |
 | `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentGrangeViz`, `Info.plist`, the icon) |
 | `packaging/` | the PyInstaller spec for the Python side |
 | `scripts/` | `build_app.sh`, `sign_app.sh`, `release.sh`, `sparkle_tools.sh`, `check_sparkle_key.sh`, `sparkle_public_key.sh`, `check_appcast.py`, `locked_venv.sh`, `check_min_macos.py`, `render_icon.sh`, `make_icon.sh` |
 | `release-notes/` | one file per release, written for people who use the app |
-| `tests/` | plain pytest; `standins.py` holds a stand-in grange and a stand-in Docker |
+| `tests/` | plain pytest; `standins.py` holds a stand-in grange, and `answers/` what a real grange's handler served for the three routes |
 | `VERSION` | the single source of the version number |
 
 ## Running from source
@@ -38,7 +37,6 @@ only Python's standard library.
     python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-build.txt
     .venv/bin/python main.py             # the grange on 127.0.0.1:7788
     .venv/bin/python main.py --port 17981
-    .venv/bin/python main.py --no-docker # the grange only: no headscale or tailnet rows
     .venv/bin/python main.py --demo      # a made-up team, every row filled
     .venv/bin/python main.py --demo --at 165 --shot frame.svg --size 150x46   # one frame, headless
     .venv/bin/python -m pytest           # the tests: no network, no real settings

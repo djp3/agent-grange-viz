@@ -236,7 +236,7 @@ async def test_no_control_character_from_an_agents_name_reaches_the_terminal():
     grange = FakeGrange("djp3")
     try:
         grange.set_granges([entry("alice", agents=[("ok", "busy")])])
-        source = LiveSource(port=grange.port, use_docker=False, agents_wait=0)
+        source = LiveSource(port=grange.port, agents_wait=0)
         source.poll_api()
         grange.set_granges([entry("alice", agents=[("ok", "busy"), ("line one\nline two", "busy"),
                                                    ("red\x1b]0;owned\x07 name", "id\x1b[31mle")])])
@@ -292,6 +292,20 @@ async def test_the_header_does_not_say_the_mesh_route_is_missing():
         await pilot.pause()
         head = text_of(app, "#head")
         assert "no /v1/mesh" not in head and "/v1/mesh: no answer" in head
+
+
+@drive
+async def test_the_header_names_each_route_the_grange_has_not_answered():
+    """An older grange answers neither GET /v1/mesh nor GET /v1/tailnet; one that serves both
+    leaves the header nothing to say."""
+    app = main.GrangeViz(Scripted(today([healthy("alice")], has_tailnet=False)), live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        assert "/v1/mesh, /v1/tailnet: no answer" in text_of(app, "#head")
+    app = main.GrangeViz(Scripted(today([healthy("alice", bound=True)], has_mesh=True)), live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        assert "no answer" not in text_of(app, "#head")
 
 
 @drive
@@ -351,7 +365,7 @@ async def test_started_while_the_grange_is_down_the_farm_news_claims_nothing():
     device = healthy("alice")
     device.record = None                                           # known to the tailnet, and no more than that
     source = Scripted(Snapshot(reachable=False, ever_reached=False, unreachable_for=4.0, port=17981,
-                               has_sidecar=True, peers=[device]))
+                               has_tailnet=True, peers=[device]))
     app = main.GrangeViz(source, live=False)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
@@ -387,5 +401,7 @@ async def test_the_tip_under_the_pointer_follows_it():
 def test_the_command_line():
     args = main.parse(["--demo", "--at", "70"])
     assert args.demo and args.at == 70.0 and args.port is None
-    assert main.parse(["--port", "17981", "--no-docker"]).port == 17981
+    assert main.parse(["--port", "17981"]).port == 17981
+    with pytest.raises(SystemExit):
+        main.parse(["--no-docker"])                                # there is no Docker to leave unasked
     assert isinstance(main.make_source(main.parse(["--demo"])), DemoSource)

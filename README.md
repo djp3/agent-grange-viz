@@ -39,8 +39,8 @@ evidence, the requirement it comes from, and whose move it is.
 
 Your column is the first one. When your sidecar cannot reach headscale it turns amber and
 says the tunnels already up still work. When nothing answers on the grange's port, the last
-picture freezes, dimmed, and the app says what Docker knows about the two containers. And
-when your grange's image is out of date, it is up but not running: it answers 503 to
+picture freezes, dimmed, and the app says that the port is all it reads, and where to look.
+And when your grange's image is out of date, it is up but not running: it answers 503 to
 everything and gossips with nobody. The app then says so, shows nothing the grange said
 before, and gives the fix, `make update`.
 
@@ -64,7 +64,9 @@ own changes.
 
 ### It only reads
 
-It never pushes anything to the grange, and it changes nothing in Docker. Watching your own
+It never pushes anything to the grange, and it asks nothing of Docker: the grange's local
+port is all it reads. The one thing it asks the grange to do is ping a teammate's sidecar, so
+that the round trips on the screen are fresh. Watching your own
 agents is still [agent-farm](https://github.com/djp3/agent-farm)'s job, and which pull request
 each one is on is [agent-frolic](https://github.com/djp3/agent-frolic)'s: this app shows the
 plane between them, and in the farm news what travelled over it.
@@ -110,8 +112,9 @@ Under the title bar, from top to bottom:
 - **Two panels.** On the left, **liveness**: every record's seen age as a dot on an axis from
   0 to 60 seconds, the expiry wall at its end, with the slow ones named, what has no record
   and why, what expired, left, restarted or joined in the last five minutes, and the oldest
-  farm age. On the right, **tailnet**: how many peers are reached directly and how many
-  through the DERP relay, by count and by bytes, the home relay, round trips on a log scale
+  farm age. On the right, **tailnet**: how many peers are reached directly and how many are
+  relayed (through a DERP server, or through another device), by count and by bytes, the home
+  relay, round trips on a log scale
   with the slowest named, recent path changes, and tailscaled's own health.
 - **The grid**, under a double rule: a column for each grange, yours first and pinned. Where
   the grange says each one's place in the gossip ring (`GET /v1/mesh`; the demo has it), the
@@ -230,36 +233,38 @@ Mac, and toggles font smoothing; the window remembers all of that with its size 
 
 | what you see | what is happening | the fix |
 |--------------|-------------------|---------|
-| the last picture, dimmed, and "nothing answers on 127.0.0.1:7788" | the grange's port is closed: the containers are stopped, or the sidecar is and took the grange's network with it | `cd docker && make up` |
-| "the grange is not running", and *not known* in the gossip, record and farm rows | its image is behind the tag, so it answers 503 to everything and gossips with nobody | `cd docker && make update` |
+| the last picture, dimmed, and "nothing answers on 127.0.0.1:7788" | the grange's port is closed: the containers are stopped, or the sidecar is and took the grange's network with it. The app cannot say which, since the port is all it reads; `docker compose ps` can | `cd docker && make up` |
+| "the grange is not running", and *not known* in every row | its image is behind the tag, so it answers 503 to everything and gossips with nobody | `cd docker && make update` |
 | your tailnet cell amber, `no control` | tailscaled cannot reach headscale; tunnels already up keep working | nothing, unless it lasts |
 | your tailnet cell red, `no socket` | the grange cannot reach its sidecar's socket: discovery is frozen and incoming exchanges are refused | `docker compose logs tailscale`; `make up` if it stays wedged |
 | your tailnet cell red, `logged out` | tailscaled is logged out: no tailnet at all | ask whoever runs headscale whether the node was removed, then `make up` |
 
 While the grange is not running the app shows nothing it said before. Nothing keeps those
-values up, and a record whose age stands still looks like one that is live. The headscale and
-tailnet rows carry on, since they come from your sidecar.
+values up, and a record whose age stands still looks like one that is live. That goes for
+the headscale and tailnet rows too: what your sidecar says reaches the app through the
+grange, and the grange answers 503 to that as well.
 
 ## Where each row comes from
 
-The app reads four routes on the grange's local port: `GET /health`, `GET /v1/agents`,
-`GET /version` and `GET /v1/mesh`. From the first three, and the sidecar asked through
-Docker, it shows:
+The app reads the grange's local port and nothing else.
 
-- the **headscale** row and the **tailnet** row (the sidecar's `tailscale status` and `ping`);
-- the **record** row's bar (how long since each record was refreshed);
-- the **farm** row (farm age, the stale flag, the agent count);
-- the **farm news** (each farm's agents by name and state, as `GET /v1/agents` lists them);
-- your own column, the liveness and tailnet panels, and the screens for a grange that cannot
-  be reached or is not running.
+| route | what the app takes from it |
+|-------|----------------------------|
+| `GET /v1/agents` | the **record** row's bar (how long since each record was refreshed), the **farm** row (farm age, the stale flag, the agent count) and the **farm news** (each farm's agents by name and state) |
+| `GET /health`, `GET /version` | your own column, and the screens for a grange that cannot be reached or is not running |
+| `GET /v1/mesh` | each peer's **gossip** cell (last exchange, failure code, counts, its place in the ring), rev and counter, which address is bound to which id, and whether a record that went away expired or left |
+| `GET /v1/tailnet` | the **headscale** row and the **tailnet** row: what your sidecar says of itself and of each teammate's device, relayed by the grange |
+| `POST /v1/tailnet/ping` | the round trip in the tailnet row: the grange asks its sidecar for one ping when the app asks for one |
 
-The rest comes from `GET /v1/mesh`: each peer's **gossip** cell (last exchange, failure code,
-counts, its place in the ring), rev and counter, which address is bound to which id, and
-whether a record that went away expired or left. The app asks for it when it starts and once
-a minute after that. While a grange has not answered it those cells read *not known*, and
-their tips say that this is why; they fill in the moment it answers.
-[docs/openapi.yaml](docs/openapi.yaml) is the specification of the route, and
-[docs/data-sources.md](docs/data-sources.md) is the survey behind it.
+The last three are newer than the others, and an agent-grange from before them answers 404.
+The app then asks again once a minute, and at once when the grange restarts. Until a grange
+answers, the rows a route would fill read *not known*, and their tips say that this is why;
+they fill in the moment it answers. With such a grange the record and farm rows and the farm
+news still show.
+
+[docs/openapi.yaml](docs/openapi.yaml) is the specification of the routes; the contract
+behind it is section 5.5 of agent-grange's requirements.
+[docs/data-sources.md](docs/data-sources.md) is the survey that came before them.
 
 **The demo** fills every row. `--demo` (or **Viewer ▸ Show the Demo**) runs a made-up team of
 thirteen granges through a four-minute loop: a lid closes, a path falls back to DERP, a
@@ -271,13 +276,15 @@ invented, and the screen says so.
 ## What it reads, and what it never does
 
 - **The grange's local API**, on `127.0.0.1` and the port in the settings (7788 unless you
-  changed `GRANGE_PORT`): the four `GET` routes above. It never sends `PUT /v1/farm`: that is
-  agent-farm's voice, and the app has none.
-- **The Docker socket**, if you allow it (you do by default): it lists the two agent-grange
-  containers and their state, and runs `tailscale status` and `tailscale ping` inside the
-  sidecar. It starts, stops and changes nothing. Turn it off with `"use_docker": false` in
-  the settings or `--no-docker`; the headscale and tailnet rows then show only what the
-  grange itself relays of its sidecar in `GET /v1/mesh`.
+  changed `GRANGE_PORT`): the routes above. It never sends `PUT /v1/farm`: that is
+  agent-farm's voice, and the app has none. Its one `POST` asks the grange for a ping to one
+  teammate's sidecar. A packet goes out, and nothing the grange holds changes but the last
+  result it keeps for that device.
+- **Not Docker.** Up to 0.1.7 the app asked the Docker socket about the two containers and
+  ran `tailscale` inside the sidecar. It no longer does: all it knows of the sidecar comes
+  through the grange. The settings `use_docker` and `docker_socket` and the flag
+  `--no-docker` are gone with it. A settings file that still has the two keys loads as
+  before, and they are passed over.
 - **GitHub, once a day**, to ask whether there is a newer release. That is the Mac app's
   update check; a run from source makes none. The request names the app and its version, and
   nothing about your granges goes with it.
@@ -323,30 +330,31 @@ The log records what changed about reaching the grange and its sidecar, why anyt
 and any crash; never who is on the board, nor any agent's name. If the viewer inside the window ever stops, the
 window says so and **Viewer ▸ Restart Viewer** (⌘R) starts it again.
 
-The settings file holds three things, and no secret (the app has none):
+The settings file holds one thing, and no secret (the app has none):
 
 | key | default | meaning |
 |-----|---------|---------|
 | `grange_port` | `7788` | the grange's local port on 127.0.0.1 (1 to 65535) |
-| `use_docker` | `true` | may the app ask the Docker socket about the sidecar |
-| `docker_socket` | `""` | the socket's path; empty finds it: `DOCKER_HOST`, then `/var/run/docker.sock`, then `~/.docker/run/docker.sock` |
 
-A key the file gets wrong is ignored, and the default used.
+A key the file gets wrong is ignored, and the default used. So is a key the app no longer
+has.
 
 ## How it works
 
 The grange answers on a local port. `GET /v1/agents` is held open on the grange's cursor for
 a second at a time, so a change arrives at once and the ages stay fresh; `GET /health` is
-read every two seconds, and `GET /v1/mesh` is asked when the app starts and once a minute.
+read every two seconds, and `GET /v1/mesh` with it. `GET /v1/tailnet` is read every two
+seconds on a thread of its own, because the grange may wait that long on its sidecar before
+it answers.
 
-The sidecar is asked through the Docker socket, by running commands inside its container:
-`tailscale status` and the two containers' state every five seconds, one `tailscale ping` a
-second in turn over the peers that are online, and the byte counters every fifteen seconds.
+The sidecar is reached through the grange and no other way. The grange reads it when the
+app asks, and sends a ping only when the app asks: one a second, to each online device in
+turn. So a grange nobody is watching does no more work than it did before these routes.
 
-What neither source keeps, the app works out from one reading to the next: a record that
-disappears close to the 60 second limit expired, and one that disappears early left; a path
-that changes between direct and DERP is an event. It remembers five minutes of those, in
-memory only.
+What the grange keeps no history of, the app works out from one reading to the next: where
+`GET /v1/mesh` has not answered, a record that disappears close to the 60 second limit
+expired, and one that disappears early left; a path that changes between direct and relayed
+is an event. It remembers five minutes of those, in memory only.
 
 The app is a Python program (Textual) running inside a native window (SwiftTerm), the way
 agent-farm and agent-frolic are; see [DEVELOPMENT.md](DEVELOPMENT.md) to run it from source,

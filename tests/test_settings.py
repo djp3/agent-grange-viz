@@ -3,17 +3,18 @@
 """Settings load tolerantly and save where they are told to."""
 import json
 import os
+from dataclasses import asdict
 
 from settings import Settings
 
 
 def test_defaults_when_there_is_no_file():
     s = Settings.load()
-    assert (s.grange_port, s.use_docker, s.docker_socket) == (7788, True, "")
+    assert asdict(s) == {"grange_port": 7788}, "the port is all there is to set"
 
 
 def test_saved_settings_come_back(tmp_path):
-    s = Settings(grange_port=17981, use_docker=False, docker_socket="/tmp/docker.sock")
+    s = Settings(grange_port=17981)
     s.save()
     assert Settings.load() == s
     assert json.loads((tmp_path / "settings.json").read_text())["grange_port"] == 17981
@@ -22,16 +23,26 @@ def test_saved_settings_come_back(tmp_path):
 def test_the_module_loads_and_saves_them_too(tmp_path):
     """main.py holds the module, not the class: settings.load() and settings.save(s)."""
     import settings
-    kept = Settings(grange_port=17982, use_docker=False)
+    kept = Settings(grange_port=17982)
     settings.save(kept)
     assert settings.load() == kept == Settings.load()
 
 
 def test_wrong_types_and_unknown_keys_are_ignored(tmp_path):
     (tmp_path / "settings.json").write_text(json.dumps(
-        {"grange_port": "7788", "use_docker": 0, "docker_socket": "/var/run/docker.sock", "surprise": 1}))
+        {"grange_port": "7788", "surprise": 1}))
+    assert Settings.load().grange_port == 7788
+
+
+def test_a_file_from_when_the_viewer_asked_docker_still_loads(tmp_path):
+    """Up to 0.1.7 the file could say whether to ask Docker, and where its socket was. The
+    viewer asks the grange and nothing else now, so those two are passed over."""
+    (tmp_path / "settings.json").write_text(json.dumps(
+        {"grange_port": 17983, "use_docker": False, "docker_socket": "/var/run/docker.sock"}))
     s = Settings.load()
-    assert (s.grange_port, s.use_docker, s.docker_socket) == (7788, True, "/var/run/docker.sock")
+    assert asdict(s) == {"grange_port": 17983}
+    s.save()
+    assert json.loads((tmp_path / "settings.json").read_text()) == {"grange_port": 17983}
 
 
 def test_true_is_not_a_port(tmp_path):

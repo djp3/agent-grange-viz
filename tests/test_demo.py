@@ -39,7 +39,7 @@ class Clock:
 # ---------------------------------------------------------------------------------- the shape
 def test_a_snapshot_says_it_is_a_demo_with_everything_filled():
     snap = at(100)
-    assert snap.demo and snap.has_mesh and snap.has_sidecar and snap.reachable and snap.ever_reached
+    assert snap.demo and snap.has_mesh and snap.has_tailnet and snap.reachable and snap.ever_reached
     assert snap.port == DEFAULT_PORT and snap.unreachable_for is None
     assert snap.loop == "1m40 into the loop"
     me = snap.me
@@ -49,9 +49,9 @@ def test_a_snapshot_says_it_is_a_demo_with_everything_filled():
     assert set(me.rejected) == {"proto", "group", "identity", "overflow"}
     assert me.peers_discovered == len(snap.peers) and me.neighbours == 5 and me.longpolls == 1
     assert not me.image_stale and me.built == me.tag_commit
-    assert snap.docker.available and snap.docker.sidecar_state == "running"
-    assert snap.docker.grange_health == "healthy"
     assert snap.sidecar.home_derp == "headscale" and snap.sidecar.home_region == 999
+    assert snap.sidecar.derp_ms is None, "no grange measures the way to its relay, so the demo shows none"
+    assert not hasattr(snap, "docker")
     assert set(snap.sidecar.path_bytes) <= {"direct", "derp"} and snap.sidecar.path_bytes["direct"] > 0
 
 
@@ -152,10 +152,6 @@ def test_unreachable_at_203():
     before, snap = at(197), at(203)                                 # the sidecar container stops at 196
     assert snap.reachable is False and snap.unreachable_for == pytest.approx(7.0)
     assert snap.sidecar.state == "unknown" and snap.sidecar.state in SIDECAR_STATES
-    assert snap.docker.available and snap.docker.sidecar_state == "exited"
-    assert snap.docker.sidecar_for == pytest.approx(7.0)
-    assert snap.docker.grange_state == "running" and snap.docker.grange_health == "healthy"
-    assert snap.docker.sidecar == "agent-grange-tailscale-1" and snap.docker.grange == "agent-grange-grange-1"
     # what the grange last said stays as it was, while nothing can ask it
     assert [p.key for p in snap.peers] == [p.key for p in before.peers]
     assert snap.me.cursor == before.me.cursor and snap.me.incarnation == ORIGINAL_INCARNATION
@@ -170,7 +166,6 @@ def test_make_up_at_211_starts_the_grange_afresh():
     assert snap.me.incarnation != ORIGINAL_INCARNATION
     assert snap.me.cursor < before.me.cursor and snap.me.cursor < 20
     assert snap.me.rev == 1 and sum(snap.me.rejected.values()) == 0
-    assert snap.docker.sidecar_state == "running" and snap.docker.sidecar_for == pytest.approx(5.0)
     assert any(e.kind == "restart" and e.peer == "djp3" for e in snap.events)
     unbound = [p for p in snap.peers if p.bound is False]
     assert unbound and all(p.record is None and p.gone is None for p in unbound)

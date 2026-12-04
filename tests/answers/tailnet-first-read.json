@@ -1,0 +1,62 @@
+{
+ "state": "ok",
+ "state_age_s": 0.0,
+ "reachable": true,
+ "unreachable_for_s": null,
+ "status_age_s": 0.0,
+ "backend": "Running",
+ "version": "1.104.7-t0123456789",
+ "health": [],
+ "ip": "100.64.0.5",
+ "home_derp": "headscale",
+ "home_derp_id": 999,
+ "bytes": {
+  "direct": 1882113,
+  "derp": 20211,
+  "peer_relay": 10
+ },
+ "devices": [
+  {
+   "ip": "100.64.0.10",
+   "address": "100.64.0.10:7789",
+   "hostname": "grange-ivan",
+   "online": true,
+   "active": true,
+   "cur_addr": "",
+   "relay": "headscale",
+   "peer_relay": "",
+   "rx": 12,
+   "tx": 34,
+   "last_handshake_age_s": 0.0,
+   "ping": null
+  },
+  {
+   "ip": "100.64.0.6",
+   "address": "100.64.0.6:7789",
+   "hostname": "grange-alice",
+   "online": true,
+   "active": true,
+   "cur_addr": "192.168.1.26:41641",
+   "relay": "headscale",
+   "peer_relay": "",
+   "rx": 81233,
+   "tx": 86010,
+   "last_handshake_age_s": 27.9,
+   "ping": null
+  },
+  {
+   "ip": "100.64.0.9",
+   "address": "100.64.0.9:7789",
+   "hostname": "grange-frank",
+   "online": false,
+   "active": false,
+   "cur_addr": "",
+   "relay": "headscale",
+   "peer_relay": "",
+   "rx": 0,
+   "tx": 7956,
+   "last_handshake_age_s": null,
+   "ping": null
+  }
+ ]
+}

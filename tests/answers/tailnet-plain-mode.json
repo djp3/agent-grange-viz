@@ -1,0 +1,19 @@
+{
+ "state": "unknown",
+ "state_age_s": null,
+ "reachable": false,
+ "unreachable_for_s": null,
+ "status_age_s": null,
+ "backend": "",
+ "version": "",
+ "health": [],
+ "ip": "",
+ "home_derp": "",
+ "home_derp_id": null,
+ "bytes": {
+  "direct": 0,
+  "derp": 0,
+  "peer_relay": 0
+ },
+ "devices": []
+}

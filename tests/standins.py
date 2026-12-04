@@ -1,16 +1,17 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-Stand-ins for the two things the live source talks to, so its tests need no network beyond
-loopback and no real Docker:
+A stand-in for the one thing the live source talks to, so its tests need no network beyond
+loopback:
 
   FakeGrange   a grange's local API on 127.0.0.1 at a port of its own: /health, /version,
                /v1/agents with the cursor and the long-poll (R5.7), the 503 "image out of
-               date" body on every route, and /v1/mesh when given one
-  FakeDocker   a Docker Engine on a Unix socket: containers by label, inspect, and exec
-               (create, start with the framed stream, exit code) answering from a script
+               date" body on every route, and the three routes of docs/openapi.yaml a newer
+               grange has: /v1/mesh and /v1/tailnet when given an answer for them, and the
+               ping. Without an answer it says 404 to them, as an older grange does.
 
-Both record what was asked of them, so a test can say the viewer never wrote anything.
+It records what was asked of it, so a test can say the viewer never wrote anything. `device`,
+`tailnet`, `pong` and `no_pong` make the answers of those routes in the shape the spec gives.
 
 And what the tests of the view and the window share: `healthy`, `today` and `not_running`,
 which make a teammate and a picture to draw; `drive`, which runs an async test; `Scripted`,
@@ -19,25 +20,14 @@ a source that hands out whatever snapshot it was last given; and `Breaks`, one t
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import socketserver
-import tempfile
 import threading
-import time
 import urllib.parse
-from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STALE_BODY = {"error": "image out of date", "summary": "the tag moved past this image",
               "details": "ahead by 2", "built_commit": "bf6e87e21b0775d37e39f5892a95d358f84f73d1",
               "tag": "agent-grange-latest", "tag_commit": "c0ffee1234567890c0ffee1234567890c0ffee12",
               "fix": "make update", "checked": "2026-11-18T22:00:00+00:00"}
-
-
-def rfc3339(epoch: float) -> str:
-    """As Docker and Tailscale print a time: nanoseconds, Z."""
-    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "000Z"
 
 
 def entry(gid: str, seen: float = 1.0, farm=5.0, stale: bool = False, agents=1) -> dict:
@@ -75,6 +65,9 @@ class FakeGrange:
         self.picture = {"cursor": 1, "grange": gid, "incarnation": 1000, "granges": [entry(gid, seen=0.0)]}
         self.stale = None                    # a body: every route answers 503 with it
         self.mesh = None                     # a dict: GET /v1/mesh answers it
+        self.tailnet = None                  # a dict: GET /v1/tailnet answers it, and the ping works
+        self.pongs: dict = {}                # address -> the ping's answer, or the status it gets;
+                                             # a device with nothing here answers in 7 ms, direct
         self.error = None                    # a status: every route answers it, with no body
         self.requests: list = []             # (method, path with query)
         self._cond = threading.Condition()
@@ -110,6 +103,9 @@ class FakeGrange:
                 if url.path == "/v1/mesh":
                     return self._send(404, {"error": "no route /v1/mesh"}) if fake.mesh is None \
                         else self._send(200, fake.mesh)
+                if url.path == "/v1/tailnet":
+                    return self._send(404, {"error": "no route /v1/tailnet"}) if fake.tailnet is None \
+                        else self._send(200, fake.tailnet)
                 if url.path == "/v1/agents":
                     q = urllib.parse.parse_qs(url.query)
                     after = int(q["after"][0]) if "after" in q else None
@@ -127,7 +123,26 @@ class FakeGrange:
                 fake.requests.append(("PUT", self.path))
                 self._send(204, None)
 
-            do_POST = do_DELETE = do_PUT
+            do_DELETE = do_PUT
+
+            def do_POST(self):
+                fake.requests.append(("POST", self.path))
+                url = urllib.parse.urlsplit(self.path)
+                if fake.error is not None:
+                    return self._send(fake.error, None)
+                if fake.stale is not None:
+                    return self._send(503, fake.stale)
+                if url.path != PING or fake.tailnet is None:
+                    return self._send(404, {"error": f"no route {url.path}"})
+                peer = (urllib.parse.parse_qs(url.query).get("peer") or [""])[0]
+                if not peer or len(peer) > 256:
+                    return self._send(400, {"error": "peer is required"})
+                known = [d["address"] for d in fake.tailnet["devices"]]
+                address = next((a for a in known if peer in (a, a.rsplit(":", 1)[0])), None)
+                if address is None:
+                    return self._send(404, {"error": f"no discovered address matches {peer!r}"})
+                answer = fake.pongs.get(address, pong(address))
+                return self._send(answer, {"error": "not now"}) if isinstance(answer, int) else self._send(200, answer)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
@@ -173,7 +188,14 @@ class FakeGrange:
                     g.update(fields)
 
     def wrote(self) -> list:
-        return [r for r in self.requests if r[0] != "GET"]
+        """Everything asked that was not a read. Asking for a ping is not a write: it changes
+        nothing the grange holds but the last result it keeps for that device."""
+        return [r for r in self.requests if r[0] != "GET" and not r[1].startswith(PING + "?")]
+
+    def pinged(self) -> list:
+        """The addresses a ping was asked for, in order."""
+        return [urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)["peer"][0]
+                for method, path in self.requests if method == "POST" and path.startswith(PING + "?")]
 
     def close(self) -> None:
         self.server.shutdown()
@@ -190,159 +212,42 @@ def closed_port() -> int:
     return port
 
 
-# ---- Docker ----------------------------------------------------------------------------------------
-def frame(stream: int, data: bytes) -> bytes:
-    """One frame of an exec stream: 1 is stdout, 2 is stderr."""
-    return bytes([stream, 0, 0, 0]) + len(data).to_bytes(4, "big") + data
+# ---- the answers of GET /v1/tailnet and of the ping, in the shape docs/openapi.yaml gives ----------
+PING = "/v1/tailnet/ping"
 
 
-def status_json(self_host: str = "grange-me", self_ip: str = "100.64.0.5", peers=(), backend: str = "Running",
-                health=(), relay: str = "hs") -> str:
-    """`tailscale status --json`, as much of it as the viewer reads. Each peer is a dict with
-    host, ip, and optionally online, cur_addr, relay, handshake (epoch), rx, tx, tags, active."""
-    out = {"BackendState": backend, "Health": list(health),
-           "Self": {"HostName": self_host, "TailscaleIPs": [self_ip, "fd7a::5"], "Relay": relay, "Online": True,
-                    "Tags": ["tag:grange"]},
-           "Peer": {}}
-    for i, p in enumerate(peers):
-        out["Peer"][f"nodekey:{i}"] = {
-            "HostName": p["host"], "TailscaleIPs": [p["ip"], f"fd7a::{i}"], "Tags": p.get("tags", ["tag:grange"]),
-            "Online": p.get("online", True), "Active": p.get("active", True), "CurAddr": p.get("cur_addr", ""),
-            "Relay": p.get("relay", relay), "RxBytes": p.get("rx", 0), "TxBytes": p.get("tx", 0),
-            "LastHandshake": rfc3339(p["handshake"]) if p.get("handshake") else "0001-01-01T00:00:00Z"}
-    return json.dumps(out)
+def device(host: str, ip: str, *, online: bool = True, active: bool = True, cur_addr: str = "", relay: str = "hs",
+           peer_relay: str = "", rx: int = 0, tx: int = 0, handshake=None, ping=None) -> dict:
+    """One grange device as the sidecar lists it. `handshake` is how long ago the last WireGuard
+    handshake was, None for never; `ping` is the last ping's result, None for never pinged."""
+    return {"ip": ip, "address": f"{ip}:7789", "hostname": host, "online": online, "active": active,
+            "cur_addr": cur_addr, "relay": relay, "peer_relay": peer_relay, "rx": rx, "tx": tx,
+            "last_handshake_age_s": handshake, "ping": ping}
 
 
-METRICS = '''# TYPE tailscaled_inbound_bytes_total counter
-tailscaled_inbound_bytes_total{path="derp"} 900
-tailscaled_inbound_bytes_total{path="direct_ipv4"} 50000
-tailscaled_inbound_bytes_total{path="direct_ipv6"} 0
-tailscaled_inbound_bytes_total{path="peer_relay_ipv4"} 0
-tailscaled_outbound_bytes_total{path="derp"} 1100
-tailscaled_outbound_bytes_total{path="direct_ipv4"} 52000
-tailscaled_outbound_dropped_packets_total{reason="error"} 0
-'''
+def tailnet(devices=(), *, state: str = "ok", state_age=600.0, reachable: bool = True, unreachable_for=None,
+            status_age=0.5, backend: str = "Running", health=(), ip: str = "100.64.0.5", relay: str = "hs",
+            relay_id=999, direct: int = 102000, derp: int = 2000, peer_relay: int = 0) -> dict:
+    """GET /v1/tailnet: the sidecar, and the devices it lists."""
+    return {"state": state, "state_age_s": state_age, "reachable": reachable, "unreachable_for_s": unreachable_for,
+            "status_age_s": status_age, "backend": backend, "version": "1.104.7", "health": list(health),
+            "ip": ip, "home_derp": relay, "home_derp_id": relay_id,
+            "bytes": {"direct": direct, "derp": derp, "peer_relay": peer_relay}, "devices": list(devices)}
 
 
-class FakeDocker:
-    def __init__(self):
-        # A Unix socket's path is short by law (104 bytes on macOS); pytest's tmp_path is not.
-        self.dir = tempfile.mkdtemp(prefix="agv")
-        self.path = os.path.join(self.dir, "d.sock")
-        self.containers: dict = {}           # id -> the inspect body
-        self.script: dict = {}               # first words of a command -> (stdout, stderr, exit code) or callable
-        self.execs: dict = {}                # exec id -> (container id, cmd)
-        self.calls: list = []                # (method, path)
-        self.refuse = False                  # every request answers 500
-        fake = self
+def pong(address: str, ms: float = 7.0, *, peer=None, path: str = "direct", endpoint: str = "10.0.0.9:41641",
+         region=None, code: str = "") -> dict:
+    """The ping's answer when a pong came back. Through a relay server there is no endpoint, and
+    the relay's region is given; through another device there is neither."""
+    direct = path == "direct"
+    return {"peer": peer, "address": address, "ok": True, "latency_ms": ms, "path": path,
+            "endpoint": endpoint if direct else "", "derp_region_id": region, "derp_region_code": code, "error": ""}
 
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
 
-            def log_message(self, *args):
-                pass
-
-            def _json(self, code: int, body) -> None:
-                raw = json.dumps(body).encode()
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-
-            def _body(self):
-                n = int(self.headers.get("Content-Length") or 0)
-                return json.loads(self.rfile.read(n)) if n else {}
-
-            def do_GET(self):
-                fake.calls.append(("GET", self.path))
-                url = urllib.parse.urlsplit(self.path)
-                parts = url.path.strip("/").split("/")
-                if fake.refuse:
-                    return self._json(500, {"message": "no"})
-                if url.path == "/containers/json":
-                    filters = json.loads(urllib.parse.parse_qs(url.query).get("filters", ["{}"])[0])
-                    wanted = [f.split("=", 1) for f in filters.get("label", [])]
-                    out = []
-                    for cid, c in fake.containers.items():
-                        labels = c["Config"]["Labels"]
-                        if all(labels.get(k) == v for k, v in wanted):
-                            out.append({"Id": cid, "Names": [c["Name"]], "State": c["State"]["Status"], "Labels": labels})
-                    return self._json(200, out)
-                if len(parts) == 3 and parts[0] == "containers" and parts[2] == "json":
-                    c = fake.containers.get(parts[1])
-                    return self._json(200, c) if c else self._json(404, {"message": "no such container"})
-                if len(parts) == 3 and parts[0] == "exec" and parts[2] == "json":
-                    cmd = fake.execs.get(parts[1], (None, []))[1]
-                    return self._json(200, {"ExitCode": fake.answer(cmd)[2]})
-                self._json(404, {"message": "page not found"})
-
-            def do_POST(self):
-                fake.calls.append(("POST", self.path))
-                parts = urllib.parse.urlsplit(self.path).path.strip("/").split("/")
-                body = self._body()
-                if fake.refuse:
-                    return self._json(500, {"message": "no"})
-                if len(parts) == 3 and parts[0] == "containers" and parts[2] == "exec":
-                    c = fake.containers.get(parts[1])
-                    if c is None:
-                        return self._json(404, {"message": "no such container"})
-                    if c["State"]["Status"] != "running":
-                        return self._json(409, {"message": "container is not running"})
-                    eid = f"e{len(fake.execs) + 1}"
-                    fake.execs[eid] = (parts[1], body.get("Cmd") or [])
-                    return self._json(201, {"Id": eid})
-                if len(parts) == 3 and parts[0] == "exec" and parts[2] == "start":
-                    out, err, _ = fake.answer(fake.execs.get(parts[1], (None, []))[1])
-                    raw = (frame(1, out.encode()) if out else b"") + (frame(2, err.encode()) if err else b"")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/vnd.docker.raw-stream")
-                    self.send_header("Connection", "close")
-                    self.end_headers()
-                    self.wfile.write(raw)
-                    self.close_connection = True
-                    return
-                self._json(404, {"message": "page not found"})
-
-        class Server(socketserver.ThreadingUnixStreamServer):
-            daemon_threads = True
-
-        self.server = Server(self.path, Handler)
-        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
-
-    def answer(self, cmd: list) -> tuple:
-        """(stdout, stderr, exit code) for a command: the longest scripted prefix wins."""
-        for n in range(len(cmd), 0, -1):
-            hit = self.script.get(tuple(cmd[:n]))
-            if hit is not None:
-                return hit(cmd) if callable(hit) else hit
-        return "", f"{' '.join(cmd)}: not scripted", 127
-
-    def add(self, cid: str, name: str, service: str, *, state: str = "running", port=None, network: str = "bridge",
-            health: str = "healthy", project: str = "agent-grange", up_for: float = 100.0,
-            down_for: float = 10.0) -> None:
-        """A container as inspect shows it; service is tailscale or grange."""
-        now = time.time()
-        running = state in ("running", "paused")
-        self.containers[cid] = {
-            "Id": cid, "Name": "/" + name,
-            "State": {"Status": state, "Running": running, "Paused": state == "paused",
-                      "StartedAt": rfc3339(now - up_for - (0 if running else down_for)),
-                      "FinishedAt": "0001-01-01T00:00:00Z" if running else rfc3339(now - down_for),
-                      "Health": {"Status": health} if health else None},
-            "Config": {"Labels": {"agent-grange.service": service, "com.docker.compose.project": project}},
-            "HostConfig": {"NetworkMode": network,
-                           "PortBindings": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]} if port else {}},
-        }
-
-    def stop(self, cid: str, down_for: float = 5.0) -> None:
-        st = self.containers[cid]["State"]
-        st.update(Status="exited", Running=False, FinishedAt=rfc3339(time.time() - down_for))
-
-    def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
-        shutil.rmtree(self.dir, ignore_errors=True)
+def no_pong(address: str, peer=None) -> dict:
+    """The ping's answer when none came back within two seconds: a measurement, not an error."""
+    return {"peer": peer, "address": address, "ok": False, "latency_ms": None, "path": None, "endpoint": "",
+            "derp_region_id": None, "derp_region_code": "", "error": "no reply within 2 s"}
 
 
 # ---- for the tests of the view and the window ------------------------------------------------------
@@ -357,25 +262,28 @@ def healthy(name: str, **kw):
 
 
 def today(peers=(), **kw):
-    """A Snapshot as today's grange plus Docker fills it: no /v1/mesh, so no gossip, no rev.
-    Keyword arguments are the Snapshot's own; has_mesh=True gives the picture a grange that
-    serves the mesh would."""
+    """A Snapshot of a grange that answers GET /v1/tailnet and not GET /v1/mesh: the sidecar
+    and the devices are known, and no gossip, no rev. Keyword arguments are the Snapshot's
+    own; has_mesh=True gives the picture a grange that serves the mesh would."""
     from model import Me, Sidecar, Snapshot
     me = Me(gid="djp3", incarnation=1795040341941, cursor=12, farm_age=5.0, agents=3, last_gossip_age=2.0,
             rejected={"proto": 0, "group": 0, "identity": 0, "overflow": 0}, peers_discovered=len(peers),
             peers_live=len(peers), built="bf6e87e", tag_commit="bf6e87e")
     kw.setdefault("has_mesh", False)
-    kw.setdefault("has_sidecar", True)
+    kw.setdefault("has_tailnet", True)
     return Snapshot(me=me, sidecar=Sidecar(state="ok", home_derp="headscale"), peers=list(peers), **kw)
 
 
 def not_running(peers=(), **kw):
     """A Snapshot of a grange whose image is out of date: it has answered 503 to every route
-    for a little over two hours. `peers` are handed on as given, so a test can check what the
-    view does with a record that a source should not have sent."""
-    from model import Me
+    for a little over two hours, the one its sidecar is known through among them. `peers` are
+    handed on as given, so a test can check what the view does with what a source should not
+    have sent."""
+    from model import Me, Sidecar
+    kw.setdefault("has_tailnet", False)
     snap = today(peers, **kw)
-    snap.me = Me(gid="djp3", address="100.64.0.5:7789", image_stale=True, stale_for=7980.0, built="3f4d4a6",
+    snap.sidecar = Sidecar()
+    snap.me = Me(gid="djp3", image_stale=True, stale_for=7980.0, built="3f4d4a6",
                  tag_commit="4fc66bd", fresh_summary="image is 1 commit(s) behind tag 'agent-grange-latest'")
     return snap
 
