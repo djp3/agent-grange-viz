@@ -1,0 +1,135 @@
+{
+ "grange": "djp3",
+ "address": "100.64.0.1:7789",
+ "group": "default",
+ "proto": 1,
+ "incarnation": 1796344707023,
+ "rev": 6,
+ "counter": 14,
+ "cursor": 10,
+ "uptime_s": 80.1,
+ "image": {
+  "commit": "adb4a727aca98c03de759b2f4d416811387cb254",
+  "tag": "agent-grange-latest",
+  "tag_commit": "2e50affb545582c1f9b593d428d6d8817c0997a2",
+  "verdict": "ahead"
+ },
+ "freshness": {
+  "last_polled": "2026-12-04T00:39:29+00:00",
+  "last_summary": "image is 15 commit(s) ahead of tag 'agent-grange-latest' (unreleased work)",
+  "recheck_seconds": 30.0,
+  "polls": 2,
+  "consecutive_unchanged_polls": 1
+ },
+ "farm": {
+  "last_push_age_s": 2.8,
+  "pushes": 6,
+  "stale": false,
+  "agents": 22
+ },
+ "local_api": {
+  "long_polls": 2
+ },
+ "gossip": {
+  "sent": {
+   "push": 17,
+   "repair": 28,
+   "probe": 0
+  },
+  "outstanding": 0,
+  "neighbours": [
+   "100.64.0.2:7789"
+  ],
+  "discovered": 2,
+  "live": 1,
+  "last_ok_age_s": 0.4,
+  "discovery_age_s": 20.1,
+  "resumes": 0,
+  "corrections": 0
+ },
+ "duplicate_id": false,
+ "duplicate_source": null,
+ "peers": [
+  {
+   "address": "100.64.0.2:7789",
+   "id": "teammate-2",
+   "hostname": "grange-teammate-2",
+   "hint": true,
+   "failed": false,
+   "role": "successor",
+   "last_ok_age_s": 0.4,
+   "last_status": 200,
+   "fails": 0,
+   "last_fail_age_s": null,
+   "last_fail_status": null,
+   "last_error": "",
+   "sent": {
+    "push": 16,
+    "repair": 25,
+    "probe": 0
+   },
+   "recv": {
+    "push": 1,
+    "repair": 25
+   },
+   "bytes_out": 26679,
+   "bytes_in": 8945,
+   "lag": 0,
+   "record": {
+    "incarnation": 1796309926888,
+    "rev": 994,
+    "counter": 4479,
+    "seen_age_s": 6.5,
+    "farm_age_s": 15.9,
+    "farm_stale": false,
+    "agents": 3,
+    "held_for_s": 79.4,
+    "admitted": "first"
+   }
+  },
+  {
+   "address": "100.64.0.3:7789",
+   "id": null,
+   "hostname": "grange-teammate-1",
+   "hint": true,
+   "failed": true,
+   "role": "outside",
+   "last_ok_age_s": null,
+   "last_status": null,
+   "fails": 4,
+   "last_fail_age_s": 16.1,
+   "last_fail_status": null,
+   "last_error": "timeout",
+   "sent": {
+    "push": 1,
+    "repair": 3,
+    "probe": 0
+   },
+   "recv": {
+    "push": 0,
+    "repair": 0
+   },
+   "bytes_out": 0,
+   "bytes_in": 0,
+   "lag": null,
+   "record": null
+  }
+ ],
+ "forgotten": [
+  {
+   "id": "teammate-1",
+   "why": "expired",
+   "removed_age_s": 18.9,
+   "forget_left_s": 581.1,
+   "incarnation": 1796313386776,
+   "counter": 1947
+  }
+ ],
+ "rejected": {
+  "proto": 0,
+  "group": 0,
+  "identity": 0,
+  "overflow": 0
+ },
+ "refusals": []
+}

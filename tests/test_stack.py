@@ -510,6 +510,46 @@ def test_a_path_through_another_device_is_drawn_as_relayed():
     assert "DERP" not in "\n".join(t.plain for t in panels.tailnet(snap, 100, 12)).replace("home DERP", "")
 
 
+def test_what_a_grange_that_answered_does_not_have_is_not_blamed_on_a_route():
+    """With GET /v1/mesh and GET /v1/tailnet both answering, a teammate can still have no
+    binding, no gossip and no device: its record expired, and no address is bound to its id.
+    That is what the grange said. It is not something the grange has yet to say."""
+    gone = Peer(key="frank", name="frank", gone=Gone("expired", 19.0, 581.0))
+    new = Peer(key="100.64.0.20:7789", name="zoe", address="100.64.0.20:7789", hostname="grange-zoe", bound=False,
+               tailnet=Tailnet(online=True, path="direct", endpoint="10.9.9.9:41641", handshake_age=12.0))
+    alice = healthy("alice", bound=True, gossip=Gossip(role="successor", last_ok_age=1.0))
+    snap = today([gone, new, alice], has_mesh=True)
+    cols = stack.build(snap)
+
+    frank = col(cols, "frank")
+    said = [stack.detail(frank).plain] + [stack.tip_for(snap, cols, f"{kind}:{frank.key}").plain
+                                           for kind in ("head", "tailnet", "gossip", "record", "farm", "verdict")]
+    assert not [text for text in said if "has not answered" in text], "both routes have answered"
+    detail = dict(frank.detail)
+    assert detail["binding"] == "none: no address is bound to this id now"
+    assert detail["gossip"] == "none: no address is known for it, so there is nobody to exchange with"
+    assert detail["tailnet"] == "no device: your sidecar lists none for it"
+    assert frank.at("gossip").lines[0] == ("fit", "none", "—") and frank.at("gossip").ghost
+    assert frank.at("tailnet").lines[0][1] == "no device" and frank.at("tailnet").ghost
+    assert "named by the id of a record your grange held" in said[1] and "lists no device for it" in said[1]
+    assert "no address is known for this grange now" in said[3]
+    assert stack.LAYERS[frank.brk] == "record" and frank.verdict == "expired", "what it breaks at is unchanged"
+
+    zoe = col(cols, "zoe")                               # a device the grange's next discovery has yet to find
+    assert dict(zoe.detail)["gossip"] == "none yet: your grange has not discovered this address"
+    tip = stack.tip_for(snap, cols, f"gossip:{zoe.key}").plain
+    assert "none yet" in tip and "has not discovered this address" in tip and "has not answered" not in tip
+
+    snap = today([gone])                                 # where a route has not answered, that is still what is said
+    frank = col(stack.build(snap), "frank")
+    assert dict(frank.detail)["gossip"] == dict(frank.detail)["binding"] == stack.NO_MESH
+    assert dict(frank.detail)["tailnet"] == "no device: your sidecar lists none for it"
+    assert frank.at("gossip").lines[0] == stack.UNKNOWN
+    snap = today([gone], has_tailnet=False)
+    frank = col(stack.build(snap), "frank")
+    assert dict(frank.detail)["tailnet"] == stack.NO_TAILNET and frank.at("tailnet").lines[0] == stack.UNKNOWN
+
+
 def test_tips_say_what_is_not_known_without_the_mesh():
     snap = today([healthy("alice")])
     cols = stack.build(snap)

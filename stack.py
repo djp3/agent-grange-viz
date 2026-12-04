@@ -181,7 +181,9 @@ def _peer(snap: Snapshot, p: Peer) -> Column:
     col.stale = bool(tn and (tn.stale or tn.hint_only))    # the head's mark is no word of now either way
 
     # tailnet
-    if tn is None or tn.hint_only:                     # no device is known there: no path to draw
+    if tn is None and snap.has_tailnet and not stopped:    # the sidecar was asked, and lists no device for it
+        col.cells.append(Cell("none", [("fit", "no device", "none", "—"), ""], glyph="·", ghost=True))
+    elif tn is None or tn.hint_only:                   # no device is known there: no path to draw
         col.cells.append(_unknown())
     elif tn.stale:                                     # your grange can't ask its sidecar: last known, greyed
         col.cells.append(Cell("none", ["stale", secs(tn.handshake_age)], glyph="·", ghost=True))
@@ -194,7 +196,9 @@ def _peer(snap: Snapshot, p: Peer) -> Column:
                               glyph="●" if tn.path == "direct" else "○"))
 
     # gossip
-    if g is None:
+    if g is None and snap.has_mesh and not stopped:    # the grange was asked, and exchanges with no such address
+        col.cells.append(Cell("none", [("fit", "none", "—"), ""], glyph="·", ghost=True))
+    elif g is None:
         col.cells.append(_unknown())
     else:
         updown = f"↑{sum(g.sent.values())} ↓{sum(g.recv.values())}"
@@ -315,14 +319,29 @@ def _diagnose(snap: Snapshot, col: Column, p: Peer) -> None:
                     "a farm pushes every 30s at least (R5.2)")
 
 
+def _missing(snap: Snapshot, p: Peer, what: str) -> str:
+    """Why a column has no binding, gossip or tailnet to show, for its detail. A grange that is
+    not running or has not answered the route is one thing. A grange that answered, and has
+    nothing of the kind for this column, is another: then that is what is said."""
+    if snap.refusing:
+        return GRANGE_DOWN
+    if what == "tailnet":
+        return "no device: your sidecar lists none for it" if snap.has_tailnet else NO_TAILNET
+    if not snap.has_mesh:
+        return NO_MESH
+    if what == "binding":
+        return "none: no address is bound to this id now"
+    return ("none: no address is known for it, so there is nobody to exchange with" if not p.address else
+            "none yet: your grange has not discovered this address")
+
+
 def _detail_peer(snap: Snapshot, p: Peer) -> list:
     tn, g, rec = p.tailnet, p.gossip, p.record
-    why = GRANGE_DOWN if snap.refusing else NO_MESH
     rows = [("address", " · ".join(x for x in (p.address, p.hostname) if x) or "not known"),
-            ("binding", {True: p.name, False: "none (no good exchange yet)", None: why}[p.bound]
+            ("binding", {True: p.name, False: "none (no good exchange yet)", None: _missing(snap, p, "binding")}[p.bound]
              + (f" · {g.role}" if g else ""))]
     if tn is None:
-        rows.append(("tailnet", GRANGE_DOWN if snap.refusing else NO_TAILNET))
+        rows.append(("tailnet", _missing(snap, p, "tailnet")))
     elif tn.hint_only:
         rows += [("hint", ("online" if tn.online else "offline") + " · from your grange's last discovery"),
                  ("tailnet", "no device is known at this address, so no path to it is")]
@@ -333,7 +352,7 @@ def _detail_peer(snap: Snapshot, p: Peer) -> list:
                  ("path", " · ".join(x for x in (PATH_WORD.get(tn.path, "none"), tn.endpoint or by, ms(tn.rtt_ms)) if x)),
                  ("wireguard", f"handshake {age(tn.handshake_age)} ago · tx {size(tn.tx)} rx {size(tn.rx)}")]
     if g is None:
-        rows.append(("gossip", why))
+        rows.append(("gossip", _missing(snap, p, "gossip")))
     else:
         fail = ("never" if g.last_fail_age is None else
                 f"{age(g.last_fail_age)} ago ({'timeout' if g.last_status is None else g.last_status})")
@@ -882,7 +901,8 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         if tn is None:
             line(("· ", MUTED), ("not known", INK),
                  (" — your grange is not running, so nobody says whether it is online" if stopped else
-                  f" — {TAILNET} has not answered, so nobody has said whether it is online", INK2))
+                  " — your sidecar lists no device for it, so nobody says whether it is online" if snap.has_tailnet
+                  else f" — {TAILNET} has not answered, so nobody has said whether it is online", INK2))
         elif tn.hint_only:
             line(("● " if tn.online else "○ ", MUTED), ("last known: ", INK2), ("online" if tn.online else "offline", INK),
                  (" — the hint of your grange's last discovery (it looks every 30 s). No device is known at this "
@@ -902,6 +922,9 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         elif stopped:
             line(("named by its sidecar's hostname", INK2),
                  ("; your grange is not running, so it cannot say who answers there", MUTED))
+        elif snap.has_mesh:                            # in the forget map, and bound to no address
+            line(("named by the id of a record your grange held", INK2),
+                 ("; no address is bound to that id now", MUTED))
         else:
             line(("named by its sidecar's hostname and its record's id", INK2),
                  (f"; whether an exchange has named who answers there is in {MESH}, which this grange has not "
@@ -939,8 +962,10 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         tn = p.tailnet
         line((col.name, f"bold {INK}"), (f" · tailnet {p.address.rsplit(':', 1)[0]}" if p.address else "", INK2))
         if tn is None:
-            line(("· ", MUTED), ("not known", INK),
-                 (" — your grange is not running" if stopped else f" — {TAILNET} has not answered", INK2))
+            line(("· ", MUTED), ("not known", INK) if stopped or not snap.has_tailnet else ("no device", INK),
+                 (" — your grange is not running" if stopped else
+                  " — your sidecar lists no device for it, so there is no path to show" if snap.has_tailnet
+                  else f" — {TAILNET} has not answered", INK2))
         elif tn.hint_only:
             line(("· ", MUTED), ("not known", INK),
                  (f" — no device is known at this address: your sidecar lists none there now, or your grange has not "
@@ -996,8 +1021,16 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
     elif kind == "gossip" and p is not None:
         g = p.gossip
         line((col.name, f"bold {INK}"), (f" · {p.address}" if p.address else "", INK2))
-        if g is None:
+        if g is None and not snap.has_mesh:
             line((NO_MESH_TIP, INK2))
+        elif g is None and not p.address:              # the grange answered: it is in the forget map only
+            line(("· ", MUTED), ("none", INK),
+                 (" — no address is known for this grange now, so yours has nobody to exchange with under this "
+                  "name. Its record is gone: the record row says how", INK2))
+        elif g is None:                                # the sidecar lists the device; discovery has yet to
+            line(("· ", MUTED), ("none yet", INK),
+                 (" — your grange has not discovered this address. It looks at its sidecar's list every 30 s, "
+                  "and exchanges begin after that", INK2))
         else:
             role, why = ROLE_TIP.get(g.role, (g.role, ""))
             line((role, f"bold {INK}"), (f" — {why}", INK2))

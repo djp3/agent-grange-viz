@@ -1163,6 +1163,55 @@ def test_a_real_granges_answers_without_a_sidecar_that_answers(grange):
     assert snap.sidecar.state == "unknown" and snap.peers == [] and snap.sidecar.path_bytes == {}
 
 
+def test_the_answers_of_a_real_grange_with_a_real_sidecar_are_read(grange):
+    """tests/answers/*-real-*.json: a running grange with tailscale 1.104.7 behind it, names and
+    addresses replaced. One teammate is healthy. The other's device is listed online and never
+    answers: its address is bound to nobody, and the record once held under its id has expired."""
+    grange.mesh, grange.tailnet = answer("mesh-real-grange.json"), answer("tailnet-real-daemon.json")
+    src, clock = source(grange)
+    assert src.poll_api() and src.poll_tailnet()
+    snap = src.snapshot()
+    assert snap.has_mesh and snap.has_tailnet and snap.note == "" and snap.strangers == []
+    peers = {p.key: p for p in snap.peers}
+    assert set(peers) == {"100.64.0.2:7789", "100.64.0.3:7789", "teammate-1"}
+
+    well = peers["100.64.0.2:7789"]                      # bound, the successor, reached through the relay
+    assert well.name == "teammate-2" and well.bound and well.gossip.role == "successor" and not well.gossip.failing
+    assert (well.record.rev, well.record.counter, well.record.agents) == (994, 4479, 3)
+    assert well.tailnet.path == "derp" and well.tailnet.relay == "headscale" and well.tailnet.endpoint == ""
+    assert well.tailnet.rtt_ms == 192.1 and well.tailnet.rtt_age == pytest.approx(3.0)
+    assert well.tailnet.handshake_age == pytest.approx(74.4) and not well.tailnet.stale
+
+    silent = peers["100.64.0.3:7789"]                    # online and active by the daemon's list, and no answer
+    assert silent.name == "teammate-1" and silent.bound is False and silent.record is None
+    assert silent.gossip.role == "outside" and silent.gossip.failed and silent.gossip.failing
+    assert silent.gossip.fails == 4 and silent.gossip.last_status is None and silent.gossip.last_note == "timeout"
+    assert silent.tailnet.online and silent.tailnet.path == "derp", "what its traffic would go by"
+    assert silent.tailnet.handshake_age is None and silent.tailnet.rtt_ms is None, "no handshake, and no pong"
+    assert (silent.tailnet.rx, silent.tailnet.tx) == (0, 2496)
+
+    gone = peers["teammate-1"]                           # the record held under that id: expired, bound to no address
+    assert gone.gone.kind == "expired" and gone.gone.forget_left == pytest.approx(581.1)
+    assert gone.address == "" and gone.bound is None and gone.gossip is None and gone.tailnet is None
+
+    me = snap.me
+    assert (me.gid, me.address, me.group, me.rev, me.counter) == ("djp3", "100.64.0.1:7789", "default", 6, 14)
+    assert me.sent == {"push": 17, "repair": 28, "probe": 0} and me.neighbours == 1 and me.longpolls == 2
+    assert (me.peers_discovered, me.peers_live) == (2, 1) and me.farm_pushes == 6
+    sc = snap.sidecar
+    assert sc.state == "ok" and not sc.stale and sc.backend == "Running" and sc.health == ()
+    assert (sc.home_derp, sc.home_region) == ("headscale", 999) and sc.path_bytes == {"direct": 0, "derp": 134976}
+
+    grange.pongs["100.64.0.2:7789"] = answer("ping-real-through-relay.json")
+    grange.pongs["100.64.0.3:7789"] = answer("ping-real-no-pong.json")
+    assert src.poll_ping() is True and src.poll_ping() is False, "each in turn: one pong, and none"
+    clock.tick(1)
+    peers = {p.key: p for p in src.snapshot().peers}
+    assert peers["100.64.0.2:7789"].tailnet.rtt_ms == 190.4 and peers["100.64.0.2:7789"].tailnet.rtt_age == pytest.approx(1.0)
+    assert peers["100.64.0.3:7789"].tailnet.rtt_ms is None
+    assert grange.wrote() == []
+
+
 # ---- the threads -----------------------------------------------------------------------------------
 def test_start_reads_and_stop_stops(grange):
     grange.set_granges([entry("alice", seen=2.0)])
