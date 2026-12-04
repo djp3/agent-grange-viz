@@ -687,8 +687,9 @@ class LiveSource:
             if address in devices:
                 peer.tailnet = devices[address][1]
                 joined.add(address)
-            elif "hint" in p:                          # no such device in the sidecar's list: the hint of
-                peer.tailnet = Tailnet(online=bool(p.get("hint")), stale=True)   # the last discovery, last known
+            elif "hint" in p:                          # no device is listed there, or the grange has not said
+                peer.tailnet = Tailnet(online=bool(p.get("hint")), hint_only=True)    # of its sidecar: all that is
+                                                       # known is the hint of its last discovery. Nothing is stale
             rec = p.get("record")
             if isinstance(rec, dict):
                 held = self._held.get(gid)

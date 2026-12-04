@@ -178,10 +178,10 @@ def _peer(snap: Snapshot, p: Peer) -> Column:
     col = Column(p.key, p.name, p.bound, p.gossip.role if p.gossip else "", p.address, peer=p)
     tn, g, rec = p.tailnet, p.gossip, p.record
     col.online = tn.online if tn else None
-    col.stale = bool(tn and tn.stale)
+    col.stale = bool(tn and (tn.stale or tn.hint_only))    # the head's mark is no word of now either way
 
     # tailnet
-    if tn is None:
+    if tn is None or tn.hint_only:                     # no device is known there: no path to draw
         col.cells.append(_unknown())
     elif tn.stale:                                     # your grange can't ask its sidecar: last known, greyed
         col.cells.append(Cell("none", ["stale", secs(tn.handshake_age)], glyph="·", ghost=True))
@@ -323,6 +323,9 @@ def _detail_peer(snap: Snapshot, p: Peer) -> list:
              + (f" · {g.role}" if g else ""))]
     if tn is None:
         rows.append(("tailnet", GRANGE_DOWN if snap.refusing else NO_TAILNET))
+    elif tn.hint_only:
+        rows += [("hint", ("online" if tn.online else "offline") + " · from your grange's last discovery"),
+                 ("tailnet", "no device is known at this address, so no path to it is")]
     else:
         by = {"peer": f"via the device at {tn.relay}"}.get(tn.path, f"via relay {tn.relay}") if tn.relay else ""
         rows += [("hint", {True: "online", False: "offline", None: "not known"}[tn.online]
@@ -880,6 +883,10 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
             line(("· ", MUTED), ("not known", INK),
                  (" — your grange is not running, so nobody says whether it is online" if stopped else
                   f" — {TAILNET} has not answered, so nobody has said whether it is online", INK2))
+        elif tn.hint_only:
+            line(("● " if tn.online else "○ ", MUTED), ("last known: ", INK2), ("online" if tn.online else "offline", INK),
+                 (" — the hint of your grange's last discovery (it looks every 30 s). No device is known at this "
+                  "address now, so nothing fresher says", INK2))
         elif tn.stale:
             line(("● ", MUTED), ("last known: ", INK2), ("online" if tn.online else "offline", INK),
                  (" — your grange can't ask its sidecar right now, so this is what it said last", INK2))
@@ -934,6 +941,11 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         if tn is None:
             line(("· ", MUTED), ("not known", INK),
                  (" — your grange is not running" if stopped else f" — {TAILNET} has not answered", INK2))
+        elif tn.hint_only:
+            line(("· ", MUTED), ("not known", INK),
+                 (f" — no device is known at this address: your sidecar lists none there now, or your grange has not "
+                  f"answered {TAILNET}. So there is no path, round trip or handshake to show. Your grange found the "
+                  f"address at its last discovery; nothing here says it has lost its sidecar", INK2))
         else:
             if tn.stale:
                 line(("· ", MUTED), ("stale", INK), (" — your grange can't ask its sidecar right now; these are the "
