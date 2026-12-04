@@ -81,6 +81,8 @@ EVENTS_S = 300.0                         # how long an event is kept
 BACK_S = 60.0                            # how long a return counts as "lately"
 EXPIRED_NEAR = EXPIRE_S - 15.0           # a record last seen this old that disappears: expired
 PATH_SETTLE_S = 30.0                     # a sidecar this new to its state is still finding its direct paths
+STATUS_OLD_S = 10.0                      # a daemon status the grange read this long ago is no picture of now:
+                                         # while it is asked, a grange reads its sidecar every two seconds
 HOSTNAME_PREFIX = "grange-"
 SIDECAR_SAYS = {"ok": "the sidecar is fine again",
                 "no-control": "tailscaled can't reach the coordination server",
@@ -437,7 +439,7 @@ class LiveSource:
         with self._lock:
             now = self._clock()
             tn = self._tailnet if self._has_tailnet and self._stale is None else None
-            fresh = tn is not None and tn.get("reachable") is not False and not self._tailnet_old(now)
+            fresh = tn is not None and tn.get("reachable") is not False and not self._answer_old(now)
             online = sorted(d["address"] for d in (tn.get("devices") or () if fresh else ())
                             if isinstance(d, dict) and d.get("online") and d.get("address"))
             if not online:
@@ -567,18 +569,29 @@ class LiveSource:
                      home_region=tn.get("home_derp_id"))
         if sc.state == "no-socket" and tn.get("unreachable_for_s") is not None:
             sc.since = _plus(tn["unreachable_for_s"], extra)     # since the first call it did not answer
-        sc.stale = self._tailnet_old(now)                # what it was, when the grange last said
+        # What it was, when last heard of. A sidecar the grange says it cannot reach is not that:
+        # it is the state of now, however old the status the grange still holds.
+        sc.stale = self._answer_old(now) or (self._status_old(now) and sc.state != "no-socket")
         counts = tn.get("bytes")
         if isinstance(counts, dict) and tn.get("status_age_s") is not None:
             sc.path_bytes = {"direct": int(counts.get("direct") or 0),      # relayed: by a server or a device
                              "derp": int(counts.get("derp") or 0) + int(counts.get("peer_relay") or 0)}
         return sc
 
-    def _tailnet_old(self, now: float) -> bool:
+    def _answer_old(self, now: float) -> bool:
         """The answer in hand is past its freshness: nothing has answered GET /v1/tailnet for
         three rounds. What it says of the sidecar and its devices is then last known, not live,
         whether the whole grange went quiet or that one route did."""
         return now - self._tailnet_at >= 3 * self.tailnet_every
+
+    def _status_old(self, now: float) -> bool:
+        """The answer may be fresh, and the daemon status it was built from is not. `reachable`
+        says the daemon answered the grange's last call of any kind (R5.26): a ping or an
+        identity check can succeed while every read of the status fails. The grange then
+        answers at once, reachable, with the devices of a status it read long ago, and says how
+        long ago in `status_age_s`. That age goes on here between reads."""
+        age = self._tailnet.get("status_age_s")
+        return age is not None and float(age) + (now - self._tailnet_at) >= STATUS_OLD_S
 
     def _devices(self, now: float, has_tailnet: bool) -> dict:
         """address -> (the device as the grange relayed it, its Tailnet), for every grange device
@@ -587,9 +600,10 @@ class LiveSource:
             return {}
         tn = self._tailnet
         extra = (self._frozen_at or now) - self._tailnet_at
-        # Last known, not live: the grange could not reach its sidecar for this answer, or the
-        # answer is old because nothing has answered this viewer since.
-        stale = tn.get("reachable") is False or self._tailnet_old(now)
+        # Last known, not live: the grange could not reach its sidecar for this answer; or the
+        # answer is old because nothing has answered this viewer since; or the status behind
+        # the answer is.
+        stale = tn.get("reachable") is False or self._answer_old(now) or self._status_old(now)
         return {d["address"]: (d, self._device(d, now, extra, stale))
                 for d in tn.get("devices") or () if isinstance(d, dict) and d.get("address")}
 

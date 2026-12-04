@@ -415,7 +415,8 @@ def test_your_own_sidecar_is_last_known_once_its_route_has_gone_quiet():
     assert me.at("tailnet").ghost and me.at("tailnet").lines[0] == "stale" and me.at("tailnet").glyph == "·"
     assert me.brk is None and me.verdict == "you"
     tip = stack.tip_for(snap, cols, "tailnet:me").plain
-    assert "stale" in tip and "has not answered GET /v1/tailnet lately" in tip and "last reported your sidecar as ok" in tip
+    assert "stale" in tip and "nothing new of your sidecar has reached the viewer lately" in tip
+    assert "GET /v1/tailnet" in tip and "last reported your sidecar as ok" in tip
     assert "your sidecar answers" not in tip
     panel = "\n".join(t.plain for t in panels.tailnet(snap, 100, 14))
     assert "last known" in panel.splitlines()[0] and "not read lately" in panel and "no warnings" not in panel

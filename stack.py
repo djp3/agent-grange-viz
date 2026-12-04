@@ -917,7 +917,8 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
               if sc.home_derp else "", INK2))
         if sc.stale:                                   # no word of it for some rounds: nothing below is "now"
             line(("· ", MUTED), ("stale", INK),
-                 (f" — your grange has not answered {TAILNET} lately; it last reported your sidecar as "
+                 (f" — nothing new of your sidecar has reached the viewer lately: your grange has not answered "
+                  f"{TAILNET}, or answers it with a status it read a while ago. It last reported your sidecar as "
                   f"{SIDECAR_WORD.get(sc.state, (sc.state,))[0]}", INK2))
         else:
             line(*text.get(sc.state, (("", ""), (sc.state, INK))))

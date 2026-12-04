@@ -613,6 +613,7 @@ def test_a_sidecar_the_grange_cannot_reach_leaves_its_devices_as_last_known(gran
     src.poll_tailnet()
     snap = src.snapshot()
     assert snap.has_tailnet and snap.sidecar.state == "no-socket"
+    assert not snap.sidecar.stale, "the grange says so now: that the status it holds is old is the point"
     assert snap.sidecar.since == pytest.approx(14.0), "since the first call the daemon did not answer"
     alice = by_name(snap)["alice"]
     assert alice.tailnet.stale and alice.tailnet.path == "direct" and alice.tailnet.handshake_age == pytest.approx(26.0)
@@ -656,6 +657,29 @@ def test_a_sidecar_the_grange_says_it_cannot_reach_is_a_state_of_now(grange):
     assert src.snapshot().sidecar.state == "no-socket" and not src.snapshot().sidecar.stale
     clock.tick(30)
     assert src.snapshot().sidecar.stale
+
+
+def test_a_status_the_grange_read_long_ago_is_last_known_however_fresh_the_answer(grange):
+    """`reachable` says the daemon answered the grange's last call of any kind (R5.26). A ping
+    or an identity check can succeed while every read of the status fails. The route then
+    answers at once, reachable, with the devices of a status it read long ago."""
+    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"), status_age=1.5)
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    snap = src.snapshot()
+    assert not snap.sidecar.stale and not by_name(snap)["alice"].tailnet.stale
+    clock.tick(2)
+    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"), status_age=25.0)      # reachable, "ok", and 25 s old
+    assert src.poll_tailnet()
+    snap = src.snapshot()
+    alice = by_name(snap)["alice"]
+    assert alice.tailnet.stale and alice.tailnet.path == "direct", "the path it had then, greyed"
+    assert snap.sidecar.stale and snap.sidecar.state == "ok", "and the state the sidecar had then"
+    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"), status_age=8.5)       # not old yet ...
+    assert src.poll_tailnet() and not src.snapshot().sidecar.stale
+    clock.tick(2)                                                                # ... and it ages here between reads
+    snap = src.snapshot()
+    assert snap.sidecar.stale and by_name(snap)["alice"].tailnet.stale
 
 
 def test_a_grange_with_no_sidecar_has_none_to_show(grange):
