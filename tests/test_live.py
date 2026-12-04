@@ -1033,6 +1033,21 @@ def test_the_mesh_and_the_tailnet_are_joined_by_address(grange):
     assert grange.wrote() == []
 
 
+def test_a_discovered_address_the_sidecar_does_not_list_has_only_the_hint(grange):
+    """The grange discovered judy's address at its last look (every 30 s) and the sidecar's
+    list, read just now, has no device there. Nothing is wrong with the sidecar, and nothing
+    of hers has gone stale: there is only no device to speak of."""
+    grange.mesh = MESH
+    devices(grange, dev("alice", 6, cur_addr="192.168.1.26:41641"))
+    src, _ = source(grange)
+    assert src.poll_api() and src.poll_tailnet()
+    snap = src.snapshot()
+    judy, alice = by_name(snap)["judy"], by_name(snap)["alice"]
+    assert judy.tailnet.hint_only and judy.tailnet.online is True and not judy.tailnet.stale and judy.tailnet.path is None
+    assert not alice.tailnet.hint_only and alice.tailnet.path == "direct"
+    assert snap.sidecar.state == "ok" and not snap.sidecar.stale
+
+
 def test_a_stale_image_drops_what_the_mesh_and_the_tailnet_said(grange):
     grange.set_granges([entry("alice", seen=0.8, agents=5)])
     grange.mesh, grange.tailnet = MESH, team()
@@ -1059,7 +1074,8 @@ def test_the_mesh_without_the_tailnet_has_the_hint_of_the_last_discovery(grange)
     assert src.poll_api() and src.poll_tailnet() is False
     snap = src.snapshot()
     alice = by_name(snap)["alice"]
-    assert alice.gossip is not None and alice.tailnet.online is True and alice.tailnet.stale and alice.tailnet.path is None
+    assert alice.gossip is not None and alice.tailnet.online is True and alice.tailnet.path is None
+    assert alice.tailnet.hint_only and not alice.tailnet.stale, "a hint, and nothing that has gone stale"
     assert snap.sidecar.state == "unknown" and snap.me.address == "100.64.0.5:7789", "the grange says where it is"
 
 

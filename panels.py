@@ -193,9 +193,10 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
     lost = sc.state == "no-socket" and not sc.stale   # the grange says so now, not some rounds ago
     last_known = lost or sc.stale
     # A peer the grange has discovered and the sidecar does not list has no device behind it:
-    # only the online hint of the last discovery, marked stale. No path of it is known, so it is
-    # not counted among the paths, and it says nothing of how fresh the sidecar's own answer is.
-    known = [p for p in snap.peers if p.tailnet is not None and (last_known or not p.tailnet.stale)]
+    # only the online hint of the last discovery. No path of it is known, so it is not counted
+    # among the paths, and it says nothing of how fresh the sidecar's own answer is.
+    known = [p for p in snap.peers if p.tailnet is not None and not p.tailnet.hint_only
+             and (last_known or not p.tailnet.stale)]
     online = [p for p in known if p.tailnet.online]
     direct = sum(1 for p in online if p.tailnet.path == "direct")
     derp = sum(1 for p in online if p.tailnet.path in RELAYS)

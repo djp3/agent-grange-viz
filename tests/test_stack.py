@@ -407,7 +407,7 @@ def test_a_discovered_address_the_sidecar_does_not_list_does_not_make_the_panel_
     it: all that is known of it is the online hint of the last discovery. That is no path, and
     it is no reason to doubt what the sidecar has just said."""
     hint = Peer(key="100.64.0.14:7789", name="judy", address="100.64.0.14:7789", hostname="grange-judy", bound=False,
-                tailnet=Tailnet(online=True, stale=True))
+                tailnet=Tailnet(online=True, hint_only=True))
     alone = today([hint], has_mesh=True)
     said = "\n".join(t.plain for t in panels.tailnet(alone, 100, 14))
     assert "last known" not in said and "not read lately" not in said
@@ -421,6 +421,25 @@ def test_a_discovered_address_the_sidecar_does_not_list_does_not_make_the_panel_
     stale = today([hint, healthy("alice", bound=True)], has_mesh=True)   # and when the answer itself is old, all of it is
     stale.sidecar = Sidecar(state="ok", home_derp="headscale", stale=True)
     assert "last known" in "\n".join(t.plain for t in panels.tailnet(stale, 100, 14)).splitlines()[0]
+
+
+def test_a_discovered_address_with_no_device_is_not_drawn_as_a_sidecar_that_cannot_be_asked():
+    """Its tailnet cell is not known, greyed: there is no path to draw. Its tips say that no
+    device is known there. They do not say the grange cannot ask its sidecar, which it can."""
+    hint = Peer(key="100.64.0.14:7789", name="judy", address="100.64.0.14:7789", hostname="grange-judy", bound=False,
+                tailnet=Tailnet(online=True, hint_only=True))
+    snap = today([hint, healthy("alice", bound=True)], has_mesh=True)
+    cols = stack.build(snap)
+    c = col(cols, "judy")
+    assert c.at("tailnet").ghost and c.at("tailnet").lines[0] == stack.UNKNOWN and c.at("tailnet").tone == "none"
+    assert c.online is True and c.stale, "the head keeps the hint, greyed: it is no word of now"
+    head, cell = stack.tip_for(snap, cols, f"head:{c.key}").plain, stack.tip_for(snap, cols, f"tailnet:{c.key}").plain
+    assert "the hint of your grange's last discovery" in head and "No device is known at this address now" in head
+    assert "no device is known at this address" in cell and "handshake to show" in cell
+    for said in (head, cell, stack.detail(c).plain):
+        assert "can't ask its sidecar" not in said and "the last values it gave" not in said, said
+    assert "no device is known at this address" in stack.detail(c).plain
+    assert not col(cols, "alice").stale and col(cols, "alice").at("tailnet").glyph == "●"
 
 
 def test_your_own_sidecar_is_last_known_once_its_route_has_gone_quiet():

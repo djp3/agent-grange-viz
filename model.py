@@ -77,6 +77,8 @@ class Tailnet:
     tx: int = 0                          # bytes sent to it over WireGuard
     rx: int = 0
     stale: bool = False                  # last known: the sidecar is not answering the grange right now
+    hint_only: bool = False              # no device is known behind the address: `online` is the hint of the
+                                         # grange's last discovery, and there is no path to speak of
 
 
 @dataclass
