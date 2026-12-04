@@ -429,8 +429,7 @@ class LiveSource:
         with self._lock:
             now = self._clock()
             tn = self._tailnet if self._has_tailnet and self._stale is None else None
-            fresh = (tn is not None and tn.get("reachable") is not False
-                     and now - self._tailnet_at < 3 * self.tailnet_every)
+            fresh = tn is not None and tn.get("reachable") is not False and not self._tailnet_old(now)
             online = sorted(d["address"] for d in (tn.get("devices") or () if fresh else ())
                             if isinstance(d, dict) and d.get("online") and d.get("address"))
             if not online:
@@ -560,11 +559,18 @@ class LiveSource:
                      home_region=tn.get("home_derp_id"))
         if sc.state == "no-socket" and tn.get("unreachable_for_s") is not None:
             sc.since = _plus(tn["unreachable_for_s"], extra)     # since the first call it did not answer
+        sc.stale = self._tailnet_old(now)                # what it was, when the grange last said
         counts = tn.get("bytes")
         if isinstance(counts, dict) and tn.get("status_age_s") is not None:
             sc.path_bytes = {"direct": int(counts.get("direct") or 0),      # relayed: by a server or a device
                              "derp": int(counts.get("derp") or 0) + int(counts.get("peer_relay") or 0)}
         return sc
+
+    def _tailnet_old(self, now: float) -> bool:
+        """The answer in hand is past its freshness: nothing has answered GET /v1/tailnet for
+        three rounds. What it says of the sidecar and its devices is then last known, not live,
+        whether the whole grange went quiet or that one route did."""
+        return now - self._tailnet_at >= 3 * self.tailnet_every
 
     def _devices(self, now: float, has_tailnet: bool) -> dict:
         """address -> (the device as the grange relayed it, its Tailnet), for every grange device
@@ -575,7 +581,7 @@ class LiveSource:
         extra = (self._frozen_at or now) - self._tailnet_at
         # Last known, not live: the grange could not reach its sidecar for this answer, or the
         # answer is old because nothing has answered this viewer since.
-        stale = tn.get("reachable") is False or now - self._tailnet_at >= 3 * self.tailnet_every
+        stale = tn.get("reachable") is False or self._tailnet_old(now)
         return {d["address"]: (d, self._device(d, now, extra, stale))
                 for d in tn.get("devices") or () if isinstance(d, dict) and d.get("address")}
 

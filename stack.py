@@ -354,6 +354,8 @@ def _detail_peer(snap: Snapshot, p: Peer) -> list:
 
 def sidecar_cell(snap: Snapshot) -> Cell:
     sc = snap.sidecar
+    if sc.stale:                                       # what the grange last said of it, some rounds ago: greyed
+        return Cell("none", ["stale", ""], glyph="·", ghost=True)
     word = ("fit", *SIDECAR_WORD.get(sc.state, (sc.state,)))
     since = short_age(sc.since) if sc.since is not None else ""
     if sc.state == "ok":
@@ -415,7 +417,7 @@ def _me(snap: Snapshot) -> Column:
                                 "was the node removed on headscale (R9.5)? ask the admin, then make up",
                      "gossip": "make update" if stopped else "docker compose logs grange",
                      "record": "pick another GRANGE_ID", "farm": "is agent-farm running?"}[layer])
-    elif sc.state == "no-control":
+    elif sc.state == "no-control" and not sc.stale:
         col.verdict, col.vtone = "ctrl?", "warn"
         col.diag = ("warn", "tailnet", f"tailscaled can't reach the coordination server (headscale) for {since}; "
                                        f"tunnels already up keep working, online marks stop updating",
@@ -913,11 +915,16 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         line(("your sidecar", f"bold {INK}"),
              (f" · home DERP '{sc.home_derp}'" + (f" (region {sc.home_region})" if sc.home_region is not None else "")
               if sc.home_derp else "", INK2))
-        line(*text.get(sc.state, (("", ""), (sc.state, INK))))
-        if sc.backend:
-            line(("backend: ", MUTED), (sc.backend, INK2))
-        if sc.health:
-            line(("health: ", MUTED), (", ".join(sc.health), INK2))
+        if sc.stale:                                   # no word of it for some rounds: nothing below is "now"
+            line(("· ", MUTED), ("stale", INK),
+                 (f" — your grange has not answered {TAILNET} lately; it last reported your sidecar as "
+                  f"{SIDECAR_WORD.get(sc.state, (sc.state,))[0]}", INK2))
+        else:
+            line(*text.get(sc.state, (("", ""), (sc.state, INK))))
+            if sc.backend:
+                line(("backend: ", MUTED), (sc.backend, INK2))
+            if sc.health:
+                line(("health: ", MUTED), (", ".join(sc.health), INK2))
         line((f"Source: the sidecar's state as your grange works it out, with its backend state and health "
               f"warnings, {via(snap)}.", MUTED))
     elif kind == "tailnet" and p is not None:

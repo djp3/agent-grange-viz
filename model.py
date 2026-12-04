@@ -132,6 +132,7 @@ class Sidecar:
     derp_ms: Optional[float] = None      # round trip to the home relay; no grange measures it
     path_bytes: dict = field(default_factory=dict)   # direct · derp -> bytes, both ways. "derp" is all
                                                      # that was relayed, a peer relay's bytes with it
+    stale: bool = False                  # last known: the grange has not answered for its sidecar lately
 
 
 @dataclass

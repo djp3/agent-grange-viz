@@ -190,7 +190,8 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
     # Last known, not live: the grange could not reach its sidecar for this answer and handed on
     # what it read before (R5.26), or nothing has been read since. No path below is one in use
     # now, so none is counted as one, and the health line says what happened.
-    last_known = sc.state == "no-socket" or (bool(known) and all(p.tailnet.stale for p in known))
+    lost = sc.state == "no-socket" and not sc.stale   # the grange says so now, not some rounds ago
+    last_known = lost or sc.stale or (bool(known) and all(p.tailnet.stale for p in known))
     online = [p for p in known if p.tailnet.online]
     direct = sum(1 for p in online if p.tailnet.path == "direct")
     derp = sum(1 for p in online if p.tailnet.path in RELAYS)
@@ -200,7 +201,7 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
     if not snap.has_tailnet:                          # nobody can vouch for a path: none is counted
         right = T(mark("crit" if snap.refusing else "none"), ("not known", INK))
     elif last_known:
-        right = T(mark("crit" if sc.state == "no-socket" else "none"), ("last known", INK))
+        right = T(mark("crit" if lost else "none"), ("last known", INK))
     out = [_title("tailnet", "the sidecars' paths · relayed by your grange", right, w)]
     h -= 1
     if not snap.has_tailnet:
@@ -259,7 +260,7 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
     out.append(T(("moved  ", MUTED), (changes or "no path changes in 5 min", INK2 if changes else MUTED)))
     if sc.state == "unknown":
         out.append(T(("health ", MUTED), mark("none"), ("tailscaled could not be asked", MUTED)))
-    elif sc.state == "no-socket":                     # its last warnings, or none, say nothing of now
+    elif lost:                                        # its last warnings, or none, say nothing of now
         since = f" for {age(sc.since)}" if sc.since is not None else ""
         out.append(T(("health ", MUTED), mark("crit"),
                      (f"your grange can't reach tailscaled{since}: the above is what it last read", INK2)))

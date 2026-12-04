@@ -402,6 +402,34 @@ def test_a_sidecar_the_grange_cannot_reach_is_not_drawn_as_live_in_the_tailnet_p
     assert "last known" in said.splitlines()[0] and "no warnings" not in said and "not read lately" in said
 
 
+def test_your_own_sidecar_is_last_known_once_its_route_has_gone_quiet():
+    """The grange answers the board and has not answered GET /v1/tailnet for some rounds. What
+    your sidecar was then is not what it is: its cell is greyed like the teammates', and
+    nothing it last said is drawn as a state of now."""
+    alice = healthy("alice")
+    alice.tailnet.stale = True
+    snap = today([alice])
+    snap.sidecar = Sidecar(state="ok", home_derp="headscale", stale=True)
+    cols = stack.build(snap)
+    me = cols[0]
+    assert me.at("tailnet").ghost and me.at("tailnet").lines[0] == "stale" and me.at("tailnet").glyph == "·"
+    assert me.brk is None and me.verdict == "you"
+    tip = stack.tip_for(snap, cols, "tailnet:me").plain
+    assert "stale" in tip and "has not answered GET /v1/tailnet lately" in tip and "last reported your sidecar as ok" in tip
+    assert "your sidecar answers" not in tip
+    panel = "\n".join(t.plain for t in panels.tailnet(snap, 100, 14))
+    assert "last known" in panel.splitlines()[0] and "not read lately" in panel and "no warnings" not in panel
+
+    for was, verdict in (("no-control", "ctrl?"), ("no-socket", "sock?"), ("logged-out", "logout")):
+        snap.sidecar = Sidecar(state=was, since=20.0, stale=True)
+        me = stack.build(snap)[0]
+        assert me.brk is None and me.verdict == "you" and me.at("tailnet").ghost, f"{was}, some rounds ago, is not {verdict} now"
+        panel = "\n".join(t.plain for t in panels.tailnet(snap, 100, 14))
+        assert "can't reach tailscaled" not in panel and "✗" not in panel.splitlines()[0]
+        snap.sidecar = Sidecar(state=was, since=20.0)                 # the same, said just now
+        assert stack.build(snap)[0].verdict == verdict
+
+
 def test_an_idle_device_is_not_listed_as_relayed():
     """Online with no session open has no path in use, whatever round trip is remembered from
     when it had one. The panel counts it as idle, so it does not also call it relayed."""

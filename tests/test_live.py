@@ -237,6 +237,7 @@ def test_nothing_answering_freezes_the_last_picture(grange):
     assert alice.tailnet.stale and alice.tailnet.path == "direct", "last known: nobody to ask"
     assert alice.tailnet.handshake_age == pytest.approx(14.0), "and its ages stopped with the rest"
     assert snap.sidecar.since == pytest.approx(604.0)
+    assert snap.sidecar.stale and snap.sidecar.state == "ok", "what your own sidecar was, when last heard of"
 
 
 def test_a_grange_never_reached_says_so():
@@ -618,6 +619,43 @@ def test_a_sidecar_the_grange_cannot_reach_leaves_its_devices_as_last_known(gran
     assert [(e.kind, e.ok, e.note) for e in snap.events] == [("sidecar", False, "the grange can't reach its sidecar")]
     asked = len(grange.pinged())
     assert src.poll_ping() is False and len(grange.pinged()) == asked, "a ping would only be answered 502"
+
+
+def test_a_tailnet_route_that_stops_answering_leaves_your_sidecar_as_last_known_too(grange):
+    """The board goes on answering and GET /v1/tailnet does not. Past three rounds nothing
+    vouches for the teammates' paths, nor for the state of your own sidecar."""
+    grange.set_granges([entry("alice")])
+    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    real = src.api.tailnet
+
+    def silent():
+        raise Unreachable("GET /v1/tailnet timed out")
+    src.api.tailnet = silent
+    clock.tick(4)                                        # two rounds missed: a hiccup
+    assert src.poll_api() and src.poll_tailnet() is False
+    snap = src.snapshot()
+    assert not snap.sidecar.stale and not by_name(snap)["alice"].tailnet.stale
+    clock.tick(26)
+    assert src.poll_api() and src.poll_tailnet() is False and src.poll_ping() is False
+    snap = src.snapshot()
+    assert snap.reachable and snap.has_tailnet and by_name(snap)["alice"].tailnet.stale
+    assert snap.sidecar.stale and snap.sidecar.state == "ok", "what it was, half a minute ago; not what it is"
+    src.api.tailnet = real
+    assert src.poll_tailnet()
+    snap = src.snapshot()
+    assert not snap.sidecar.stale and not by_name(snap)["alice"].tailnet.stale
+
+
+def test_a_sidecar_the_grange_says_it_cannot_reach_is_a_state_of_now(grange):
+    """That answer is fresh: the grange itself says so. It is last known only once it is old."""
+    devices(grange, dev("alice", 6), state="no-socket", state_age=12.0, reachable=False, unreachable_for=14.0)
+    src, clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    assert src.snapshot().sidecar.state == "no-socket" and not src.snapshot().sidecar.stale
+    clock.tick(30)
+    assert src.snapshot().sidecar.stale
 
 
 def test_a_grange_with_no_sidecar_has_none_to_show(grange):
