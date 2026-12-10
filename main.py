@@ -447,7 +447,7 @@ def make_source(args):
     import settings as settings_module
     from live import LiveSource
     cfg = settings_module.load()
-    return LiveSource(port=args.port or cfg.grange_port)
+    return LiveSource(port=args.port or cfg.grange_port, host=settings_module.Settings.grange_host())
 
 
 def parse(argv) -> argparse.Namespace:

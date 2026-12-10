@@ -28,7 +28,7 @@ DEFAULT_PATH = data_dir() / "settings.json"
 
 @dataclass
 class Settings:
-    grange_port: int = 7788         # the grange's local API on 127.0.0.1: GRANGE_PORT in its .env (1 to PORT_MOST)
+    grange_port: int = 7788         # the grange API port: GRANGE_PORT in its .env (1 to PORT_MOST)
 
     PORT_DEFAULT: ClassVar[int] = 7788
     PORT_MOST: ClassVar[int] = 65535
@@ -36,6 +36,42 @@ class Settings:
     @classmethod
     def path(cls) -> Path:
         return Path(os.environ.get("AGENT_GRANGE_VIZ_SETTINGS") or DEFAULT_PATH)
+
+    @classmethod
+    def env_path(cls) -> Path:
+        return Path(os.environ.get("AGENT_GRANGE_VIZ_ENV") or data_dir() / ".env")
+
+    @classmethod
+    def grange_host(cls) -> str:
+        """The grange host from GRANGE_HOST in .env; a process environment value wins."""
+        host = os.environ.get("GRANGE_HOST")
+        if host is not None:
+            return host.strip() or "127.0.0.1"
+
+        path = cls.env_path()
+        try:
+            lines = path.read_text().splitlines()
+        except FileNotFoundError:
+            return "127.0.0.1"
+        except OSError as e:
+            log.warning("could not read %s: %r (using 127.0.0.1)", path, e)
+            return "127.0.0.1"
+
+        for line in lines:
+            line = line.strip()
+            if line.startswith("export "):
+                line = line[7:].lstrip()
+            key, separator, value = line.partition("=")
+            if separator and key.strip() == "GRANGE_HOST":
+                value = value.strip()
+                if value.startswith("#"):
+                    value = ""
+                elif value[:1] in ("\"", "'") and value.find(value[0], 1) >= 0:
+                    value = value[1:value.find(value[0], 1)]
+                else:
+                    value = value.split(" #", 1)[0].rstrip()
+                return value.strip() or "127.0.0.1"
+        return "127.0.0.1"
 
     @classmethod
     def load(cls) -> "Settings":

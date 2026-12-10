@@ -8,8 +8,8 @@ settings.json, both ignored by git. Run as the bundled Mac app (PyInstaller sets
 the bundle is signed and read-only, so logs go to ~/Library/Logs/agent-grange-viz and the
 settings to ~/Library/Application Support/agent-grange-viz.
 
-There are no secrets to keep: the viewer reads the grange's local API on 127.0.0.1, which
-asks for none, and nothing else.
+There are no secrets to keep: the viewer reads the grange's local API on GRANGE_HOST
+(127.0.0.1 by default), which asks for none, and nothing else.
 """
 from __future__ import annotations
 

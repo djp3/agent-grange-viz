@@ -8,6 +8,40 @@ from dataclasses import asdict
 from settings import Settings
 
 
+def test_grange_host_defaults_to_loopback(monkeypatch, tmp_path):
+    monkeypatch.delenv("GRANGE_HOST", raising=False)
+    monkeypatch.setenv("AGENT_GRANGE_VIZ_ENV", str(tmp_path / ".env"))
+    assert Settings.grange_host() == "127.0.0.1"
+
+
+def test_grange_host_reads_dotenv(monkeypatch, tmp_path):
+    monkeypatch.delenv("GRANGE_HOST", raising=False)
+    env_file = tmp_path / ".env"
+    monkeypatch.setenv("AGENT_GRANGE_VIZ_ENV", str(env_file))
+    env_file.write_text("# viewer connection\nOTHER=value\nexport GRANGE_HOST='grange.example.net'\n")
+    assert Settings.grange_host() == "grange.example.net"
+
+
+def test_process_grange_host_overrides_dotenv(monkeypatch, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("GRANGE_HOST=grange.example.net\n")
+    monkeypatch.setenv("AGENT_GRANGE_VIZ_ENV", str(env_file))
+    monkeypatch.setenv("GRANGE_HOST", "10.0.0.25")
+    assert Settings.grange_host() == "10.0.0.25"
+
+
+def test_make_source_uses_the_configured_grange_host(monkeypatch, tmp_path):
+    monkeypatch.delenv("GRANGE_HOST", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("GRANGE_HOST=grange.example.net\n")
+    monkeypatch.setenv("AGENT_GRANGE_VIZ_ENV", str(env_file))
+    from argparse import Namespace
+    from main import make_source
+
+    source = make_source(Namespace(demo=False, port=None))
+    assert source.api.host == "grange.example.net"
+
+
 def test_the_settings_path_environment_override_wins(monkeypatch, tmp_path):
     override = tmp_path / "custom" / "settings.json"
     monkeypatch.setenv("AGENT_GRANGE_VIZ_SETTINGS", str(override))
