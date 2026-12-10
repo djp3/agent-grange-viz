@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Agent Grange Viz
+Comment=View agent-grange connectivity and liveness
+Exec=agent-grange-viz
+Icon=agent-grange-viz
+Terminal=false
+Categories=Utility;System;

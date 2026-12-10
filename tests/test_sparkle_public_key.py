@@ -6,6 +6,7 @@ app's key before it builds anything. The key used here is the one RFC 8032 gives
 import base64
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,8 @@ PUBLIC_KEY = ROOT / "scripts" / "sparkle_public_key.sh"
 # RFC 8032, section 7.1, test 1: an Ed25519 seed and the public key that belongs to it.
 SEED = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
 ITS_PUBLIC = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-needs_swift = pytest.mark.skipif(shutil.which("swift") is None, reason="needs the Swift toolchain, as a build does")
+needs_swift = pytest.mark.skipif(sys.platform != "darwin" or shutil.which("swift") is None,
+                                 reason="needs macOS CryptoKit and the Swift toolchain")
 
 
 def public_half(tmp_path, held: bytes | str):

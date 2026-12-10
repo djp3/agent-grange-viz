@@ -8,6 +8,12 @@ from dataclasses import asdict
 from settings import Settings
 
 
+def test_the_settings_path_environment_override_wins(monkeypatch, tmp_path):
+    override = tmp_path / "custom" / "settings.json"
+    monkeypatch.setenv("AGENT_GRANGE_VIZ_SETTINGS", str(override))
+    assert Settings.path() == override
+
+
 def test_defaults_when_there_is_no_file():
     s = Settings.load()
     assert asdict(s) == {"grange_port": 7788}, "the port is all there is to set"

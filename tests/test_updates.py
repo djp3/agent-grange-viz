@@ -10,12 +10,14 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "djp3/agent-grange-viz"
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Sparkle app updates require macOS")
 
 
 def read(*parts: str) -> str:

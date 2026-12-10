@@ -23,7 +23,7 @@ only Python's standard library.
 | `demo.py`, `demosim.py` | the demo source, and the simulation of a made-up team behind it |
 | `theme.py`, `fmt.py` | the colors, and how numbers are written |
 | `settings.py` | persisted settings; a new setting is a dataclass field with a default |
-| `apppaths.py` | where the log and the settings live: next to the code from a checkout, under `~/Library` in the app |
+| `apppaths.py` | where the log and settings live: next to the code from a checkout, under `~/Library` in the Mac app, and under XDG config/state on Linux |
 | `docs/` | `openapi.yaml`, the specification of the grange's routes, the three the viewer reads the mesh and the tailnet from among them; `data-sources.md`, the survey that came before them; `screenshot.png`, for the README |
 | `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentGrangeViz`, `Info.plist`, the icon) |
 | `packaging/` | the PyInstaller spec for the Python side |
@@ -51,6 +51,36 @@ the real settings or reaches the network: `tests/conftest.py` sees to both.
 
 To look at a state the demo does not reach, build a `Snapshot` by hand, as the tests do
 (`today`, `healthy` and `not_running` in `tests/standins.py`), and hand it to `main.shoot`.
+
+## Linux desktop package
+
+The Python/Textual viewer runs from source in any terminal with Python 3 and the project
+requirements:
+
+    python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+    .venv/bin/python main.py --demo
+
+The integrated desktop package uses GTK 4 and VTE 3.91. Its runtime dependencies are available
+on Ubuntu 24.04+ and Debian 13+:
+
+    sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-vte-3.91
+
+To build the `.deb`, install the Debian packaging tools and the pinned Python build dependencies:
+
+    sudo apt install debhelper fakeroot dpkg-dev python3-venv
+    python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-build.txt
+    dpkg-buildpackage -us -uc -b
+
+The package is written to the parent directory. Install it with APT, for example:
+
+    sudo apt install ../agent-grange-viz_0.1.8_amd64.deb
+
+Install a newer `.deb` the same way to update; Linux has no custom in-app updater. The packaged
+viewer writes settings to `$XDG_CONFIG_HOME/agent-grange-viz/settings.json` (default
+`~/.config/agent-grange-viz/settings.json`) and logs to
+`$XDG_STATE_HOME/agent-grange-viz/agent-grange-viz.log` (default
+`~/.local/state/agent-grange-viz/agent-grange-viz.log`). `AGENT_GRANGE_VIZ_SETTINGS` overrides
+the settings file path.
 
 ## Building the app
 

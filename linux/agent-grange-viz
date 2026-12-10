@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/python3 /usr/lib/agent-grange-viz/agent_grange_viz_linux.py --core /usr/lib/agent-grange-viz/agent-grange-viz-core/agent-grange-viz-core "$@"
