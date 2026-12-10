@@ -1,0 +1,51 @@
+name: Linux
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux desktop and Debian packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential debhelper fakeroot dpkg-dev python3-gi gir1.2-gtk-4.0 gir1.2-vte-3.91 xvfb dbus-x11
+
+      - name: Install Python dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt -r requirements-build.txt
+
+      - name: Run test suite
+        run: .venv/bin/python -m pytest -q
+
+      - name: Build Debian package
+        run: dpkg-buildpackage -us -uc -b
+
+      - name: Install and launch packaged demo
+        run: |
+          package=$(find .. -maxdepth 1 -name 'agent-grange-viz_*_amd64.deb' -print -quit)
+          test -n "$package"
+          sudo apt-get install -y "$package"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/agent-grange-viz-config"
+          export XDG_STATE_HOME="$RUNNER_TEMP/agent-grange-viz-state"
+          set +e
+          timeout --signal=TERM --kill-after=5s 12s dbus-run-session -- xvfb-run -a /usr/bin/agent-grange-viz --demo
+          status=$?
+          set -e
+          if [ "$status" -ne 124 ]; then
+            echo "Expected demo desktop app to remain open until timeout; got exit status $status"
+            exit 1
+          fi
+          test -d "$XDG_STATE_HOME/agent-grange-viz"

@@ -8,6 +8,7 @@ test_release_scripts.py)."""
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from sparkle_standins import ANOTHER_KEY, GENERATE_KEYS, PUBLIC_HALF, THE_APPS_K
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "check_sparkle_key.sh"
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Sparkle signing checks require macOS")
 
 @pytest.fixture
 def checkout(tmp_path):

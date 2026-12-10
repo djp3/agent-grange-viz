@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The live source: Snapshots of a real grange, read from its local API on 127.0.0.1:<port> and
+The live source: Snapshots of a real grange, read from its API on <GRANGE_HOST>:<port> (127.0.0.1 by default)
 from nowhere else (grangeapi.py).
 
   GET /v1/agents, /health, /version   the board, the summary, the build

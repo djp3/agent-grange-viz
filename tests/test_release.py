@@ -17,6 +17,7 @@ from sparkle_standins import ANOTHER_KEY, GENERATE_KEYS, PUBLIC_HALF, THE_APPS_K
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = "9.9.9"
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS release scripts require Apple tools")
 
 NOTES_A_CALL = '#!/bin/sh\necho "{name} $*" >> "$CALLS"\n'
 GIT = NOTES_A_CALL.format(name="git") + """case "$1 $2" in

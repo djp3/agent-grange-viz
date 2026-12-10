@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The grange's local API on 127.0.0.1:<GRANGE_PORT>: GET /health, /version and /v1/agents, and
+The grange's local API on <GRANGE_HOST>:<GRANGE_PORT> (127.0.0.1:7788 by default): GET /health, /version and /v1/agents, and
 the three routes the viewer reads the mesh and the tailnet from once a grange has them
 (docs/openapi.yaml): GET /v1/mesh, GET /v1/tailnet and POST /v1/tailnet/ping. It is all the
 viewer reads. The sidecar is reached through the grange and no other way.

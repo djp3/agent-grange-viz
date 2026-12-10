@@ -8,8 +8,8 @@ settings.json, both ignored by git. Run as the bundled Mac app (PyInstaller sets
 the bundle is signed and read-only, so logs go to ~/Library/Logs/agent-grange-viz and the
 settings to ~/Library/Application Support/agent-grange-viz.
 
-There are no secrets to keep: the viewer reads the grange's local API on 127.0.0.1, which
-asks for none, and nothing else.
+There are no secrets to keep: the viewer reads the grange's local API on GRANGE_HOST
+(127.0.0.1 by default), which asks for none, and nothing else.
 """
 from __future__ import annotations
 
@@ -27,7 +27,16 @@ FROZEN = bool(getattr(sys, "frozen", False))
 CODE_DIR = Path(__file__).resolve().parent
 
 
+def _xdg_home(variable: str, fallback: str) -> Path:
+    value = Path(os.environ.get(variable, ""))
+    if value.is_absolute():
+        return value
+    return Path.home() / fallback
+
+
 def log_dir() -> Path:
+    if FROZEN and sys.platform == "linux":
+        return _xdg_home("XDG_STATE_HOME", ".local/state") / APP_NAME
     if FROZEN:
         return Path.home() / "Library" / "Logs" / APP_NAME
     return CODE_DIR / "logs"
@@ -38,6 +47,8 @@ def log_file() -> Path:
 
 
 def data_dir() -> Path:
+    if FROZEN and sys.platform == "linux":
+        return _xdg_home("XDG_CONFIG_HOME", ".config") / APP_NAME
     if FROZEN:
         return Path.home() / "Library" / "Application Support" / APP_NAME
     return CODE_DIR

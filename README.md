@@ -4,10 +4,10 @@
 
 Aaah!  A teammate's agents fell off your board an hour ago. Is their laptop shut? Is their
 grange running an old image? Did their farm stop reporting, or is it your own sidecar that lost
-the network? The board cannot say: it only shows who is missing. agent-grange-viz is a Mac app
-that watches the plane the status travels on, one column for every teammate's grange and one
-row for every layer between you and them, so the first thing that fails is the first red mark
-you read. (A grange is the hall a farming community meets in.)
+the network? The board cannot say: it only shows who is missing. agent-grange-viz is a desktop
+viewer for macOS and Linux that watches the plane the status travels on, one column for every
+teammate's grange and one row for every layer between you and them, so the first thing that
+fails is the first red mark you read. (A grange is the hall a farming community meets in.)
 
 It works alongside [agent-farm](https://github.com/djp3/agent-farm),
 [agent-grange](https://github.com/djp3/agent-grange) and
@@ -101,6 +101,13 @@ earlier macOS versions), then:
 Run that way, it has no window or menus of its own (`--demo` and `--port N` stand in for the
 Viewer menu), it gets no automatic updates (`git pull` brings it up to date), and its
 settings and log stay in that folder.
+
+### Linux (Debian/Ubuntu)
+
+The viewer also runs from source in a Linux terminal. For the integrated desktop app, build and
+install the Debian package as described in [DEVELOPMENT.md](DEVELOPMENT.md#linux-desktop-package).
+Install a newer `.deb` with APT to update; Linux has no separate in-app updater. The package
+uses XDG config and state locations for settings and logs.
 
 ## The window
 
@@ -334,9 +341,23 @@ The settings file holds one thing, and no secret (the app has none):
 
 | key | default | meaning |
 |-----|---------|---------|
-| `grange_port` | `7788` | the grange's local port on 127.0.0.1 (1 to 65535) |
+| `grange_port` | `7788` | the grange API port (1 to 65535) |
 
-A key the file gets wrong is ignored, and the default used. So is a key the app no longer
+To connect to a grange on another machine, put its hostname or IP in `.env` next to the
+checkout's `settings.json` (or in `~/Library/Application Support/agent-grange-viz/.env` for
+the bundled Mac app, or `${XDG_CONFIG_HOME:-~/.config}/agent-grange-viz/.env` for the
+Linux package):
+
+```dotenv
+GRANGE_HOST=192.168.1.20
+```
+
+The default is `127.0.0.1`. A `GRANGE_HOST` process environment variable takes precedence;
+`AGENT_GRANGE_VIZ_ENV` can point at a different `.env` file. The file is read at startup and
+is not written or managed by the app. Make sure the grange API is reachable at that host and
+configured port.
+
+A key the settings file gets wrong is ignored, and the default used. So is a key the app no longer
 has.
 
 ## How it works
