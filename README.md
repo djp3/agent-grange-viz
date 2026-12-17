@@ -341,24 +341,22 @@ The settings file holds one thing, and no secret (the app has none):
 
 | key | default | meaning |
 |-----|---------|---------|
-| `grange_port` | `7788` | the grange API port (1 to 65535) |
+| `grange_port` | `7788` | the grange's local port on 127.0.0.1 (1 to 65535) |
 
-To connect to a grange on another machine, put its hostname or IP in `.env` next to the
-checkout's `settings.json` (or in `~/Library/Application Support/agent-grange-viz/.env` for
-the bundled Mac app, or `${XDG_CONFIG_HOME:-~/.config}/agent-grange-viz/.env` for the
-Linux package):
-
-```dotenv
-GRANGE_HOST=192.168.1.20
-```
-
-The default is `127.0.0.1`. A `GRANGE_HOST` process environment variable takes precedence;
-`AGENT_GRANGE_VIZ_ENV` can point at a different `.env` file. The file is read at startup and
-is not written or managed by the app. Make sure the grange API is reachable at that host and
-configured port.
-
-A key the settings file gets wrong is ignored, and the default used. So is a key the app no longer
+A key the file gets wrong is ignored, and the default used. So is a key the app no longer
 has.
+
+### A grange on another computer
+
+The viewer reads the grange of the computer it runs on, and no other. The grange answers on
+127.0.0.1 only, since its local API asks for no login. To look at the grange of another
+computer, bring its port here through SSH, which does ask:
+
+    ssh -N -L 17788:127.0.0.1:7788 you@the-other-computer
+
+While that runs, set `grange_port` to `17788` and restart the viewer, or run
+`python main.py --port 17788` from a checkout. What the viewer calls yours is then the other
+computer's.
 
 ## How it works
 
