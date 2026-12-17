@@ -19,7 +19,7 @@ https://github.com/djp3/agent-grange-viz.
 
 What that license covers, and what it does not:
 
-  - The artwork is covered: the app icon is drawn in this project (macos/Resources/icon.svg
+  - The artwork is covered: the app icon is drawn in this project (resources/icon.svg
     and icon-small.svg) and has nothing of anybody else's in it.
 
   - Other people's programs that the app carries inside it are not (Python, Textual, Rich,

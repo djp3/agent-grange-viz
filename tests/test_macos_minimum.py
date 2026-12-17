@@ -38,7 +38,8 @@ def test_the_build_says_so_on_an_earlier_macos_and_builds_nothing(older):
 def test_the_build_goes_ahead_on_the_minimum_or_later(enough, tmp_path):
     """Only as far as the first step: a Python that does nothing stands in for the real one."""
     stop = tmp_path / "python3"
-    stop.write_text("#!/bin/sh\necho stand-in\nexit 7\n")
+    stop.write_text('#!/bin/sh\n[ "$1" = -c ] && echo 3.14 && exit 0      # what scripts/check_python.sh asks\n'
+                    'echo stand-in\nexit 7\n')
     stop.chmod(0o755)
     run = subprocess.run([ROOT / "scripts" / "build_app.sh"], capture_output=True, text=True,
                          env=dict(TOOLS, MACOS_VERSION=enough, PYTHON=str(stop)))

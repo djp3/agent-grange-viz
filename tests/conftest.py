@@ -6,7 +6,18 @@ import socket
 
 import pytest
 
+import desktop
+import mac_desktop
+
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+@pytest.fixture(autouse=True)
+def one_platform(monkeypatch):
+    """The shared code is tested as it is on the Mac, whichever system the tests run on, so that
+    what it says on screen can be written down in them. What differs on Linux is tested in
+    test_linux_desktop.py, and the choice between the two in test_desktop.py."""
+    monkeypatch.setattr(desktop, "current", mac_desktop.MacDesktop)
 
 
 @pytest.fixture(autouse=True)

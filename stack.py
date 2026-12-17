@@ -37,6 +37,7 @@ from typing import Optional
 from rich.style import Style
 from rich.text import Text
 
+import desktop
 from fmt import age, counts, fit, ms, ms_int, secs, short_age, size
 from model import EXPIRE_S, FARM_STALE_S, Event, Peer, Snapshot
 from theme import (AXIS, BREAK_BG, CRIT, DIVIDER, GHOST, GOOD, INK, INK2, MUTED, RAISED, WAITING, WARN,
@@ -891,7 +892,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         line(*LEGEND["verdict"])
     elif kind == "head" and which == "me":
         line(("★ you", f"bold {INK}"), (f" · {me.address or 'address not known'} · grange-{me.gid}", INK2))
-        line(("This Mac's grange; its tailnet address is the sidecar's.", INK2))
+        line((f"This {desktop.current().computer}'s grange; its tailnet address is the sidecar's.", INK2))
         if me.longpolls is not None:
             line(("frolic: ", MUTED), (f"{me.longpolls} long-poll(s) held open on /v1/agents", INK2),
                  (f" · cursor {me.cursor}", MUTED))
@@ -1083,7 +1084,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         else:
             line(("no record held for this id", INK2))
     elif kind == "farm" and which == "me":
-        line(("your farm", f"bold {INK}"), (" · agent-farm on this Mac, pushing to your grange", INK2))
+        line(("your farm", f"bold {INK}"), (f" · agent-farm on {desktop.here()}, pushing to your grange", INK2))
         if me.farm_age is None:
             line(("never pushed", f"bold {INK}"), (" since this grange started; farm_stale after 60 s (R6.3)", INK2))
         else:

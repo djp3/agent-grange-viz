@@ -1,11 +1,11 @@
 # Developing agent-grange-viz
 
-The viewer is a Python [Textual](https://textual.textualize.io) program. The Mac app is a
-thin native shell around it: a window with a [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)
-terminal that runs a PyInstaller build of the Python code, plus
-[Sparkle](https://sparkle-project.org) for updates. Everything the viewer does happens in
-Python, so day-to-day development never touches Swift or the bundle. Beyond Textual it uses
-only Python's standard library.
+The viewer is a Python [Textual](https://textual.textualize.io) program. The Mac and Linux apps
+are thin native shells around it: a window with a terminal in it that runs a PyInstaller build of
+the Python code. On the Mac that is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), with
+[Sparkle](https://sparkle-project.org) for updates; on Linux GTK 4 and VTE. Everything the viewer
+does happens in Python, so day-to-day development touches neither. Beyond Textual it uses only
+Python's standard library.
 
 ## Layout
 
@@ -23,18 +23,22 @@ only Python's standard library.
 | `demo.py`, `demosim.py` | the demo source, and the simulation of a made-up team behind it |
 | `theme.py`, `fmt.py` | the colors, and how numbers are written |
 | `settings.py` | persisted settings; a new setting is a dataclass field with a default |
-| `apppaths.py` | where the log and settings live: next to the code from a checkout, under `~/Library` in the Mac app, and under XDG config/state on Linux |
+| `apppaths.py` | where the log and the settings live: next to the code from a checkout, where the platform says in the packaged app |
+| `desktop.py`, `mac_desktop.py`, `linux_desktop.py` | what differs from one system to another, behind one interface ([Platforms](#platforms)) |
 | `docs/` | `openapi.yaml`, the specification of the grange's routes, the three the viewer reads the mesh and the tailnet from among them; `data-sources.md`, the survey that came before them; `screenshot.png`, for the README |
-| `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentGrangeViz`, `Info.plist`, the icon) |
-| `packaging/` | the PyInstaller spec for the Python side |
-| `scripts/` | `build_app.sh`, `sign_app.sh`, `release.sh`, `sparkle_tools.sh`, `check_sparkle_key.sh`, `sparkle_public_key.sh`, `check_appcast.py`, `locked_venv.sh`, `check_min_macos.py`, `render_icon.sh`, `make_icon.sh` |
+| `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentGrangeViz`, `Info.plist`) |
+| `linux/` | Linux's window (`host.py`), its command and its menu entry |
+| `resources/` | the icon's drawings and the pictures made from them, for both apps |
+| `packaging/` | the PyInstaller spec, which both builds use, and `debian/`, what only the Linux package needs |
+| `.github/workflows/` | `macos-ci.yml` and `linux-ci.yml`, on every pull request; `linux-package.yml`, for a release |
+| `scripts/` | `build_app.sh`, `build_deb.sh`, `check_python.sh`, `sign_app.sh`, `release.sh`, `attach_deb.sh`, `sparkle_tools.sh`, `check_sparkle_key.sh`, `sparkle_public_key.sh`, `check_appcast.py`, `locked_venv.sh`, `check_min_macos.py`, `render_icon.sh`, `make_icon.sh` |
 | `release-notes/` | one file per release, written for people who use the app |
 | `tests/` | plain pytest; `standins.py` holds a stand-in grange, and `answers/` what a real grange's handler served for the three routes |
 | `VERSION` | the single source of the version number |
 
 ## Running from source
 
-    python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-build.txt
+    python3.14 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.lock
     .venv/bin/python main.py             # the grange on 127.0.0.1:7788
     .venv/bin/python main.py --port 17981
     .venv/bin/python main.py --demo      # a made-up team, every row filled
@@ -52,44 +56,75 @@ the real settings or reaches the network: `tests/conftest.py` sees to both.
 To look at a state the demo does not reach, build a `Snapshot` by hand, as the tests do
 (`today`, `healthy` and `not_running` in `tests/standins.py`), and hand it to `main.shoot`.
 
-## Linux desktop package
+## Platforms
 
-The Python/Textual viewer runs from source in any terminal with Python 3 and the project
-requirements:
+What differs between the Mac and Linux is behind `desktop.py`, and no other module looks at
+`sys.platform` (a test holds every module to that). `Desktop` says what the viewer needs:
 
-    python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-    .venv/bin/python main.py --demo
+- where the packaged app keeps its log and its settings (`app_log_dir`, `app_data_dir`);
+- the signals it is to end cleanly on (`quit_signals`);
+- what to call the computer on screen: "this Mac".
 
-The integrated desktop package uses GTK 4 and VTE 3.91. Its runtime dependencies are available
-on Ubuntu 24.04+ and Debian 13+:
+`mac_desktop.py` and `linux_desktop.py` each provide it, and `current()` picks one. On a system
+that has none it raises, and does not take it for one of these. A platform module imports
+nothing of the viewer's but `desktop.py`. agent-farm and agent-frolic are built the same way.
 
-    sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-vte-3.91
+The shared tests run as on the Mac wherever they run (`one_platform` in `tests/conftest.py`), so
+that the words on screen can be written down in them.
 
-To build the `.deb`, install the Debian packaging tools and the pinned Python build dependencies:
+Each system has a window of its own around the same Python core: `macos/` (Swift, SwiftTerm) and
+`linux/host.py` (GTK 4, VTE). The window gives the viewer a terminal and its version, shows its
+title, and starts it again with or without `--demo`. It ends it with SIGTERM.
 
-    sudo apt install debhelper fakeroot dpkg-dev python3-venv
-    python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-build.txt
-    dpkg-buildpackage -us -uc -b
+**Another system**, Windows say, is a sibling of these two:
 
-The package is written to the parent directory. Install it with APT, for example:
+- a `windows_desktop.py`, named in `current()` and in the PyInstaller spec;
+- a window in `windows/`, around the same Python core;
+- a build script, and what it needs in `packaging/windows/`;
+- a workflow, the twin of the other two, and a step in the release.
 
-    sudo apt install ../agent-grange-viz_0.1.8_amd64.deb
+Nothing in the shared code is known to need a system like Unix. Nobody has run it on Windows.
 
-Install a newer `.deb` the same way to update; Linux has no custom in-app updater. The packaged
-viewer writes settings to `$XDG_CONFIG_HOME/agent-grange-viz/settings.json` (default
-`~/.config/agent-grange-viz/settings.json`) and logs to
-`$XDG_STATE_HOME/agent-grange-viz/agent-grange-viz.log` (default
-`~/.local/state/agent-grange-viz/agent-grange-viz.log`). `AGENT_GRANGE_VIZ_SETTINGS` overrides
-the settings file path.
+## Linux
 
-## Building the app
+For Ubuntu 24.04, what is made from it (Linux Mint 22), and Debian 13. The window runs under the
+system's own `python3`, which GTK's and VTE's bindings are made for. The viewer inside it is
+built with Python 3.14, which Ubuntu 24.04 does not have: it is in the deadsnakes PPA.
+
+    sudo add-apt-repository ppa:deadsnakes/ppa
+    sudo apt install python3.14 python3.14-venv libpython3.14 python3-gi gir1.2-gtk-4.0 gir1.2-vte-3.91 \
+        hicolor-icon-theme xvfb xauth x11-utils dbus-daemon xdotool         # the last six for the tests
+    python3.14 -m venv .venv
+    .venv/bin/pip install --require-hashes -r requirements.lock
+    /usr/bin/python3 linux/host.py --demo    # the window, around the viewer from this checkout
+    scripts/build_deb.sh                     # -> dist/agent-grange-viz_<version>_amd64.deb
+
+### Trying it on a desktop
+
+The tests open the real window and unpack the real package, but have no desktop around them. A
+change to the Linux app is tried on one before it is released. The package of every pull request
+is on the page of its **Linux** run, under Artifacts. Install it, and check that:
+
+1. **agent-grange-viz** is in the applications menu with its icon, and the dock shows the same
+   icon for the window.
+2. The grid is drawn whole: the lines meet, the dots line up, and nothing is a box where a
+   character should be. The title has its rooster and its dishes.
+3. Hovering a cell brings up its tip, and the wheel scrolls the columns.
+4. The menu shows the demo and goes back, restarts the viewer, and sizes the text. After it
+   closes, the arrow keys still pick a column.
+5. **Open Log Folder** opens the folder in the file manager.
+6. `q` closes the window, and so does its close button, and a few seconds later no
+   `agent-grange-viz-core` is left running.
+7. Chosen from the menu while it is open, it comes forward, and there is still one window.
+
+## Building the Mac app
 
     scripts/build_app.sh                 # -> dist/agent-grange-viz.app
 
 PyInstaller makes the Python side and `swift build` the window; Sparkle's framework, which
 SwiftPM downloads, is copied into the bundle beside them. The result is signed ad-hoc, which
-is enough to run it on the Mac that built it. It needs Python 3.14 and Xcode's command line
-tools.
+is enough to run it on the Mac that built it. It needs Xcode's command line tools, and Python
+3.14 in `.venv`: both builds stop on any other (`scripts/check_python.sh`).
 
 Dependencies are pinned exactly in `requirements.txt` and `requirements-build.txt`, and
 `requirements.lock` lists every package, indirect ones included, with the hashes of their
@@ -120,7 +155,7 @@ The viewer writes that title itself (OSC 0): the rooster, the name, the version,
 dish for each teammate's grange it reaches. The Mac app shows the same words until the viewer
 sets its own, and takes its title back whenever the viewer ends.
 
-The icon is drawn in `macos/Resources/icon.svg`. `scripts/render_icon.sh` renders it (it
+The icon is drawn in `resources/icon.svg`. `scripts/render_icon.sh` renders it (it
 needs `rsvg-convert`), and a build only checks that the rendering is current.
 
 During development `swift run` in `macos/` starts the window alone, and
@@ -149,7 +184,10 @@ new tools' hashes.
 `scripts/release.sh` builds the app from the lock, signs it with a Developer ID under the
 hardened runtime, has Apple notarize it, staples it, zips it, writes a Sparkle appcast signed
 with this app's EdDSA key, tags `v<VERSION>` and publishes the GitHub release with the zip
-and `appcast.xml` attached. The notes in `release-notes/<VERSION>.md` go into the appcast,
+and `appcast.xml` attached. Then it has GitHub build the Linux package from that tag, and waits
+until the release carries it (`scripts/attach_deb.sh`, `linux-package.yml`). If that part fails
+the Mac app stays out; try again with `scripts/attach_deb.sh v<VERSION>`. No key of ours is on
+GitHub, and the `.deb` is not signed. The notes in `release-notes/<VERSION>.md` go into the appcast,
 where Sparkle's update window shows them, and onto the GitHub release.
 
 The key signs twice. The zip's signature sits in the appcast's `<enclosure>`, and the app

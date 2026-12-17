@@ -14,8 +14,9 @@ It works alongside [agent-farm](https://github.com/djp3/agent-farm),
 [agent-frolic](https://github.com/djp3/agent-frolic): see
 [below](#made-to-work-with-agent-farm-agent-grange-and-agent-frolic).
 
-**[Download for Mac](https://github.com/djp3/agent-grange-viz/releases/latest)** · macOS 27+ on
-Apple silicon · free and open source
+**[Download for Mac or Linux](https://github.com/djp3/agent-grange-viz/releases/latest)** ·
+macOS 27+ on Apple silicon · Ubuntu 24.04, Linux Mint 22 or Debian 13 on amd64 · free and open
+source
 
 ![agent-grange-viz on a made-up team of thirteen granges: the liveness and tailnet panels, a column for each grange with three of them breaking at gossip and one at its farm, the diagnosis underneath, and under that the farm news: what each grange's farm reported, newest first](docs/screenshot.png)
 
@@ -73,6 +74,8 @@ plane between them, and in the farm news what travelled over it.
 
 ## Install
 
+### On a Mac
+
 1. Download `agent-grange-viz-<version>.zip` from the
    [latest release](https://github.com/djp3/agent-grange-viz/releases/latest), unzip it and
    drag `agent-grange-viz.app` to Applications.
@@ -102,12 +105,20 @@ Run that way, it has no window or menus of its own (`--demo` and `--port N` stan
 Viewer menu), it gets no automatic updates (`git pull` brings it up to date), and its
 settings and log stay in that folder.
 
-### Linux (Debian/Ubuntu)
+### On Linux
 
-The viewer also runs from source in a Linux terminal. For the integrated desktop app, build and
-install the Debian package as described in [DEVELOPMENT.md](DEVELOPMENT.md#linux-desktop-package).
-Install a newer `.deb` with APT to update; Linux has no separate in-app updater. The package
-uses XDG config and state locations for settings and logs.
+Releases from 0.1.9 on carry a package for Ubuntu 24.04, Linux Mint 22 and Debian 13 on amd64.
+Download `agent-grange-viz_<version>_amd64.deb` from the
+[latest release](https://github.com/djp3/agent-grange-viz/releases/latest), then:
+
+    sudo apt install ./agent-grange-viz_<version>_amd64.deb
+
+Open **agent-grange-viz** from the applications menu, or run `agent-grange-viz`
+(`agent-grange-viz --demo` for a made-up team). What the Mac app has in its Viewer and View
+menus is in the menu in the title bar. The Linux app has no updates of its own: install the
+next `.deb` the same way.
+
+On another Linux, run the viewer from source in a terminal, as above for an earlier macOS.
 
 ## The window
 
@@ -234,7 +245,9 @@ narrow for all of it loses that note first and then the keys least needed. `q Qu
 stays.
 
 The View menu changes the text size (⌘+ / ⌘-), picks any fixed-pitch font installed on the
-Mac, and toggles font smoothing; the window remembers all of that with its size and place.
+Mac, and toggles font smoothing; the window remembers all of that with its size and place. On
+Linux the menu in the title bar changes the text size (Ctrl++ / Ctrl+-), for as long as the
+window is open.
 
 ### When your own grange is the problem
 
@@ -303,9 +316,9 @@ invented, and the screen says so.
 agent-grange-viz is the fourth of four programs for teams where coding agents do much of the
 work. Each of the other three works without it:
 
-- **[agent-farm](https://github.com/djp3/agent-farm)** watches the agents on your Mac: which
+- **[agent-farm](https://github.com/djp3/agent-farm)** watches the agents on your computer: which
   are at work, which are idle, and which are waiting for you.
-- **[agent-grange](https://github.com/djp3/agent-grange)** carries that between Macs. Each
+- **[agent-grange](https://github.com/djp3/agent-grange)** carries that between computers. Each
   person runs one. Their agent-farm reports to it, and the granges of a team pass what they
   know on to each other over a private network.
 - **[agent-frolic](https://github.com/djp3/agent-frolic)** puts it on the pull requests:
@@ -315,7 +328,7 @@ work. Each of the other three works without it:
   reported as it arrived. It shows no pull requests.
 
 ```
-   your Mac                                       a teammate's Mac
+   your computer                                  a teammate's computer
 
    agent-farm ──▶ agent-grange ◀──────────────▶ agent-grange ◀── agent-farm
                     │      ▲                          │
@@ -325,17 +338,19 @@ work. Each of the other three works without it:
 
 ## Files and logs
 
-| what | where |
-|------|-------|
-| settings | `~/Library/Application Support/agent-grange-viz/settings.json` |
-| log | `~/Library/Logs/agent-grange-viz/agent-grange-viz.log` |
+| what | on a Mac | on Linux |
+|------|----------|----------|
+| settings | `~/Library/Application Support/agent-grange-viz/settings.json` | `~/.config/agent-grange-viz/settings.json` |
+| log | `~/Library/Logs/agent-grange-viz/agent-grange-viz.log` | `~/.local/state/agent-grange-viz/agent-grange-viz.log` |
 
-Run from a checkout, both stay next to the code instead (`settings.json`, `logs/`), ignored
-by git. **Viewer ▸ Open Log Folder** and **Reveal Settings File** open them.
+On Linux, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` name other folders when they are set. Run from
+a checkout, both stay next to the code instead (`settings.json`, `logs/`), ignored by git.
+**Open Log Folder**, in the menu, opens the log's, and on the Mac **Viewer ▸ Reveal Settings
+File** the other.
 
 The log records what changed about reaching the grange and its sidecar, why anything failed,
 and any crash; never who is on the board, nor any agent's name. If the viewer inside the window ever stops, the
-window says so and **Viewer ▸ Restart Viewer** (⌘R) starts it again.
+window says so and **Restart Viewer** in the menu (⌘R, or Ctrl+Shift+R on Linux) starts it again.
 
 The settings file holds one thing, and no secret (the app has none):
 

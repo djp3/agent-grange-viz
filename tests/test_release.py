@@ -70,6 +70,7 @@ class Release:
              + f'echo "{root}/tools"\n')
         shim(root / "scripts" / "locked_venv.sh", NOTES_A_CALL.format(name="locked_venv") + "echo /nowhere/python\n")
         shim(root / "scripts" / "build_app.sh", BUILD)
+        shim(root / "scripts" / "attach_deb.sh", NOTES_A_CALL.format(name="attach_deb") + 'exit "${NOT_ATTACHED:-0}"\n')
         shim(root / "scripts" / "sparkle_public_key.sh", PUBLIC_HALF)
         shim(root / "tools" / "bin" / "generate_keys", GENERATE_KEYS)
         shim(root / "tools" / "bin" / "generate_appcast", GENERATE_APPCAST)
@@ -122,8 +123,17 @@ def test_a_release_tags_and_publishes_the_zip_and_the_appcast_together(release):
     assert f"gh release create v{VERSION} --repo djp3/agent-grange-viz" in published
     order = [release.at(step) for step in ("sparkle_tools", "locked_venv", "build_app", "xcrun notarytool submit",
                                            "xcrun stapler staple", "generate_appcast", "sign_update --verify",
-                                           f"git tag -a v{VERSION}", "gh release create")]
+                                           f"git tag -a v{VERSION}", "gh release create", f"attach_deb v{VERSION}")]
     assert order == sorted(order), release.calls
+
+
+def test_a_linux_package_that_was_not_attached_is_said_and_takes_nothing_back(release):
+    """The Mac app is out by then, and copies of it are updating: the release stands."""
+    done = release.run(NOT_ATTACHED="1")
+    assert done.returncode == 1
+    assert f"the Mac app of v{VERSION} is out, but the release has no Linux package yet" in done.stderr
+    assert f"scripts/attach_deb.sh v{VERSION}" in done.stderr
+    assert release.called("gh release create") and not release.called("git push --delete")
 
 
 def test_the_tools_are_checked_again_after_the_build_before_they_are_given_the_key(release):
@@ -156,6 +166,7 @@ def test_a_dry_run_builds_and_writes_the_appcast_and_nothing_leaves_this_mac(rel
     assert "dry run finished; nothing was published" in done.stdout and "dist/appcast/appcast.xml" in done.stdout
     assert release.called("build_app") and release.called("generate_appcast") and release.called("sign_update --verify")
     assert release.nothing_left_this_mac() and not release.called("git") and not release.called("gh")
+    assert not release.called("attach_deb")
 
 
 # ---- what it refuses ----------------------------------------------------------------------------------

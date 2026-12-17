@@ -49,6 +49,7 @@ fi
 if [ "${SKIP_PYTHON:-0}" = 1 ] && [ -x dist/python/$CORE/$CORE ]; then
     step "python core: reusing dist/python/$CORE (SKIP_PYTHON=1)"
 else
+    scripts/check_python.sh "$PY"
     step "python core: PyInstaller onedir ($($PY --version))"
     $PY -m PyInstaller --noconfirm --clean --log-level WARN \
         --distpath dist/python --workpath build/pyinstaller packaging/$CORE.spec
@@ -85,8 +86,8 @@ step "icon"
 # from cannot make again. Going by which file is newer is not enough: a copied or restored
 # file keeps an old date.
 ICNS=macos/Resources/AppIcon.icns
-ICON=macos/Resources/icon.png              # the drawing at 1024 px
-ICON_SMALL=macos/Resources/icon-small.png  # three granges alone, for the 16 and 32 px sizes
+ICON=resources/icon.png              # the drawing at 1024 px
+ICON_SMALL=resources/icon-small.png  # three granges alone, for the 16 and 32 px sizes
 scripts/render_icon.sh --check             # the two pictures are the drawings as they stand, or stop
 scripts/make_icon.sh "$ICON" "$ICON_SMALL" "$ICNS"
 

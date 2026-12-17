@@ -39,7 +39,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import signal
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -51,6 +50,7 @@ from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Static
 
+import desktop
 import hints
 import news
 import stack
@@ -209,7 +209,7 @@ class GrangeViz(App):
     def on_mount(self) -> None:
         if self.live:
             loop = asyncio.get_running_loop()
-            for sig in (signal.SIGTERM, signal.SIGHUP):    # the Mac app stops the viewer this way: leave cleanly
+            for sig in desktop.current().quit_signals():    # the app's window stops the viewer this way: leave cleanly
                 try:
                     loop.add_signal_handler(sig, self.exit)
                 except (NotImplementedError, RuntimeError, ValueError):

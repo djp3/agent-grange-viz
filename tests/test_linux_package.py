@@ -1,52 +1,93 @@
+# Copyright (C) 2026 Don Patterson
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The Linux package: what it asks for, and, on Linux, the package itself, built and unpacked."""
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION = (ROOT / "VERSION").read_text().strip()
 
 
-def test_debian_package_declares_desktop_runtime_dependencies():
-    control = (ROOT / "debian/control").read_text()
-    for dependency in ("python3-gi", "gir1.2-gtk-4.0", "gir1.2-vte-3.91"):
-        assert dependency in control
+def control() -> dict[str, list[str]]:
+    fields = dict(line.split(": ", 1) for line in (ROOT / "packaging/debian/control").read_text().splitlines()
+                  if ": " in line and not line.startswith(" "))
+    return {name: [one.strip() for one in value.split(",")] for name, value in fields.items()}
 
 
-def test_debian_package_registers_desktop_entry_and_icon():
-    desktop = (ROOT / "debian/agent-grange-viz.desktop").read_text()
-    assert "Exec=agent-grange-viz" in desktop
-    assert "Icon=agent-grange-viz" in desktop
-    install = (ROOT / "debian/install").read_text()
-    assert "agent-grange-viz.desktop usr/share/applications" in install
-    assert "agent-grange-viz.png usr/share/icons/hicolor/1024x1024/apps" in install
+def test_the_package_asks_for_what_its_window_is_made_with():
+    asks = control()
+    assert {"python3", "python3-gi", "gir1.2-gtk-4.0", "gir1.2-vte-3.91"} <= set(asks["Depends"])
+    host = (ROOT / "linux" / "host.py").read_text()
+    assert 'require_version("Gtk", "4.0")' in host and 'require_version("Vte", "3.91")' in host
+    assert asks["Maintainer"] == ["djp3"]
 
 
-def test_linux_package_build_uses_linux_core_and_not_macos_signing():
-    rules = (ROOT / "debian/rules").read_text()
-    assert "pyinstaller" in rules.lower()
-    assert "agent-grange-viz-core" in rules
-    assert "build_app.sh" not in rules
-    assert "sign_app.sh" not in rules
-    assert "release.sh" not in rules
+def test_the_menu_entry_and_the_window_have_one_name():
+    """The entry's file, its StartupWMClass and the window's id: a dock ties the two by them."""
+    entry, = (ROOT / "linux").glob("*.desktop")
+    app_id = re.search(r'^APP_ID = "(.*)"$', (ROOT / "linux" / "host.py").read_text(), re.MULTILINE)[1]
+    assert entry.stem == app_id == "net.djp3.agent-grange-viz"
+    assert f"StartupWMClass={app_id}\n" in entry.read_text()
 
 
-def test_debian_rules_stage_core_after_dh_prep():
-    rules = (ROOT / "debian/rules").read_text()
-    assert "--distpath build/linux/core-dist" in rules
-    assert "install -d debian/tmp" in rules
-    assert "cp -a build/linux/core-dist/agent-grange-viz-core debian/tmp/" in rules
-    assert rules.index("install -d debian/tmp") < rules.index("cp -a build/linux/core-dist/agent-grange-viz-core debian/tmp/")
+# ---- the package itself ------------------------------------------------------------------
+
+on_linux = pytest.mark.skipif(sys.platform != "linux" or shutil.which("dpkg-deb") is None,
+                              reason="the package is built on Linux")
 
 
-def test_debian_install_preserves_the_pyinstaller_onedir_layout():
-    install = (ROOT / "debian/install").read_text()
-    assert "agent-grange-viz-core/* usr/lib/agent-grange-viz/agent-grange-viz-core" in install
+@pytest.fixture(scope="module")
+def unpacked(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("deb")
+    subprocess.run([str(ROOT / "scripts/build_deb.sh")], cwd=ROOT, check=True, timeout=900,
+                   env={**os.environ, "AGENT_GRANGE_VIZ_DIST_DIR": str(folder), "PYTHON": sys.executable,
+                        "ANY_ARCH": "1"})
+    package, = folder.glob(f"agent-grange-viz_{VERSION}_*.deb")
+    subprocess.run(["dpkg-deb", "-x", str(package), str(folder / "root")], check=True)
+    fields = subprocess.run(["dpkg-deb", "-f", str(package)], check=True, capture_output=True, text=True).stdout
+    return folder / "root", fields
 
 
-def test_launcher_source_does_not_shadow_debhelper_package_stage():
-    assert not (ROOT / "debian/agent-grange-viz").is_file()
-    assert (ROOT / "linux/agent-grange-viz").is_file()
+@on_linux
+def test_the_package_is_this_version_and_holds_the_app_its_command_and_its_menu_entry(unpacked):
+    root, fields = unpacked
+    machine = subprocess.run(["dpkg", "--print-architecture"], capture_output=True, text=True).stdout.strip()
+    assert f"Version: {VERSION}\n" in fields and f"Architecture: {machine}\n" in fields
+    entry = (root / "usr/share/applications/net.djp3.agent-grange-viz.desktop").read_text()
+    command, = shlex.split(re.search(r"^Exec=(.*)$", entry, re.MULTILINE)[1])
+    launcher = root / command.lstrip("/")
+    assert os.access(launcher, os.X_OK)
+    named = [word for word in shlex.split(launcher.read_text(), comments=True) if word.startswith("/usr/lib/")]
+    assert len(named) == 2 and all(os.access(root / path.lstrip("/"), os.X_OK) for path in named), named
+    assert (root / "usr/lib/agent-grange-viz/VERSION").read_text().strip() == VERSION
 
 
-def test_linux_launcher_uses_installed_core_path():
-    launcher = (ROOT / "linux/agent-grange-viz").read_text()
-    assert "/usr/lib/agent-grange-viz/agent_grange_viz_linux.py" in launcher
-    assert "/usr/lib/agent-grange-viz/agent-grange-viz-core/agent-grange-viz-core" in launcher
+@on_linux
+def test_the_icon_is_in_a_folder_the_systems_theme_looks_in(unpacked):
+    root, _ = unpacked
+    icon, = (root / "usr/share/icons/hicolor").rglob("agent-grange-viz.png")
+    folder = icon.parent.relative_to(root / "usr/share/icons/hicolor").as_posix()
+    theme = Path("/usr/share/icons/hicolor/index.theme").read_text()
+    assert f"[{folder}]" in theme, folder
+
+
+@on_linux
+def test_the_license_and_the_notice_go_with_it(unpacked):
+    doc = unpacked[0] / "usr/share/doc/agent-grange-viz"
+    assert (doc / "copyright").read_text() == (ROOT / "LICENSE").read_text() and (doc / "NOTICE").is_file()
+
+
+@on_linux
+def test_the_core_starts_from_where_the_package_puts_it_and_is_whole(unpacked, tmp_path):
+    root, _ = unpacked
+    core = root / "usr/lib/agent-grange-viz/agent-grange-viz-core/agent-grange-viz-core"
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "LANG": "C.UTF-8"}
+    done = subprocess.run([str(core), "--selfcheck"], capture_output=True, text=True, env=env, timeout=120)
+    assert done.returncode == 0 and f"agent-grange-viz {VERSION}: self-check passed" in done.stdout, done.stderr

@@ -4,9 +4,9 @@
 # Write the agent-grange-viz app icon as an .icns.
 #     usage: scripts/make_icon.sh <icon.png> <icon-small.png> <out.icns>
 #
-# The icon is drawn in macos/Resources/icon.svg: the grange hall, and around it the ring the
+# The icon is drawn in resources/icon.svg: the grange hall, and around it the ring the
 # granges gossip on, each grange a light (green, one yellow, one red), on the dark rounded
-# square agent-farm's and agent-frolic's icons also sit on. macos/Resources/icon.png is that
+# square agent-farm's and agent-frolic's icons also sit on. resources/icon.png is that
 # drawing at 1024 px, margin and rounded square included. At 16 and 32 px the whole scene
 # runs together, so those two sizes are made from a second drawing, three granges and the
 # lines between them (icon-small.svg, icon-small.png).
@@ -26,7 +26,7 @@ fail() { echo "make_icon: $*" >&2; exit 1; }
 # so it is not a matter of how this is used.
 check() {
     local picture=$1 wide high
-    [ -f "$picture" ] || fail "there is no $picture (the icon is made from the drawings at 1024 px, in macos/Resources)"
+    [ -f "$picture" ] || fail "there is no $picture (the icon is made from the drawings at 1024 px, in resources)"
     # A PNG by its first bytes, not by its name, which is all sips goes by. Given a drawing
     # itself (icon.svg), sips would scale what the system's SVG renderer makes of it: no
     # shadows, no glow, and no word that anything is wrong.

@@ -1,0 +1,59 @@
+# Builds the Linux package of a release and attaches it. scripts/attach_deb.sh starts it on the
+# release's tag, once the Mac app is out (scripts/release.sh). It needs no secret of ours: the
+# Mac app is built, signed and published from a Mac, and its keys are not on GitHub.
+#
+# Two jobs, each on a machine of its own. The first runs other people's code, PyInstaller's and
+# that of every package in the app, and may only read the repository. The second may change the
+# release, and runs nothing but GitHub's own tools on the file the first one made.
+name: Linux package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Only for the tag of a release
+        run: |
+          [ "$GITHUB_REF_TYPE" = tag ] || { echo "run this on a release's tag, not on $GITHUB_REF"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.14"
+      - name: Install the locked Python packages, each checked against its hash
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes -r requirements.lock
+      - name: Build the package
+        run: |
+          VERSION=$(tr -d '[:space:]' < VERSION)
+          [ "v$VERSION" = "$GITHUB_REF_NAME" ] || { echo "VERSION is $VERSION, and the tag $GITHUB_REF_NAME"; exit 1; }
+          scripts/build_deb.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: deb
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 1
+
+  attach:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: deb
+      - name: Attach it to the release, in place of one already there
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" "agent-grange-viz_${GITHUB_REF_NAME#v}_amd64.deb" \
+            --repo "$GITHUB_REPOSITORY" --clobber

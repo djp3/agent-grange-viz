@@ -1,2 +1,3 @@
 #!/bin/sh
-exec /usr/bin/python3 /usr/lib/agent-grange-viz/agent_grange_viz_linux.py --core /usr/lib/agent-grange-viz/agent-grange-viz-core/agent-grange-viz-core "$@"
+# /usr/bin/agent-grange-viz: the app, from a terminal or its menu entry.
+exec /usr/bin/python3 /usr/lib/agent-grange-viz/host.py --core /usr/lib/agent-grange-viz/agent-grange-viz-core/agent-grange-viz-core "$@"
