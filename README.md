@@ -245,7 +245,9 @@ narrow for all of it loses that note first and then the keys least needed. `q Qu
 stays.
 
 The View menu changes the text size (⌘+ / ⌘-), picks any fixed-pitch font installed on the
-Mac, and toggles font smoothing; the window remembers all of that with its size and place. On
+Mac, and toggles font smoothing; the window remembers all of that with its size and place. Its
+**Draw with Metal** has the graphics chip draw the text, which takes the window a tenth of the
+processor's work. It is on; turn it off if the text ever looks wrong. On
 Linux the menu in the title bar changes the text size (Ctrl++ / Ctrl+-), for as long as the
 window is open.
 

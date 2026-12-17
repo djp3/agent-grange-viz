@@ -18,10 +18,10 @@ from collections import Counter
 from typing import Callable
 
 from rich.text import Text
-from textual.widget import Widget
 
 from fmt import age
 from model import EXPIRE_S, Snapshot
+from rows import Drawn
 from theme import AXIS, CRIT, DIRECT, GOOD, INK, INK2, MUTED, RELAYED, SERIOUS, WARN
 
 
@@ -278,15 +278,14 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
 
 
 # ---- the widget ------------------------------------------------------------------------------------
-class Panel(Widget):
-    """Draws one panel function, `draw(w, h) -> [Text]`, clipped to its size."""
+class Panel(Drawn):
+    """Draws one panel function, `lines(w, h) -> [Text]`, clipped to its size."""
 
-    def __init__(self, draw: Callable[[int, int], list], **kw):
-        super().__init__(**kw)
-        self.draw = draw
+    def __init__(self, lines: Callable[[int, int], list], **kw):
+        super().__init__(self.fitted, **kw)
+        self.lines = lines
 
-    def render(self) -> Text:
-        w, h = self.size.width, self.size.height
+    def fitted(self, w: int, h: int) -> Text:
         if w < 10 or h < 2:
             return Text("")
-        return Text("\n").join(clip(t, w) for t in self.draw(w, h)[:h])
+        return Text("\n").join(clip(t, w) for t in self.lines(w, h)[:h])

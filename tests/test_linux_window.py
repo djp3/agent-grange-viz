@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The Linux app's window for real: linux/host.py under the system's python3, on a screen that is
 not there (Xvfb). Only on Linux, with what DEVELOPMENT.md says to install."""
+import re
 import shutil
 import subprocess
 import sys
@@ -119,3 +120,114 @@ xdotool windowfocus $ID; sleep 1; xdotool key ctrl+q; wait $HOST; echo "closed w
     for said in ("off the screen", "the second ended with 0", "on the screen again", "closed with 0"):
         assert said in done.stdout, done.stdout + done.stderr
     assert starts(tmp_path) == ["--demo", ""], "and as a new start would be: the demo is never remembered"
+
+
+# ---- in sight, and out of it ------------------------------------------------------------------------
+# Runs the window in this process, so as to reach it: each step does something at its second, and
+# note(name) keeps what the viewer has heard by then. The window looks every second, not every five.
+IN_HAND = """
+import ctypes, pathlib, shutil, sys
+sys.path.insert(0, {root!r})
+import linux.host as host
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gio, GLib
+host.LOOK_S = 1.0
+here, over = pathlib.Path({folder!r}), []
+
+def app():
+    return Gio.Application.get_default()
+
+def window():
+    return next(each for each in app().get_windows() if each not in over)
+
+def note(name):
+    shutil.copy(here / "heard", here / name)
+
+def on_screen(there):                  # as an X11 window manager minimizes a window, and puts it back
+    from gi.repository import GdkX11
+    x = ctypes.CDLL("libX11.so.6"); x.XOpenDisplay.restype = ctypes.c_void_p
+    display = ctypes.c_void_p(x.XOpenDisplay(None))
+    (x.XMapWindow if there else x.XUnmapWindow)(display, ctypes.c_ulong(window().get_surface().get_xid()))
+    x.XCloseDisplay(display)
+
+def cover():
+    from gi.repository import Gtk
+    over.append(Gtk.Window(application=app(), title="over it")); over[0].fullscreen(); over[0].present()
+
+def at(second, do, *given):
+    GLib.timeout_add(round(second * 1000), lambda: (do(*given), False)[1])
+
+{steps}
+sys.exit(host.run([str(here / "core")], pathlib.Path("/nowhere"), one_copy=False))
+"""
+X11 = ["xvfb-run", "-a", "dbus-run-session", "--"]
+WAYLAND = ["dbus-run-session", "--", "mutter", "--headless", "--wayland", "--no-x11", "--virtual-monitor", "1280x720",
+           "--"]                       # GNOME's own compositor, with a screen that is not there
+GONE, BACK = b"\x1b[57397u", b"\x1b[57398u"
+on_gnome = pytest.mark.skipif(shutil.which("mutter") is None, reason="needs mutter, GNOME's compositor")
+
+
+def heard(tmp_path, screen: list, steps: str) -> dict:
+    """What a viewer hears from its window by each note. It draws once a second, as the real one
+    does at least."""
+    core, runtime = tmp_path / "core", tmp_path / "runtime"
+    core.write_text(f"""#!/bin/bash
+stty raw -echo
+{READY}
+(while sleep 1; do date; done) &
+exec cat > "{tmp_path}/heard"
+""")
+    core.chmod(0o755)
+    runtime.mkdir(mode=0o700)
+    (tmp_path / "window.py").write_text(IN_HAND.format(root=str(ROOT), folder=str(tmp_path), steps=steps))
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(tmp_path), "XDG_RUNTIME_DIR": str(runtime),
+           "GSK_RENDERER": "cairo", "LANG": "C.UTF-8", "GDK_BACKEND": "x11" if screen is X11 else "wayland"}
+    done = subprocess.run([*screen, "/usr/bin/python3", str(tmp_path / "window.py")], capture_output=True, text=True,
+                          timeout=90, env=env)
+    notes = [path for path in tmp_path.iterdir() if path.suffix == ".note"]
+    assert notes, done.stdout + done.stderr
+    return {path.stem: re.findall(rb"\x1b\[5739[78]u", path.read_bytes()) for path in notes}
+
+
+def test_the_viewer_hears_when_its_window_is_minimized_and_when_it_is_back(tmp_path):
+    assert heard(tmp_path, X11, """
+at(5, note, "seen.note"); at(5.1, on_screen, False); at(9, note, "gone.note")
+at(9.1, on_screen, True); at(12, note, "back.note"); at(12.1, lambda: window().close())""") \
+        == {"seen": [], "gone": [GONE], "back": [GONE, BACK]}
+
+
+@on_gnome
+def test_on_wayland_it_hears_when_its_window_is_covered_and_uncovered(tmp_path):
+    """The desktop tells GTK, which often does not pass it on: so this goes by the frames."""
+    assert heard(tmp_path, WAYLAND, """
+at(5, note, "seen.note"); at(5.1, cover); at(14, note, "covered.note")
+at(14.1, lambda: over[0].destroy()); at(17, note, "back.note"); at(17.1, lambda: window().close())""") \
+        == {"seen": [], "covered": [GONE], "back": [GONE, BACK]}
+
+
+@on_gnome
+def test_on_wayland_it_hears_when_its_window_is_minimized(tmp_path):
+    assert heard(tmp_path, WAYLAND, """
+at(5, note, "seen.note"); at(5.1, lambda: window().minimize()); at(14, note, "minimized.note")
+at(14.1, lambda: window().close())""") == {"seen": [], "minimized": [GONE]}
+
+
+@on_gnome
+def test_a_viewer_started_while_the_window_is_out_of_sight_is_told_once_it_listens(tmp_path):
+    """Restarted from its menu, say, and covered before it was up. The one before it was told,
+    and this one takes it that it can be seen."""
+    said = heard(tmp_path, WAYLAND, """
+at(5, cover); at(12, note, "first.note")
+at(12.1, lambda: app().activate_action("restart", None)); at(17, note, "second.note")
+at(17.1, lambda: over[0].destroy()); at(20, note, "back.note"); at(20.1, lambda: window().close())""")
+    assert said == {"first": [GONE], "second": [GONE], "back": [GONE, BACK]}, "each writes its file anew"
+
+
+def test_a_window_opened_again_while_it_was_closing_still_tells_when_it_is_out_of_sight(tmp_path):
+    """It was hidden and is shown again: what watches whether it is painted has to go on."""
+    said = heard(tmp_path, X11, """
+at(4, lambda: (window().close(), app().activate()))
+at(9, note, "back.note"); at(9.1, on_screen, False); at(13, note, "gone.note")
+at(13.1, on_screen, True); at(16, note, "seen.note"); at(16.1, lambda: window().close())""")
+    assert said == {"back": [], "gone": [GONE], "seen": [GONE, BACK]}

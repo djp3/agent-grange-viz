@@ -25,6 +25,11 @@ NAME = "agent-grange-viz"
 # How long a viewer that was asked to end may take before it is made to. Without this a viewer
 # that hangs would keep its window open for good. An ordinary one is gone within a second.
 STOP_WAIT_S = 5.0
+# F34 and F35, which no keyboard has, as a terminal sends them: nobody can see the window, and it can
+# be seen again (main.OUT_OF_SIGHT, main.IN_SIGHT). The viewer draws nothing in between.
+OUT_OF_SIGHT, IN_SIGHT = b"\x1b[57397u", b"\x1b[57398u"
+# How often the window asks to be painted, to find out whether it still is (run, look).
+LOOK_S = 5.0
 FONT_DEFAULT, FONT_LEAST, FONT_MOST = 12, 6, 32
 # The viewer's own plane and ink (theme.py): they show before it starts and when it has stopped.
 PLANE, INK = "#0d0d0d", "#f0efec"
@@ -192,17 +197,71 @@ def run(command: Sequence[str], log: Path, demo: bool = False, one_copy: bool = 
     window = terminal = session = None
     stopped = again = False
     font_size = FONT_DEFAULT
+    listening = False                                      # whether the viewer is up: it has set its title
+    told = True                                            # what it was last told: that it can be seen
+    looks = 0                                              # how many there were since it was started
+    painted = None                                         # whether the window was since the last look; None: never yet
+    shown = True                                           # and what the last look made of that
 
     def spawn(argv, done) -> None:
-        nonlocal stopped
-        stopped = False
+        nonlocal stopped, listening, told, looks
+        stopped, listening, told, looks = False, False, True, 0     # a new viewer takes it that it can be seen
         terminal.reset(True, True)
+        # A viewer that crashed leaves its title up. It is taken away, or it would pass for the new one's.
+        terminal.feed(b"\x1b]0;\x07")
         terminal.spawn_async(Vte.PtyFlags.DEFAULT, None, list(argv), None, GLib.SpawnFlags.DEFAULT, None, None, -1,
                              None, lambda _terminal, pid, error: done(None if error else pid, error))
 
+    def title_changed(_terminal) -> None:
+        nonlocal listening
+        title = terminal.get_window_title()
+        window.set_title(title or NAME)
+        listening = bool(title)
+        tell_sight()                                       # one started while the window was out of sight is told now
+
+    def tell_sight() -> None:
+        """Tell the viewer when nobody can see its window, and when it can be seen again. It
+        stops drawing in between, which is nearly all the work it does, and goes on reading the
+        grange. (The Mac's window does so too: tellSight.)"""
+        nonlocal told
+        seen = shown and not window.is_suspended()
+        if listening and session.running and seen != told:
+            told = seen
+            terminal.feed_child(IN_SIGHT if seen else OUT_OF_SIGHT)
+
+    def look() -> bool:
+        """GTK's own word for a window that cannot be seen ("suspended") often does not come. On
+        Wayland the desktop says it, of a window minimized or wholly covered, but GTK takes it in
+        with the window's next frame, and one that cannot be seen is given none. That is the sign
+        to go by: the window asks to be painted, and by the next look it was, or it cannot be
+        seen. What it asked for stays asked, so it is painted the moment it comes back
+        (after_paint). On X11 GTK does say minimized; whether a covered window is painted depends
+        on the desktop. One that was never painted at all says nothing and is taken to be seen: a
+        viewer that rests while someone looks at it is worse than one that never does.
+
+        It is also where a viewer is found to be up whose title was not heard of. Out of sight VTE
+        reads what it is sent in batches (0.76, Ubuntu 24.04's), and the title of the viewer before
+        it, taken away and set again in one batch, is no change to tell of."""
+        nonlocal painted, shown, listening, looks
+        if painted is not None:
+            shown, painted = painted, False
+        looks += 1
+        if looks > 1 and not stopped and terminal.get_window_title():
+            listening = True
+        terminal.queue_draw()
+        tell_sight()
+        return True
+
+    def after_paint(_clock) -> None:
+        nonlocal painted, shown
+        painted = True
+        if not shown:
+            shown = True
+            tell_sight()
+
     def viewer_stopped(why: str) -> None:
-        nonlocal stopped
-        stopped = True
+        nonlocal stopped, listening
+        stopped, listening = True, False
         window.set_title(NAME)                             # its last title told of granges it no longer watches
         terminal.feed(stopped_text(why, log))
 
@@ -308,9 +367,12 @@ def run(command: Sequence[str], log: Path, demo: bool = False, one_copy: bool = 
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", key_pressed)
         terminal.add_controller(keys)
-        terminal.connect("window-title-changed", lambda _terminal: window.set_title(terminal.get_window_title() or NAME))
+        terminal.connect("window-title-changed", title_changed)
         terminal.connect("child-exited", lambda _terminal, status: session.child_exited(status))
         window.connect("close-request", close)
+        window.connect("notify::suspended", lambda *_what: tell_sight())
+        window.connect("realize", lambda _window: window.get_frame_clock().connect("after-paint", after_paint))
+        GLib.timeout_add(round(LOOK_S * 1000), look)
         window.set_child(terminal)
         window.present()
         terminal.grab_focus()
@@ -332,7 +394,8 @@ def run(command: Sequence[str], log: Path, demo: bool = False, one_copy: bool = 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=NAME, description="Watch agent-grange's communication plane.")
-    parser.add_argument("--core", type=Path, default=None, help="the packaged viewer (default: the one in this checkout)")
+    parser.add_argument("--core", type=Path, default=None,
+                        help="the packaged viewer (default: the one in this checkout)")
     parser.add_argument("--demo", action="store_true", help="start with a made-up team; nothing real is read")
     args = parser.parse_args(argv)
     # From a checkout the window is one of its own beside the installed app's, and keeps its

@@ -21,6 +21,7 @@ Python's standard library.
 | `live.py` | the live source: reads the grange on threads of its own, the sidecar through it, and works every age out as of now |
 | `grangeapi.py` | the grange's local API, which is all the viewer reads: `GET /health`, `/version`, `/v1/agents`, `/v1/mesh`, `/v1/tailnet`, and `POST /v1/tailnet/ping` |
 | `demo.py`, `demosim.py` | the demo source, and the simulation of a made-up team behind it |
+| `rows.py` | the parts of the window, which draw again only the rows that changed |
 | `theme.py`, `fmt.py` | the colors, and how numbers are written |
 | `settings.py` | persisted settings; a new setting is a dataclass field with a default |
 | `apppaths.py` | where the log and the settings live: next to the code from a checkout, where the platform says in the packaged app |
@@ -76,6 +77,15 @@ Each system has a window of its own around the same Python core: `macos/` (Swift
 `linux/host.py` (GTK 4, VTE). The window gives the viewer a terminal and its version, shows its
 title, and starts it again with or without `--demo`. It ends it with SIGTERM.
 
+It also tells the viewer, through its terminal, what a terminal has no word for: nobody can see
+the window (minimized, wholly behind others, on another desktop), and later that it can be seen
+again. These are the keys F34 and F35, which no keyboard has, as in agent-farm and agent-frolic. In
+between the viewer draws nothing, which is nearly all its work, and reads the grange as ever
+(`GrangeViz.see`). A terminal that says nothing of it, iTerm2 say, has a viewer that always draws.
+The Mac says outright when a window cannot be seen. GTK 4 often does not, so `linux/host.py` also
+goes by whether the window is still painted (`look`); on X11 a desktop may go on painting a window
+that is wholly covered, and the viewer then draws as if it were seen.
+
 **Another system**, Windows say, is a sibling of these two:
 
 - a `windows_desktop.py`, named in `current()` and in the PyInstaller spec;
@@ -93,7 +103,7 @@ built with Python 3.14, which Ubuntu 24.04 does not have: it is in the deadsnake
 
     sudo add-apt-repository ppa:deadsnakes/ppa
     sudo apt install python3.14 python3.14-venv libpython3.14 python3-gi gir1.2-gtk-4.0 gir1.2-vte-3.91 \
-        hicolor-icon-theme xvfb xauth x11-utils dbus-daemon xdotool         # the last six for the tests
+        hicolor-icon-theme xvfb xauth x11-utils dbus-daemon xdotool mutter  # the last seven for the tests
     python3.14 -m venv .venv
     .venv/bin/pip install --require-hashes -r requirements.lock
     /usr/bin/python3 linux/host.py --demo    # the window, around the viewer from this checkout
@@ -116,6 +126,9 @@ is on the page of its **Linux** run, under Artifacts. Install it, and check that
 6. `q` closes the window, and so does its close button, and a few seconds later no
    `agent-grange-viz-core` is left running.
 7. Chosen from the menu while it is open, it comes forward, and there is still one window.
+8. `top` shows `agent-grange-viz-core` using a percent or two of a processor. Some ten seconds
+   after the window is minimized, or wholly covered by another, it uses next to none, and the
+   window is up to date the moment it is back. Try it on Wayland and on X11.
 
 ## Building the Mac app
 
@@ -150,6 +163,11 @@ buttons, and macOS has no setting for that. `macos/Sources/AgentGrangeViz/Center
 the same file as in the other two apps, hides the system's title and draws a label in the
 middle of the bar in its place; the window keeps its title for the Dock, Mission Control and
 VoiceOver.
+
+The window has SwiftTerm draw with Metal, which SwiftTerm calls experimental. When something looks
+wrong, see whether it still does with **View ▸ Draw with Metal** off. After an update of SwiftTerm,
+look at the window both ways, on a Retina screen and on an ordinary one, and switch **Font
+Smoothing** with Metal on: Metal keeps the glyphs it has drawn, so the switch starts it afresh.
 
 The viewer writes that title itself (OSC 0): the rooster, the name, the version, and a radar
 dish for each teammate's grange it reaches. The Mac app shows the same words until the viewer
