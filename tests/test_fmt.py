@@ -31,8 +31,11 @@ def test_whatever_it_is_given_comes_out_as_words():
     assert one_line(7) == "7" and one_line(None) == "None"
 
 
-@pytest.mark.parametrize("given", ["bob\x07", "bob\n", "\x1bbob", "bo\x9bb", "bob\u2028", "bob\x7f"])
-def test_an_id_with_a_control_character_is_not_taken_for_the_one_without(given):
-    made = one_id(given)
-    assert made != "bob" and made.replace("�", "") == "bob"
+def test_ids_that_differ_still_differ_when_they_are_made_safe():
+    given = ["bob", "bob\x07", "bob\x1b", "bob\n", "bob\r", "\x1bbob", "bo\x9bb", "bob\u2028", "bob\u2029", "bob\x7f",
+             "bob\\x07", "bob\\\x07", "bob\\\\x07", "bob�"]
+    made = [one_id(each) for each in given]
+    assert len(set(made)) == len(given)
+    assert not [each for each in made if one_line(each) != each], "and none has a control character or a line break"
+    assert made[:2] == ["bob", r"bob\x07"]
     assert one_id("grange-7") == "grange-7" and one_id("修正") == "修正"

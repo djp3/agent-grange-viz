@@ -172,12 +172,12 @@ def words(value):
 
 
 def test_no_text_of_any_answer_can_tell_the_terminal_to_do_anything(grange):
-    """Whatever field it is in, one the viewer does not know included, and that field's name."""
+    """Whatever field it is in, one the viewer does not know included, and any field's name."""
     answers = Path(__file__).parent / "answers"
     grange.mesh = spoiled(json.loads((answers / "mesh-afternoon.json").read_text()))
     grange.tailnet = spoiled(json.loads((answers / "tailnet-with-pings.json").read_text()))
     grange.health, grange.version = spoiled(grange.health), spoiled(grange.version)
-    grange.health["new" + HOSTILE] = "a field to come" + HOSTILE
+    grange.health.update({"new": "a field to come" + HOSTILE, "new" + HOSTILE: "another"})
     grange.set_granges([spoiled(entry("alice", agents=[("pr-7 docs", "busy")]))])
     api = GrangeApi(grange.port)
     replies = [api.health(), api.version(), api.agents(), api.mesh(), api.tailnet()]
@@ -196,6 +196,13 @@ def test_what_a_ping_answers_is_made_safe_as_well(grange):
     assert said and not [w for w in said if "\x1b" in w or "\x07" in w]
 
 
-def test_an_id_made_to_look_like_anothers_stays_apart(grange):
-    grange.set_granges([entry("bob"), entry("bob\x07")])
-    assert [g["grange"] for g in GrangeApi(grange.port).agents().body["granges"]] == ["djp3", "bob", "bob�"]
+def test_ids_made_to_look_like_anothers_stay_apart(grange):
+    grange.set_granges([entry("bob"), entry("bob\x07"), entry("bob\x1b")])
+    assert [g["grange"] for g in GrangeApi(grange.port).agents().body["granges"]] == \
+        ["djp3", "bob", r"bob\x07", r"bob\x1b"]
+
+
+def test_a_field_cannot_pass_for_another_once_its_name_is_made_safe(grange):
+    grange.set_granges([entry("alice") | {"grange\x07": "bob", "gra\nnge": "bob"}])
+    alice = GrangeApi(grange.port).agents().body["granges"][1]
+    assert alice == entry("alice")

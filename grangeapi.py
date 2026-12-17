@@ -47,13 +47,14 @@ IDS = ("grange", "id")                   # the fields that name a grange
 
 
 def cleaned(value: Any, field: str = "") -> Any:
-    """An answer with every text in it, the names of its fields included, on one line and free
-    of control characters. All of them, and not a list of those known to be drawn: a field that
-    is drawn later is then safe as well."""
+    """An answer with every text in it on one line and free of control characters. All of them,
+    and not a list of those known to be drawn: a field that is drawn later is then safe as well.
+    A field whose own name has such a character is left out. No grange has one, and with its
+    name made safe it could pass for a field that the viewer knows, and take that one's place."""
     if isinstance(value, str):
         return one_id(value) if field in IDS else one_line(value)
     if isinstance(value, dict):
-        return {one_line(k): cleaned(v, k) for k, v in value.items()}
+        return {k: cleaned(v, k) for k, v in value.items() if one_line(k) == k}
     if isinstance(value, list):
         return [cleaned(v, field) for v in value]
     return value

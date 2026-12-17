@@ -65,10 +65,13 @@ def one_line(text: str) -> str:
 
 
 def one_id(text: str) -> str:
-    """A grange's id, made safe in the same way, but with a � for each character that may not
-    be there. Two granges must not come to have one name: with it left out, "bob" and a BEL
-    would be bob, and take over his column."""
-    return "".join("�" if ch < " " or "\x7f" <= ch <= "\x9f" or ch in "\u2028\u2029" else ch for ch in str(text))
+    """A grange's id, made safe in the same way, but with each character that may not be there
+    written out: a BEL is the four characters \\x07. Records are told apart by their ids, so two
+    that differ must still differ: with the BEL left out, "bob" and a BEL would be bob, and take
+    over his column. A backslash is doubled, or an id that has those four would be the same."""
+    return "".join("\\\\" if ch == "\\" else
+                   f"\\x{ord(ch):02x}" if ch < " " or "\x7f" <= ch <= "\x9f" else
+                   f"\\u{ord(ch):04x}" if ch in "\u2028\u2029" else ch for ch in str(text))
 
 
 def fit(width: int, *variants: str) -> str:
