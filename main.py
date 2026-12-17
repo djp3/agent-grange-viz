@@ -193,6 +193,7 @@ class GrangeViz(App):
         self.live = live                              # False: one frame, nothing moves (headless shots, tests)
         self.snap: Snapshot = source.snapshot()
         self.shown: Snapshot = self.snap              # the last one the grange answered for: what is drawn
+        self.answered = False                         # whether there is such a one
         self.columns: list = []
         self.view = stack.View()
         self.show_detail = False
@@ -349,22 +350,20 @@ class GrangeViz(App):
         width, height = self.size.width or 150, self.size.height or 46
         snap = self.snap
         self.set_window_title(window_title(bound_nodes(snap)))
-        if not self.in_sight:                         # the Dock and the window lists still show the title
-            return
         down = not snap.reachable
+        if not down:
+            self.shown, self.answered = snap, True
+        if not self.in_sight:                         # the Dock and the window lists still show the title; and
+            return                                    # what the grange says is kept, should it be gone by then
         dim = 0.35 if down and (self.columns or snap.peers) else 1.0
         for wid in ("#liveness", "#tailnet", "#grid", "#news"):
             w = self.query_one(wid)
             if w.styles.text_opacity != dim:
                 w.styles.text_opacity = dim
-        if not down:                                  # nothing to read keeps the last picture, dimmed
-            self.shown = snap
-            self.columns = stack.build(snap, self.view.by_address)
-        elif self.columns:
+        if not self.answered and snap.peers:          # started while it was down: the source's last picture
+            self.shown, self.answered = snap, True
+        if self.answered:                             # nothing to read keeps the last picture, dimmed
             self.columns = stack.build(self.shown, self.view.by_address)
-        elif snap.peers:                              # started while it was down: the source's last picture
-            self.shown = snap
-            self.columns = stack.build(snap, self.view.by_address)
         if self.view.sel_key not in {c.key for c in self.columns}:
             self.view.sel_key = "me"
         band, lines, gap = stack.fit_height(height)

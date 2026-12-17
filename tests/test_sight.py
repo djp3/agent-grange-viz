@@ -56,6 +56,39 @@ async def test_out_of_sight_nothing_is_drawn_and_back_in_sight_all_of_it_is_at_o
 
 
 @drive
+async def test_what_the_grange_said_out_of_sight_is_there_though_it_is_gone_when_the_window_is_back():
+    """Nothing that answers leaves the last picture, dimmed: the last, not the last one drawn."""
+    app = main.GrangeViz(Scripted(today([healthy("alice")], has_mesh=True)), live=False)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        says(app, GONE)
+        await pilot.pause()
+        last = today([healthy("alice"), healthy("late")], has_mesh=True)
+        for snap in (last, replace(last, reachable=False, ever_reached=True, unreachable_for=9.0)):
+            app.source.snap = snap
+            app.tick()
+        says(app, BACK)
+        await pilot.pause()
+        assert "late" in screen(app) and "nothing answers" in screen(app)
+
+
+@drive
+async def test_started_out_of_sight_it_shows_what_came_though_the_grange_is_gone_by_then():
+    app = main.GrangeViz(Scripted(replace(today(), reachable=False)), live=False)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        says(app, GONE)
+        await pilot.pause()
+        last = today([healthy("late")], has_mesh=True)
+        for snap in (last, replace(last, peers=[], reachable=False, ever_reached=True, unreachable_for=9.0)):
+            app.source.snap = snap
+            app.tick()
+        says(app, BACK)
+        await pilot.pause()
+        assert "late" in screen(app)
+
+
+@drive
 async def test_the_title_and_the_log_are_kept_up_out_of_sight(monkeypatch, caplog):
     """The Dock and the window lists show the title whether or not the window can be seen."""
     snap = today([healthy("alice", bound=True)], has_mesh=True)
