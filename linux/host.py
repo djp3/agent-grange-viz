@@ -190,7 +190,7 @@ def run(command: Sequence[str], log: Path, demo: bool = False, one_copy: bool = 
     flags = Gio.ApplicationFlags.DEFAULT_FLAGS if one_copy else Gio.ApplicationFlags.NON_UNIQUE
     app = Gtk.Application(application_id=APP_ID, flags=flags)
     window = terminal = session = None
-    stopped = False
+    stopped = again = False
     font_size = FONT_DEFAULT
 
     def spawn(argv, done) -> None:
@@ -220,6 +220,20 @@ def run(command: Sequence[str], log: Path, demo: bool = False, one_copy: bool = 
     def give_keys_back() -> bool:
         terminal.grab_focus()
         return False
+
+    def ended() -> None:
+        """The viewer has ended, and the app with it, unless it was opened again meanwhile: then it
+        is as a new start would be, on the real grange."""
+        nonlocal again, session
+        if not again:
+            app.quit()
+            return
+        again = False
+        app.lookup_action("demo").set_state(GLib.Variant.new_boolean(False))
+        session = ViewerSession(command, spawn, on_stopped=viewer_stopped, on_quit=ended)
+        window.present()
+        terminal.grab_focus()
+        session.start()
 
     def size_text(size: int) -> None:
         nonlocal font_size
@@ -289,7 +303,7 @@ def run(command: Sequence[str], log: Path, demo: bool = False, one_copy: bool = 
         terminal.set_vexpand(True)
         terminal.set_colors(color(INK), color(PLANE), None)
         size_text(font_size)
-        session = ViewerSession(command, spawn, on_stopped=viewer_stopped, on_quit=app.quit)
+        session = ViewerSession(command, spawn, on_stopped=viewer_stopped, on_quit=ended)
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", key_pressed)
@@ -303,12 +317,14 @@ def run(command: Sequence[str], log: Path, demo: bool = False, one_copy: bool = 
         session.start(demo)
 
     def activate(_app) -> None:
-        """The app was started: for the first time, or again while it runs. (One that is closing
-        has its window gone already, and is not brought back: it ends, and the next start is new.)"""
+        """The app was started: for the first time, or again while it runs."""
+        nonlocal again
         if window is None:
             open_window()
         elif window.get_visible():
             window.present()
+        else:
+            again = True                                   # its viewer is still ending: it opens again after that
 
     app.connect("activate", activate)
     return app.run(None)

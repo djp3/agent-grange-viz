@@ -105,3 +105,17 @@ exec cat > "{tmp_path}/heard\"""", f"""{FIND}
 xdotool windowfocus $ID; sleep 1; xdotool key t; sleep 1
 xdotool key F10; sleep 1; xdotool key Escape; sleep 1; xdotool key e; sleep 1; kill $HOST""")
     assert (tmp_path / "heard").read_bytes() == b"te", done.stderr
+
+
+def test_opened_again_while_it_is_still_closing_it_comes_back_with_a_new_viewer(tmp_path):
+    """The window is gone at once, and its viewer takes a moment to end. The app's icon, pressed in
+    that moment, reaches the app that is closing: nothing opened, and nothing was said."""
+    done = on_a_screen(tmp_path, f"trap 'sleep 3; exit 0' TERM\n{READY}\nwhile :; do sleep 0.1; done", f"""{FIND}
+xdotool windowfocus $ID; sleep 1; xdotool key ctrl+q; sleep 1
+[ -n "$(xdotool search --onlyvisible --name 'a made-up title')" ] || echo "off the screen"
+timeout 20 bash -c "$(declare -f start); start"; echo "the second ended with $?"
+started 2; {FIND}; [ -n "$ID" ] && echo "on the screen again"
+xdotool windowfocus $ID; sleep 1; xdotool key ctrl+q; wait $HOST; echo "closed with $?\"""", options="--demo")
+    for said in ("off the screen", "the second ended with 0", "on the screen again", "closed with 0"):
+        assert said in done.stdout, done.stdout + done.stderr
+    assert starts(tmp_path) == ["--demo", ""], "and as a new start would be: the demo is never remembered"
