@@ -1,8 +1,8 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-User settings for agent-grange-viz, persisted as settings.json next to the code, or under
-~/Library/Application Support/agent-grange-viz when running as the bundled Mac app
+User settings for agent-grange-viz, persisted as settings.json next to the code, or, when
+running as the packaged app, where the platform keeps such files (apppaths.data_dir)
 (override the path with AGENT_GRANGE_VIZ_SETTINGS). Add a setting by adding a field with a
 default; unknown or malformed keys in the file are ignored so an old file never breaks
 startup.
