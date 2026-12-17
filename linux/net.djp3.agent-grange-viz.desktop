@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=agent-grange-viz
+Comment=See whether your team's granges are talking, and where it breaks
+Exec=/usr/bin/agent-grange-viz
+Icon=agent-grange-viz
+Terminal=false
+Categories=Development;
+StartupNotify=true
+StartupWMClass=net.djp3.agent-grange-viz
