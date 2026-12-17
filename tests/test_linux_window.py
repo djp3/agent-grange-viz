@@ -222,3 +222,12 @@ at(5, cover); at(12, note, "first.note")
 at(12.1, lambda: app().activate_action("restart", None)); at(17, note, "second.note")
 at(17.1, lambda: over[0].destroy()); at(20, note, "back.note"); at(20.1, lambda: window().close())""")
     assert said == {"first": [GONE], "second": [GONE], "back": [GONE, BACK]}, "each writes its file anew"
+
+
+def test_a_window_opened_again_while_it_was_closing_still_tells_when_it_is_out_of_sight(tmp_path):
+    """It was hidden and is shown again: what watches whether it is painted has to go on."""
+    said = heard(tmp_path, X11, """
+at(4, lambda: (window().close(), app().activate()))
+at(9, note, "back.note"); at(9.1, on_screen, False); at(13, note, "gone.note")
+at(13.1, on_screen, True); at(16, note, "seen.note"); at(16.1, lambda: window().close())""")
+    assert said == {"back": [], "gone": [GONE], "seen": [GONE, BACK]}
