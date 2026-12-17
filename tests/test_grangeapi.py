@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The grange's local API as the viewer reads it: answers, the long-poll, the three kinds of
 "no" (nothing answers, image out of date, anything else), and that it only ever reads."""
+import json
 import time
+from pathlib import Path
 
 import pytest
 
 from grangeapi import ApiError, GrangeApi, Unreachable
-from standins import STALE_BODY, FakeGrange, closed_port, device, entry, no_pong, pong, tailnet
+from standins import HOSTILE, STALE_BODY, FakeGrange, closed_port, device, entry, no_pong, pong, spoiled, tailnet
 
 
 @pytest.fixture
@@ -154,3 +156,53 @@ def test_its_one_post_asks_for_a_ping_and_nothing_else(grange):
     GrangeApi(grange.port).ping("100.64.0.6:7789")
     posts = [path for method, path in grange.requests if method != "GET"]
     assert posts == ["/v1/tailnet/ping?peer=100.64.0.6%3A7789"] and grange.wrote() == []
+
+
+# ---- words from elsewhere ---------------------------------------------------------------------------
+def words(value):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield k
+            yield from words(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from words(v)
+    elif isinstance(value, str):
+        yield value
+
+
+def test_no_text_of_any_answer_can_tell_the_terminal_to_do_anything(grange):
+    """Whatever field it is in, one the viewer does not know included, and any field's name."""
+    answers = Path(__file__).parent / "answers"
+    grange.mesh = spoiled(json.loads((answers / "mesh-afternoon.json").read_text()))
+    grange.tailnet = spoiled(json.loads((answers / "tailnet-with-pings.json").read_text()))
+    grange.health, grange.version = spoiled(grange.health), spoiled(grange.version)
+    grange.health.update({"new": "a field to come" + HOSTILE, "new" + HOSTILE: "another"})
+    grange.set_granges([spoiled(entry("alice", agents=[("pr-7 docs", "busy")]))])
+    api = GrangeApi(grange.port)
+    replies = [api.health(), api.version(), api.agents(), api.mesh(), api.tailnet()]
+    grange.stale = spoiled(STALE_BODY)
+    replies.append(api.health())
+    for reply in replies:
+        said = list(words(reply.body))
+        assert len(said) > 5
+        assert not [w for w in said if any(ch < " " or "\x7f" <= ch <= "\x9f" for ch in w)]
+
+
+def test_what_a_ping_answers_is_made_safe_as_well(grange):
+    grange.tailnet = tailnet([device("grange-alice", "100.64.0.6")])
+    grange.pongs = {"100.64.0.6:7789": spoiled(pong("100.64.0.6:7789"))}
+    said = list(words(GrangeApi(grange.port).ping("100.64.0.6").body))
+    assert said and not [w for w in said if "\x1b" in w or "\x07" in w]
+
+
+def test_ids_made_to_look_like_anothers_stay_apart(grange):
+    grange.set_granges([entry("bob"), entry("bob\x07"), entry("bob\x1b")])
+    assert [g["grange"] for g in GrangeApi(grange.port).agents().body["granges"]] == \
+        ["djp3", "bob", r"bob\x07", r"bob\x1b"]
+
+
+def test_a_field_cannot_pass_for_another_once_its_name_is_made_safe(grange):
+    grange.set_granges([entry("alice") | {"grange\x07": "bob", "gra\nnge": "bob"}])
+    alice = GrangeApi(grange.port).agents().body["granges"][1]
+    assert alice == entry("alice")

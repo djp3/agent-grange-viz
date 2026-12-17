@@ -64,6 +64,16 @@ def one_line(text: str) -> str:
     return "".join(ch for ch in words if not (ch < " " or "\x7f" <= ch <= "\x9f"))
 
 
+def one_id(text: str) -> str:
+    """A grange's id, made safe in the same way, but with each character that may not be there
+    written out: a BEL is the four characters \\x07. Records are told apart by their ids, so two
+    that differ must still differ: with the BEL left out, "bob" and a BEL would be bob, and take
+    over his column. A backslash is doubled, or an id that has those four would be the same."""
+    return "".join("\\\\" if ch == "\\" else
+                   f"\\x{ord(ch):02x}" if ch < " " or "\x7f" <= ch <= "\x9f" else
+                   f"\\u{ord(ch):04x}" if ch in "\u2028\u2029" else ch for ch in str(text))
+
+
 def fit(width: int, *variants: str) -> str:
     """The first variant that fits, else the last one cut."""
     for v in variants:

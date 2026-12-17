@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from fmt import one_line
+from fmt import one_id, one_line
 
 
 def test_an_ordinary_name_is_left_as_it_is():
@@ -29,3 +29,13 @@ def test_line_breaks_become_spaces_and_control_characters_are_left_out(given, ma
 
 def test_whatever_it_is_given_comes_out_as_words():
     assert one_line(7) == "7" and one_line(None) == "None"
+
+
+def test_ids_that_differ_still_differ_when_they_are_made_safe():
+    given = ["bob", "bob\x07", "bob\x1b", "bob\n", "bob\r", "\x1bbob", "bo\x9bb", "bob\u2028", "bob\u2029", "bob\x7f",
+             "bob\\x07", "bob\\\x07", "bob\\\\x07", "bob�"]
+    made = [one_id(each) for each in given]
+    assert len(set(made)) == len(given)
+    assert not [each for each in made if one_line(each) != each], "and none has a control character or a line break"
+    assert made[:2] == ["bob", r"bob\x07"]
+    assert one_id("grange-7") == "grange-7" and one_id("修正") == "修正"

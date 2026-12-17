@@ -18,6 +18,10 @@ Three things are told apart, because the viewer draws each differently:
 A grange that does not have one of the three newer routes answers 404 to it. That is told
 apart too: the method answers None, which the viewer draws as "not known".
 
+Every word in an answer is made safe to draw as it comes in here (`cleaned`), whichever field
+it is in. Many were typed on another machine, and a terminal obeys what it is sent: it would
+clear the screen for an escape sequence in a teammate's id, or fill the clipboard.
+
 The viewer never writes: PUT /v1/farm is agent-farm's and is not here. Its one POST asks the
 grange for a ping. That sends a packet and changes nothing the grange holds but the last
 result it keeps for that device.
@@ -31,6 +35,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from fmt import one_id, one_line
 from model import DEFAULT_PORT
 
 MAX_BODY = 8 << 20                       # a grange holds at most 1000 records of 200 agents
@@ -38,6 +43,21 @@ SIDECAR_WAIT = 2.0                       # how long a grange may wait on its sid
                                          # answers /v1/tailnet, and for a pong (R5.26, R5.27)
 NOT_NOW = (404, 429, 502)                # a ping there is nothing to learn from: no such route or address,
                                          # another ping still running, the daemon out of reach
+IDS = ("grange", "id")                   # the fields that name a grange
+
+
+def cleaned(value: Any, field: str = "") -> Any:
+    """An answer with every text in it on one line and free of control characters. All of them,
+    and not a list of those known to be drawn: a field that is drawn later is then safe as well.
+    A field whose own name has such a character is left out. No grange has one, and with its
+    name made safe it could pass for a field that the viewer knows, and take that one's place."""
+    if isinstance(value, str):
+        return one_id(value) if field in IDS else one_line(value)
+    if isinstance(value, dict):
+        return {k: cleaned(v, k) for k, v in value.items() if one_line(k) == k}
+    if isinstance(value, list):
+        return [cleaned(v, field) for v in value]
+    return value
 
 
 class Unreachable(OSError):
@@ -132,7 +152,7 @@ class GrangeApi:
         finally:
             conn.close()
         try:
-            body = json.loads(raw.decode("utf-8")) if raw else None
+            body = cleaned(json.loads(raw.decode("utf-8"))) if raw else None
         except (UnicodeDecodeError, ValueError):
             body = None
         if status == 200:
@@ -142,4 +162,4 @@ class GrangeApi:
         if status == 503 and isinstance(body, dict) and "built_commit" in body:
             return Reply(status, body, stale=True)
         message = body.get("error", "") if isinstance(body, dict) else ""
-        raise ApiError(status, message or raw[:120].decode("utf-8", "replace"))
+        raise ApiError(status, message or one_line(raw[:120].decode("utf-8", "replace")))
