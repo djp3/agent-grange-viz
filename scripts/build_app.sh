@@ -46,10 +46,10 @@ if [ "$(printf '%s\n%s\n' "$NEEDS" "$HAS" | sort -V | sed -n 1p)" != "$NEEDS" ];
     exit 1
 fi
 
-scripts/check_python.sh "$PY"
 if [ "${SKIP_PYTHON:-0}" = 1 ] && [ -x dist/python/$CORE/$CORE ]; then
     step "python core: reusing dist/python/$CORE (SKIP_PYTHON=1)"
 else
+    scripts/check_python.sh "$PY"
     step "python core: PyInstaller onedir ($($PY --version))"
     $PY -m PyInstaller --noconfirm --clean --log-level WARN \
         --distpath dist/python --workpath build/pyinstaller packaging/$CORE.spec

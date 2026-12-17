@@ -31,8 +31,11 @@ jobs:
       - name: Run the tests
         run: .venv/bin/python -m pytest -q -rs
       - name: Build the app
+        # The runner's macOS is older than the one the app needs, and the build stops on such a Mac:
+        # whoever built it there could not open it. Here it is only built and looked at.
         env:
           CODESIGN_IDENTITY: "-"
+          MACOS_VERSION: "27.0"
         run: |
           scripts/build_app.sh
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" dist/agent-grange-viz.app/Contents/Info.plist

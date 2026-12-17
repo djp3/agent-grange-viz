@@ -54,6 +54,14 @@ def test_both_builds_look_at_the_python_before_they_use_it():
         assert text.index('scripts/check_python.sh "$PY"') < text.index("PyInstaller --noconfirm"), build
 
 
+def test_a_build_that_reuses_the_python_core_needs_no_python_to_build_it_with():
+    """SKIP_PYTHON=1, after a change to the window alone: the .venv may be gone, or another's."""
+    text = (ROOT / "scripts" / "build_app.sh").read_text()
+    reuse, build = text[text.index('if [ "${SKIP_PYTHON:-0}" = 1 ]'):].split("\nelse\n", 1)
+    assert "check_python" not in reuse and "check_python" in build[:build.index("\nfi\n")]
+    assert "check_python" not in text[:text.index('if [ "${SKIP_PYTHON:-0}" = 1 ]')]
+
+
 # ---- the workflows -----------------------------------------------------------------------
 
 WORKFLOWS = ROOT / ".github" / "workflows"
