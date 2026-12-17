@@ -4,15 +4,18 @@
 freezes on the last picture when nothing answers."""
 from __future__ import annotations
 
+import json
 import logging
 import re
+from pathlib import Path
 
 import pytest
 
 import main
 from demo import DemoSource
 from model import Snapshot
-from standins import Breaks, Scripted, drive, healthy, not_running, today
+from live import LiveSource
+from standins import Breaks, FakeGrange, Scripted, drive, entry, healthy, not_running, spoiled, today
 
 
 def text_of(app, wid: str) -> str:
@@ -405,3 +408,28 @@ def test_the_command_line():
     with pytest.raises(SystemExit):
         main.parse(["--no-docker"])                                # there is no Docker to leave unasked
     assert isinstance(main.make_source(main.parse(["--demo"])), DemoSource)
+
+
+@drive
+async def test_nothing_another_machine_says_is_an_order_to_the_terminal():
+    """Every text of every answer carries one: to fill the clipboard, to clear the screen. Each
+    column is drawn with its detail open, and nothing but words reaches the screen."""
+    answers = Path(__file__).parent / "answers"
+    grange = FakeGrange("djp3")
+    try:
+        grange.mesh = spoiled(json.loads((answers / "mesh-afternoon.json").read_text()))
+        grange.tailnet = spoiled(json.loads((answers / "tailnet-with-pings.json").read_text()))
+        grange.health = spoiled(grange.health)
+        grange.set_granges([spoiled(entry("alice", agents=[("pr-7 docs", "busy")]))])
+        source = LiveSource(grange.port)
+        source.poll_api(), source.poll_tailnet()
+        app = main.GrangeViz(source, live=False)
+        async with app.run_test(size=(200, 60)) as pilot:
+            await pilot.press("enter")
+            assert len(app.columns) > 3
+            for column in app.columns:
+                await pilot.press("right")
+                drawn = "".join(screen_of(app))
+                assert "diagnosis" in drawn and not re.findall(r"[\x00-\x1f\x7f-\x9f]", drawn), column.name
+    finally:
+        grange.close()

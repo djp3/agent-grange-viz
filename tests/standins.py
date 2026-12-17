@@ -202,6 +202,17 @@ class FakeGrange:
         self.server.server_close()
 
 
+HOSTILE = "\x1b]52;c;cHduZWQ=\x07\x1b[2J\x9b2J\nx"         # fill the clipboard, clear the screen, end the row
+
+
+def spoiled(value):
+    """The answer with the hostile words after every text in it."""
+    if isinstance(value, dict):
+        return {k: spoiled(v) for k, v in value.items()}
+    return [spoiled(v) for v in value] if isinstance(value, list) else \
+        value + HOSTILE if isinstance(value, str) else value
+
+
 def closed_port() -> int:
     """A loopback port nothing listens on."""
     import socket

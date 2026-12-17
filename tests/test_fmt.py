@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from fmt import one_line
+from fmt import one_id, one_line
 
 
 def test_an_ordinary_name_is_left_as_it_is():
@@ -29,3 +29,10 @@ def test_line_breaks_become_spaces_and_control_characters_are_left_out(given, ma
 
 def test_whatever_it_is_given_comes_out_as_words():
     assert one_line(7) == "7" and one_line(None) == "None"
+
+
+@pytest.mark.parametrize("given", ["bob\x07", "bob\n", "\x1bbob", "bo\x9bb", "bob\u2028", "bob\x7f"])
+def test_an_id_with_a_control_character_is_not_taken_for_the_one_without(given):
+    made = one_id(given)
+    assert made != "bob" and made.replace("�", "") == "bob"
+    assert one_id("grange-7") == "grange-7" and one_id("修正") == "修正"

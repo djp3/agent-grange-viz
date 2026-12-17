@@ -64,6 +64,13 @@ def one_line(text: str) -> str:
     return "".join(ch for ch in words if not (ch < " " or "\x7f" <= ch <= "\x9f"))
 
 
+def one_id(text: str) -> str:
+    """A grange's id, made safe in the same way, but with a � for each character that may not
+    be there. Two granges must not come to have one name: with it left out, "bob" and a BEL
+    would be bob, and take over his column."""
+    return "".join("�" if ch < " " or "\x7f" <= ch <= "\x9f" or ch in "\u2028\u2029" else ch for ch in str(text))
+
+
 def fit(width: int, *variants: str) -> str:
     """The first variant that fits, else the last one cut."""
     for v in variants:

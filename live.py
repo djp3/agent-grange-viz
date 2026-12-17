@@ -58,8 +58,9 @@ before, and a record whose age stands still reads as live. So the Snapshot then 
 it, whichever route it came from: no record, no farm, no agent, no gossip, no count, no
 device. It holds that the image is stale and for how long.
 
-Words that were typed on another machine (a sidecar's hostname, what a refusal said) are made
-one line with no control character in it where they come in (fmt.one_line).
+Words that were typed on another machine (a sidecar's hostname, what a refusal said) are one
+line with no control character in it: grangeapi.py makes every answer so as it comes in. What
+is made so here as well is so whoever hands the answers on.
 
 The poll_*() methods each do one round and are what the threads loop on; tests call them
 directly with a clock of their own.
