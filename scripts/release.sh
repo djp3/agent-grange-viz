@@ -1,7 +1,7 @@
 #!/bin/bash
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Cut a release of the Mac app and publish it where Sparkle looks for it.
+# Cut a release: the Mac app, published where Sparkle looks for it, and the Linux package.
 #
 #   scripts/release.sh               # build, notarize, publish
 #   DRY_RUN=1 scripts/release.sh     # build, zip and write the appcast into dist/, then stop:
@@ -12,7 +12,8 @@
 # and staples it, zips it, writes a Sparkle appcast signed with the agent-grange-viz EdDSA
 # key, tags v<VERSION>, and creates the GitHub release with the zip and appcast.xml attached.
 # The key signs twice: the zip, and the appcast itself, which the app takes only when signed
-# (SURequireSignedFeed in macos/Info.plist). The notes in release-notes/<VERSION>.md go into
+# (SURequireSignedFeed in macos/Info.plist). Then it has the Linux package built from that tag
+# on GitHub, and waits until the release carries it (scripts/attach_deb.sh). The notes in release-notes/<VERSION>.md go into
 # the appcast, where Sparkle's update window shows them, and onto the GitHub release.
 # Installed apps poll https://github.com/djp3/agent-grange-viz/releases/latest/download/appcast.xml,
 # so creating the release is what ships the update. Copies from before Sparkle (0.1.1 and
@@ -205,5 +206,9 @@ if ! gh release create "$TAG" --repo "$REPO" --title "agent-grange-viz $VERSION"
     git tag -d "$TAG" >/dev/null
     die "creating the GitHub release failed; the tag was removed again, re-run to try again"
 fi
+
+step "linux package"
+scripts/attach_deb.sh "$TAG" \
+    || die "the Mac app of $TAG is out, but the release has no Linux package yet. Try again with: scripts/attach_deb.sh $TAG"
 echo
 echo "released: https://github.com/$REPO/releases/tag/$TAG"

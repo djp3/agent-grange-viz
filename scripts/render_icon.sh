@@ -4,7 +4,7 @@
 # Render the icon's drawings to the pictures the build uses, and check that they still match.
 #     usage: scripts/render_icon.sh            render both, and record what they were made from
 #            scripts/render_icon.sh --check    check that nothing has changed since
-#     (a folder may follow either, in place of macos/Resources)
+#     (a folder may follow either, in place of resources)
 #
 # The pictures (icon.png, icon-small.png) are kept in git so that a build needs no SVG tools,
 # which means a drawing can be changed and committed with its picture left as it was: every
@@ -16,7 +16,7 @@ set -euo pipefail
 
 check=0
 if [ "${1:-}" = --check ]; then check=1; shift; fi
-dir=${1:-macos/Resources}
+dir=${1:-resources}
 record=icon.rendered.sha256
 fail() { echo "icon: $*" >&2; exit 1; }
 cd "$dir" || fail "there is no folder $dir"
