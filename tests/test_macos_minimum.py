@@ -4,6 +4,7 @@
 the README, and by scripts/build_app.sh before it builds anything. (That the app itself is
 held to its minimum is scripts/check_min_macos.py's, and tests/test_check_min_macos.py's.)"""
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ def test_the_readme_says_what_works_below_the_minimum():
 
 
 @pytest.mark.parametrize("older", ["26.4", "26.0", "15.7.2", "13.0"])
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS build scripts require Apple tools")
 def test_the_build_says_so_on_an_earlier_macos_and_builds_nothing(older):
     run = subprocess.run([ROOT / "scripts" / "build_app.sh"], capture_output=True, text=True,
                          env=dict(TOOLS, MACOS_VERSION=older))
@@ -32,6 +34,7 @@ def test_the_build_says_so_on_an_earlier_macos_and_builds_nothing(older):
 
 
 @pytest.mark.parametrize("enough", ["27.0", "27.2.1", "28.0"])
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS build scripts require Apple tools")
 def test_the_build_goes_ahead_on_the_minimum_or_later(enough, tmp_path):
     """Only as far as the first step: a Python that does nothing stands in for the real one."""
     stop = tmp_path / "python3"

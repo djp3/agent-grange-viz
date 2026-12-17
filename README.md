@@ -4,10 +4,10 @@
 
 Aaah!  A teammate's agents fell off your board an hour ago. Is their laptop shut? Is their
 grange running an old image? Did their farm stop reporting, or is it your own sidecar that lost
-the network? The board cannot say: it only shows who is missing. agent-grange-viz is a Mac app
-that watches the plane the status travels on, one column for every teammate's grange and one
-row for every layer between you and them, so the first thing that fails is the first red mark
-you read. (A grange is the hall a farming community meets in.)
+the network? The board cannot say: it only shows who is missing. agent-grange-viz is a desktop
+viewer for macOS and Linux that watches the plane the status travels on, one column for every
+teammate's grange and one row for every layer between you and them, so the first thing that
+fails is the first red mark you read. (A grange is the hall a farming community meets in.)
 
 It works alongside [agent-farm](https://github.com/djp3/agent-farm),
 [agent-grange](https://github.com/djp3/agent-grange) and
@@ -101,6 +101,13 @@ earlier macOS versions), then:
 Run that way, it has no window or menus of its own (`--demo` and `--port N` stand in for the
 Viewer menu), it gets no automatic updates (`git pull` brings it up to date), and its
 settings and log stay in that folder.
+
+### Linux (Debian/Ubuntu)
+
+The viewer also runs from source in a Linux terminal. For the integrated desktop app, build and
+install the Debian package as described in [DEVELOPMENT.md](DEVELOPMENT.md#linux-desktop-package).
+Install a newer `.deb` with APT to update; Linux has no separate in-app updater. The package
+uses XDG config and state locations for settings and logs.
 
 ## The window
 
@@ -338,6 +345,18 @@ The settings file holds one thing, and no secret (the app has none):
 
 A key the file gets wrong is ignored, and the default used. So is a key the app no longer
 has.
+
+### A grange on another computer
+
+The viewer reads the grange of the computer it runs on, and no other. The grange answers on
+127.0.0.1 only, since its local API asks for no login. To look at the grange of another
+computer, bring its port here through SSH, which does ask:
+
+    ssh -N -L 17788:127.0.0.1:7788 you@the-other-computer
+
+While that runs, set `grange_port` to `17788` and restart the viewer, or run
+`python main.py --port 17788` from a checkout. What the viewer calls yours is then the other
+computer's.
 
 ## How it works
 

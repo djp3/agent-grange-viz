@@ -1,0 +1,15 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	.venv/bin/pyinstaller --clean --noconfirm --distpath build/linux/core-dist --workpath build/linux/pyinstaller packaging/agent-grange-viz-core.spec
+
+override_dh_auto_install:
+	install -d debian/tmp
+	cp -a build/linux/core-dist/agent-grange-viz-core debian/tmp/
+	install -D -m 755 linux/agent_grange_viz_linux.py debian/tmp/agent_grange_viz_linux.py
+	install -D -m 755 linux/agent-grange-viz debian/tmp/agent-grange-viz
+	install -D -m 644 debian/agent-grange-viz.desktop debian/tmp/agent-grange-viz.desktop
+	install -D -m 644 macos/Resources/icon.png debian/tmp/agent-grange-viz.png
