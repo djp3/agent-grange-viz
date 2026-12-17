@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: agent-grange-viz
-Source: https://github.com/Ledgerlink/agent-grange-viz
+Source: https://github.com/djp3/agent-grange-viz
 
 Files: *
 Copyright: 2026 Don Patterson
