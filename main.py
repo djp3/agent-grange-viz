@@ -48,7 +48,6 @@ from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Static
 
 import desktop
 import hints
@@ -58,6 +57,7 @@ from apppaths import APP_NAME, LOG_NAME, app_version, log_dir
 from fmt import age, one_line
 from model import DEFAULT_PORT, Snapshot
 from panels import Panel, liveness, tailnet
+from rows import Rows
 from theme import CRIT, DIVIDER, INK, INK2, MUTED, PLANE, RAISED, SURFACE, WAITING
 
 
@@ -69,6 +69,12 @@ VERSION = app_version()
 WINDOW_TITLE = f"🐓 {APP_NAME} v{VERSION}" if VERSION else f"🐓 {APP_NAME}"
 DISH = "📡"
 MAX_DISHES = 10                          # a team past this many reads as this many
+TICK_S = 0.5                             # how often the window is drawn. A key or the wheel draws it at once
+# What the app's own window presses when it goes out of everyone's sight (minimized, wholly behind
+# others, on another desktop, on a screen that is off) and when it comes back: macos/Sources' tellSight,
+# linux/host.py's tell_sight. Keys, since keys are what a terminal can send a program, and these two
+# because no keyboard has them. A terminal that is not ours says nothing, and the window is always drawn.
+OUT_OF_SIGHT, IN_SIGHT = "f34", "f35"
 
 
 def title_sequence(title: str) -> str:
@@ -121,7 +127,7 @@ def bound_nodes(snap: Snapshot) -> int:
     return len({p.name for p in snap.peers if p.record is not None})
 
 
-class GridView(Static):
+class GridView(Rows):
     """The grid. Whatever the pointer rests on says what it is, as a tooltip; the wheel and
     the trackpad scroll the columns."""
 
@@ -192,18 +198,19 @@ class GrangeViz(App):
         self.show_detail = False
         self.title_shown: Optional[str] = None       # the terminal title last written
         self.leaving = False
+        self.in_sight = True                         # whether anyone can see the window, as far as it has said
 
     def compose(self) -> ComposeResult:
-        yield Static(id="head")
+        yield Rows(id="head")
         with Horizontal(id="panels"):
             yield Panel(lambda w, h: self.panel(liveness, "liveness", w, h), id="liveness")
             yield Panel(lambda w, h: self.panel(tailnet, "tailnet", w, h), id="tailnet")
         yield GridView(lambda key: stack.tip_for(self.shown, self.columns, key), self.action_scroll_cols, id="grid")
         with Horizontal(id="bottom"):
             with Vertical(id="left"):                 # the diagnosis takes the rows it needs, the news the rest
-                yield Static(id="diag")
+                yield Rows(id="diag")
                 yield Panel(self.farm_news, id="news")
-            yield Static(id="detail")
+            yield Rows(id="detail")
         yield hints.Bar(lambda w: hints.foot(self.view.by_address, self.snap.demo, w), id="foot")
 
     def on_mount(self) -> None:
@@ -215,7 +222,7 @@ class GrangeViz(App):
                 except (NotImplementedError, RuntimeError, ValueError):
                     pass
             self.source.start()
-            self.set_interval(0.25, self.tick)
+            self.set_interval(TICK_S, self.tick)
             log.info("started: %s", "the demo" if self.snap.demo else f"the grange on 127.0.0.1:{self.snap.port}")
         self.redraw()
 
@@ -230,8 +237,8 @@ class GrangeViz(App):
         super()._handle_exception(error)
 
     def set_window_title(self, title: str) -> None:
-        """Write the terminal's title when it has changed (the redraw runs four times a second,
-        and an escape on every tick would be wasted). Once the app is quitting it is left cleared."""
+        """Write the terminal's title when it has changed (the redraw runs at every tick, and an
+        escape each time would be wasted). Once the app is quitting it is left cleared."""
         driver = self._driver
         if driver is None or self.leaving or title == self.title_shown:
             return
@@ -276,6 +283,26 @@ class GrangeViz(App):
             log.info("the grange's image is %s", "out of date (503)" if now.me.image_stale else "current again")
         if before.note != now.note and now.note:
             log.info("%s", now.note)
+
+    async def on_event(self, event: events.Event) -> None:
+        """The window's word on whether it can be seen stops here: to Textual it would be a key
+        the user pressed. Anything else typed or clicked comes from someone who sees the window,
+        whatever it said last."""
+        if isinstance(event, events.Key) and event.key in (OUT_OF_SIGHT, IN_SIGHT):
+            self.see(event.key == IN_SIGHT)
+            return
+        if isinstance(event, (events.Key, events.MouseDown)):
+            self.see(True)
+        await super().on_event(event)
+
+    def see(self, in_sight: bool) -> None:
+        """The window can be seen, or no longer can. Out of sight nothing is drawn, which is
+        nearly all the work the app does; the grange is read as ever, so what went on meanwhile
+        is there when the window comes back, and it is drawn at once."""
+        if in_sight != self.in_sight:
+            self.in_sight = in_sight
+            if in_sight:
+                self.redraw()
 
     # ---------------------------------------------------------------- actions
     def action_step(self, d: int) -> None:
@@ -322,6 +349,8 @@ class GrangeViz(App):
         width, height = self.size.width or 150, self.size.height or 46
         snap = self.snap
         self.set_window_title(window_title(bound_nodes(snap)))
+        if not self.in_sight:                         # the Dock and the window lists still show the title
+            return
         down = not snap.reachable
         dim = 0.35 if down and (self.columns or snap.peers) else 1.0
         for wid in ("#liveness", "#tailnet", "#grid", "#news"):
@@ -343,22 +372,22 @@ class GrangeViz(App):
         if panels.styles.height is None or panels.styles.height.value != band:
             panels.styles.height = band
         for p in self.query(Panel):
-            p.refresh()
+            p.redraw()
         diag_width = width - 2 - (60 if self.show_detail else 0)
-        self.query_one("#head", Static).update(self.head(width))
+        self.query_one("#head", Rows).update(self.head(width))
         if self.columns:
-            self.query_one("#grid", Static).update(stack.grid(self.columns, width, lines, gap, self.view))
+            self.query_one("#grid", Rows).update(stack.grid(self.columns, width, lines, gap, self.view))
         else:
-            self.query_one("#grid", Static).update(self.waiting())
-        self.query_one("#diag", Static).update(stack.unreachable(snap, diag_width) if down else
+            self.query_one("#grid", Rows).update(self.waiting())
+        self.query_one("#diag", Rows).update(stack.unreachable(snap, diag_width) if down else
                                                stack.not_running(snap, diag_width) if snap.refusing else
                                                stack.diagnosis(self.columns, snap, diag_width))
         sel = next((c for c in self.columns if c.key == self.view.sel_key), None)
-        self.query_one("#detail", Static).update(stack.detail(sel) if sel else Text(""))
+        self.query_one("#detail", Rows).update(stack.detail(sel) if sel else Text(""))
         pane = self.query_one("#news")
         if (pane.tooltip is None) == bool(self.columns):     # it has a tip for as long as it has anything to show
             pane.tooltip = news.tip(snap.demo) if self.columns else None
-        self.query_one("#foot").refresh()             # it draws itself, to the width it has
+        self.query_one("#foot", hints.Bar).redraw()
 
     def head(self, width: int) -> Text:
         snap, me = self.snap, self.shown.me

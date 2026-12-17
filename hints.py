@@ -19,8 +19,8 @@ from typing import Callable, Sequence
 
 from rich.cells import cell_len
 from rich.text import Text
-from textual.widget import Widget
 
+from rows import Drawn
 from theme import INK2, KEY, MUTED
 
 HINT_GAP = "  "
@@ -87,16 +87,11 @@ def foot(by_address: bool, demo: bool, width: int) -> Text:
 
 
 # ---- the widget ------------------------------------------------------------------------------------
-class Bar(Widget):
-    """Draws one line, `draw(width) -> Text`, for the width it has at that moment. A line
-    fitted when the window last redrew would be a resize behind."""
+class Bar(Drawn):
+    """Draws one line, `line(width) -> Text`, for the width it has at that moment."""
 
-    def __init__(self, draw: Callable[[int], Text], **kw):
-        super().__init__(**kw)
-        self.draw = draw
-
-    def render(self) -> Text:
-        return self.draw(self.size.width)
+    def __init__(self, line: Callable[[int], Text], **kw):
+        super().__init__(lambda width, _height: line(width), **kw)
 
 
 __all__ = ["Bar", "foot", "hints", "notes", "hint_text", "fit_hints"]
