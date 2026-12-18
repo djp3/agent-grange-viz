@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The live source: Snapshots of a real grange, read from its local API on 127.0.0.1:<port> and
+The live source: Snapshots of a real grange, read from its API on <GRANGE_HOST>:<port> (127.0.0.1 by default)
 from nowhere else (grangeapi.py).
 
   GET /v1/agents, /health, /version   the board, the summary, the build
@@ -466,7 +466,7 @@ class LiveSource:
     def snapshot(self) -> Snapshot:
         with self._lock:
             now = self._clock()
-            snap = Snapshot(port=self.port)
+            snap = Snapshot(port=self.port, host=self.api.host)
             snap.reachable = self._reachable
             snap.ever_reached = self._ever
             snap.unreachable_for = None if self._reachable or self._lost_at is None else now - self._lost_at

@@ -238,11 +238,11 @@ def test_tips_say_why_nothing_is_known_while_the_grange_refuses():
 
 
 def test_the_diagnosis_of_a_grange_that_refuses_everything():
-    snap = not_running([device("lightsail-test")], port=7788)
+    snap = not_running([device("lightsail-test")], host="grange.example.test", port=7788)
     text = stack.not_running(snap, 240).plain
     lines = text.splitlines()
     assert "not running" in lines[0] and "out of date" in lines[0]
-    assert "127.0.0.1:7788" in lines[1] and "503" in lines[1] and "2h13" in lines[1]
+    assert "grange.example.test:7788" in lines[1] and "503" in lines[1] and "2h13" in lines[1]
     assert "1 commit(s) behind" in lines[1] and "3f4d4a6" in lines[1] and "4fc66bd" in lines[1]
     assert "R5.16" in text and "not shown" in text and "nor what its sidecar says" in text
     assert "docker" not in text.replace("cd docker", ""), "nothing is asked of Docker, so nothing is said of it"
@@ -595,6 +595,12 @@ def test_unreachable_says_that_the_port_is_all_it_reads():
     assert len(lines) <= stack.DIAG_MIN - 1, "it fits the smallest diagnosis there is"
     never = stack.unreachable(today(reachable=False, ever_reached=False, unreachable_for=3.0), 200).plain
     assert "nothing has answered yet" in never
+
+
+def test_unreachable_diagnosis_uses_remote_and_ipv6_hosts():
+    for host in ("grange.example.test", "2001:db8::1"):
+        snap = today(host=host, reachable=False, ever_reached=False, port=17981)
+        assert f"{host}:17981" in stack.unreachable(snap, 200).plain
 
 
 def test_the_height_budget_keeps_room_for_the_diagnosis_and_the_farm_news():

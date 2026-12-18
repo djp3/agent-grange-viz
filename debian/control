@@ -1,0 +1,14 @@
+Source: agent-grange-viz
+Section: utils
+Priority: optional
+Maintainer: Ledgerlink <maintainers@ledgerlink.internal>
+Build-Depends: debhelper-compat (= 13), python3
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: agent-grange-viz
+Architecture: any
+Depends: ${misc:Depends}, python3-gi, gir1.2-gtk-4.0, gir1.2-vte-3.91
+Description: desktop viewer for agent-grange connectivity
+ Agent Grange Viz displays the local grange's team connectivity and liveness
+ in a terminal-based dashboard hosted in a GTK desktop window.

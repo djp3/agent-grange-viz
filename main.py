@@ -224,7 +224,8 @@ class GrangeViz(App):
                     pass
             self.source.start()
             self.set_interval(TICK_S, self.tick)
-            log.info("started: %s", "the demo" if self.snap.demo else f"the grange on 127.0.0.1:{self.snap.port}")
+            log.info("started: %s", "the demo" if self.snap.demo else
+                     f"the grange on {self.snap.host}:{self.snap.port}")
         self.redraw()
 
     def on_unmount(self) -> None:
@@ -269,7 +270,7 @@ class GrangeViz(App):
         if now.demo:
             return
         if before.reachable != now.reachable or before.ever_reached != now.ever_reached:
-            log.info("the grange on 127.0.0.1:%s %s", now.port,
+            log.info("the grange on %s:%s %s", now.host, now.port,
                      "answers" if now.reachable else "does not answer")
         if before.sidecar.state != now.sidecar.state:
             log.info("sidecar: %s (was %s)%s", now.sidecar.state, before.sidecar.state,
@@ -401,15 +402,15 @@ class GrangeViz(App):
             gone = age(snap.unreachable_for) if snap.unreachable_for is not None else "a while"
             t.append("✗ ", style=CRIT)
             if snap.ever_reached:
-                t.append(f"nothing answers on 127.0.0.1:{snap.port} for {gone}", style=f"bold {INK}")
+                t.append(f"nothing answers on {snap.host}:{snap.port} for {gone}", style=f"bold {INK}")
                 t.append(f" · connection refused · showing what the grange said {gone} ago", style=INK2)
             else:
-                t.append(f"nothing answers on 127.0.0.1:{snap.port}", style=f"bold {INK}")
+                t.append(f"nothing answers on {snap.host}:{snap.port}", style=f"bold {INK}")
                 t.append(" · is the grange running?", style=INK2)
         elif snap.refusing:                           # it answers, and only to say no
             since = f" for {age(snap.me.stale_for)}" if snap.me.stale_for is not None else ""
             t.append("✗ ", style=CRIT)
-            t.append(f"the grange on 127.0.0.1:{snap.port} is not running", style=f"bold {INK}")
+            t.append(f"the grange on {snap.host}:{snap.port} is not running", style=f"bold {INK}")
             t.append(f" · image out of date · make update · 503 to every request{since}", style=INK2)
         else:
             t.append(me.gid or "?", style=f"bold {INK}")
@@ -460,7 +461,7 @@ class GrangeViz(App):
     def waiting(self) -> Text:
         """The grid's place before the grange has ever answered."""
         t = Text("\n")
-        t.append(f"   waiting for the grange on 127.0.0.1:{self.snap.port}\n", style=f"bold {INK2}")
+        t.append(f"   waiting for the grange on {self.snap.host}:{self.snap.port}\n", style=f"bold {INK2}")
         t.append("   it answers GET /health there once it is up: cd docker && make up, in agent-grange\n", style=MUTED)
         t.append("   another port: --port N, or grange_port in the settings · a made-up team: --demo\n", style=MUTED)
         return t
@@ -475,7 +476,7 @@ def make_source(args):
     import settings as settings_module
     from live import LiveSource
     cfg = settings_module.load()
-    return LiveSource(port=args.port or cfg.grange_port)
+    return LiveSource(port=args.port or cfg.grange_port, host=settings_module.Settings.grange_host())
 
 
 def parse(argv) -> argparse.Namespace:

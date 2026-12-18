@@ -8,6 +8,7 @@ mockup/
 
 # What the app writes next to the code when run from a checkout.
 settings.json
+.env
 *.tmp
 logs/
 

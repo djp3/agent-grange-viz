@@ -703,7 +703,7 @@ def unreachable(snap: Snapshot, width: int) -> Text:
     is silent is all the viewer knows: whether the containers are stopped, were never started,
     or Docker itself is down is for `docker compose ps` to say."""
     gone = age(snap.unreachable_for) if snap.unreachable_for is not None else "a while"
-    where = f"127.0.0.1:{snap.port}"
+    where = f"{snap.host}:{snap.port}"
     rows = [("✗", CRIT, where, f"connection refused for {gone}" if snap.ever_reached else
              "nothing has answered yet", INK2),
             ("", MUTED, "why", "not known from here: the viewer reads this port and nothing else · the sidecar "
@@ -722,7 +722,7 @@ def not_running(snap: Snapshot, width: int) -> Text:
     so the fix is in view in the smallest window."""
     me = snap.me
     since = f" for {age(me.stale_for)}" if me.stale_for is not None else ""
-    rows = [("✗", CRIT, f"127.0.0.1:{snap.port}",
+    rows = [("✗", CRIT, f"{snap.host}:{snap.port}",
              f"answers 503 to every request{since} · built {me.built or '?'}, tag at {me.tag_commit or '?'} · "
              f"{me.fresh_summary or 'image out of date'}", INK2)]
     rows.append(("", MUTED, "so", "it gossips with nobody (R5.16): farm and frolic get 503 too, and your "

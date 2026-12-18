@@ -222,6 +222,7 @@ class Snapshot:
     has_tailnet: bool = False            # GET /v1/tailnet answered: the sidecar and the devices are real
     demo: bool = False                   # every name and number is made up
     port: int = DEFAULT_PORT
+    host: str = "127.0.0.1"             # the API host this source reads
     loop: str = ""                       # the demo's place in its loop, for the top line; else nothing
     note: str = ""                       # one line a source wants shown, e.g. what the grange answered oddly
 

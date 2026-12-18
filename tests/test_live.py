@@ -39,6 +39,12 @@ def source(grange, **kw):
     return LiveSource(port=grange.port, agents_wait=0, clock=clock, **kw), clock
 
 
+def test_snapshot_carries_the_configured_api_host():
+    source = LiveSource(host="grange.example.test")
+
+    assert source.snapshot().host == "grange.example.test"
+
+
 def by_name(snap) -> dict:
     return {p.name: p for p in snap.peers}
 

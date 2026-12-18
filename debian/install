@@ -1,0 +1,5 @@
+agent-grange-viz-core/* usr/lib/agent-grange-viz/agent-grange-viz-core
+agent_grange_viz_linux.py usr/lib/agent-grange-viz
+agent-grange-viz usr/bin
+agent-grange-viz.desktop usr/share/applications
+agent-grange-viz.png usr/share/icons/hicolor/1024x1024/apps

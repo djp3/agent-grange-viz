@@ -9,8 +9,8 @@ code is read-only, so the platform says where they go (desktop.py): on the Mac
 ~/Library/Logs/agent-grange-viz and ~/Library/Application Support/agent-grange-viz, on Linux
 the XDG state and config folders.
 
-There are no secrets to keep: the viewer reads the grange's local API on 127.0.0.1, which
-asks for none, and nothing else.
+There are no secrets to keep: the viewer reads the grange's local API on GRANGE_HOST
+(127.0.0.1 by default), which asks for none, and nothing else.
 """
 from __future__ import annotations
 

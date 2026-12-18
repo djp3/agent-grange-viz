@@ -95,11 +95,12 @@ async def test_a_grange_that_refuses_everything_is_said_to_be_not_running():
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
         assert "━" in text_of(app, "#grid"), "alice's record, as a bar"
-        source.snap = not_running([healthy("alice")])              # a source that hands her record on anyway
+        source.snap = not_running([healthy("alice")], host="grange.example.test", port=17981)
         app.tick()
         await pilot.pause()
         head, grid, diag = (text_of(app, wid) for wid in ("#head", "#grid", "#diag"))
-        assert "is not running" in head and "503" in head and "make update" in head and "2h13" in head
+        assert "is not running" in head and "grange.example.test:17981" in head
+        assert "503" in head and "make update" in head and "2h13" in head
         assert "djp3" not in head and "cursor" not in head
         assert "━" not in grid and "not known" in grid and "stopped" in grid and "unknown" in grid
         assert "not running" in diag and "make update" in diag and "3f4d4a6" in diag and "4fc66bd" in diag
@@ -348,14 +349,36 @@ async def test_a_crash_is_written_to_the_log(caplog):
 
 @drive
 async def test_before_the_grange_has_ever_answered_it_waits():
-    source = Scripted(Snapshot(reachable=False, ever_reached=False, port=17981))
+    source = Scripted(Snapshot(host="grange.example.test", reachable=False, ever_reached=False, port=17981))
     app = main.GrangeViz(source, live=False)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
         assert not app.columns
-        assert "waiting for the grange on 127.0.0.1:17981" in text_of(app, "#grid")
+        assert "waiting for the grange on grange.example.test:17981" in text_of(app, "#grid")
+        assert "nothing answers on grange.example.test:17981" in text_of(app, "#head")
         assert "is the grange running" in text_of(app, "#head")
         assert text_of(app, "#news") == "" and app.query_one("#news").tooltip is None
+
+
+@drive
+async def test_startup_log_names_the_configured_host(caplog):
+    source = Scripted(Snapshot(host="grange.example.test", port=17981))
+    app = main.GrangeViz(source, live=True)
+    with caplog.at_level(logging.INFO, logger="agent_grange_viz"):
+        async with app.run_test(size=(150, 46)) as pilot:
+            await pilot.pause()
+
+    assert any("started: the grange on grange.example.test:17981" in r.getMessage() for r in caplog.records)
+
+
+def test_reachability_log_names_the_configured_host(caplog):
+    before = Snapshot(host="grange.example.test", reachable=False, ever_reached=False, port=17981)
+    now = Snapshot(host="grange.example.test", reachable=True, ever_reached=True, port=17981)
+
+    with caplog.at_level(logging.INFO, logger="agent_grange_viz"):
+        main.GrangeViz.note_changes(before, now)
+
+    assert any("the grange on grange.example.test:17981 answers" in r.getMessage() for r in caplog.records)
 
 
 @drive
