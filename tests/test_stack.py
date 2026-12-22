@@ -359,6 +359,119 @@ def test_every_cell_of_the_grid_has_a_tip():
         assert f"layer:{layer}" in keys and stack.tip_for(snap, cols, f"layer:{layer}") is not None
 
 
+def test_the_tip_on_the_headscale_rows_name_does_not_say_where_the_row_comes_from():
+    """It says what the row is, what its marks mean and how a column gets its name. Where the
+    row comes from is said only while it is missing: the row then reads as not known, and the
+    tip names the route that has not answered."""
+    snap = demo_at(165)
+    tip = stack.tip_for(snap, stack.build(snap), "layer:headscale").plain
+    assert "who headscale says is on the tailnet" in tip and "● online" in tip and "R6.19" in tip
+    assert "Source:" not in tip
+    quiet = today([healthy("alice")], has_tailnet=False)
+    assert "GET /v1/tailnet has not answered" not in tip
+    assert "GET /v1/tailnet" in stack.tip_for(quiet, stack.build(quiet), "layer:headscale").plain
+
+
+def test_the_tip_on_a_teammates_head_gives_its_mark_and_what_headscale_says_of_its_device():
+    """Its first row is the head's own mark, in the colour the grid draws it, and what that mark
+    says. Then headscale's word on the device. A name that no exchange gave is explained, since
+    it is then headscale's hostname or a record's id. No legend, no source, and nothing of the
+    binding of a name an exchange did give: that is gossip's row to tell."""
+    alice = healthy("alice", bound=True, gossip=Gossip(role="successor", last_ok_age=1.0))
+    bob = Peer(key="bob", name="bob", address="100.64.0.8:7789", hostname="grange-bob", bound=True,
+               tailnet=Tailnet(online=False))
+    zoe = Peer(key="zoe", name="zoe", address="100.64.0.20:7789", hostname="grange-zoe", bound=False,
+               tailnet=Tailnet(online=True, path="direct"))
+    judy = Peer(key="judy", name="judy", address="100.64.0.14:7789", bound=False, tailnet=Tailnet(online=True, hint_only=True))
+    carol = Peer(key="carol", name="carol", address="100.64.0.7:7789", bound=True, tailnet=Tailnet(online=True, stale=True))
+    dave = Peer(key="dave", name="dave", address="100.64.0.4:7789", bound=True, tailnet=Tailnet(online=False, stale=True))
+    frank = Peer(key="frank", name="frank", gone=Gone("expired", 19.0, 581.0))
+    snap = today([alice, bob, zoe, judy, carol, dave, frank], has_mesh=True)
+    cols = stack.build(snap)
+
+    def tip(name: str):
+        t = stack.tip_for(snap, cols, f"head:{col(cols, name).key}")
+        for gone in ("Source:", "last known  ·", "R6.19", "grange-"):
+            assert gone not in t.plain, (name, gone)
+        return t.plain.splitlines(), t.spans[0].style
+
+    assert tip("alice") == (["● alice = online", "Headscale says its device, 100.64.0.9, is up.",
+                             "A closed lid can still read as online for a long while: headscale is slow to notice one."],
+                            theme.GOOD)
+    assert tip("bob") == (["○ bob = offline",
+                           "Headscale says its device, 100.64.0.8, is gone: laptop off, sidecar stopped, or removed."],
+                          theme.CRIT)
+    rows, colour = tip("zoe")
+    assert rows[0] == "● zoe = online" and colour == theme.GOOD
+    assert rows[-1] == "The name is its device's hostname on headscale: no exchange has yet said who answers there."
+    rows, colour = tip("judy")
+    assert rows[0] == "● judy = last known online" and colour == theme.MUTED and "last discovery" in rows[1]
+    rows, colour = tip("carol")
+    assert rows[0] == "● carol = last known online" and colour == theme.MUTED
+    assert rows[1] == ("Your grange can't ask its sidecar right now, so this is what headscale last said of its "
+                       "device, 100.64.0.7.") and len(rows) == 2
+    rows, colour = tip("dave")
+    assert rows[0] == "○ dave = last known offline" and colour == theme.MUTED
+    rows, colour = tip("frank")
+    assert rows[0] == "· frank = not known" and colour == theme.MUTED and "lists no device for it" in rows[1]
+    assert rows[2] == "The name is the id of a record your grange held; no address is bound to that id now."
+
+    silent = today([Peer(key="alice", name="alice", record=Record(seen_age=3.0, farm_age=8.0, farm_stale=False, agents=2))],
+                   has_tailnet=False)
+    said = stack.tip_for(silent, stack.build(silent), "head:alice").plain.splitlines()
+    assert said[:2] == ["· alice = not known",
+                        "Your grange relays its sidecar through GET /v1/tailnet, which it has not answered."]
+    down = not_running([Peer(key="alice", name="alice")])
+    said = stack.tip_for(down, stack.build(down), "head:alice").plain
+    assert said.startswith("· alice = not known\nYour grange is not running, so nobody says")
+
+
+def test_the_tip_on_your_own_column_head_says_how_you_stand_with_headscale_and_no_more():
+    """It is a tip of the headscale row, so it speaks of headscale only: that this column is your
+    grange, how your sidecar stands with headscale, and what headscale lists to it. Your address
+    and id are on the window's top line; the legend, the source and frolic's long-polls are not
+    this row's to tell."""
+    lid_closed = Peer(key="bob", name="bob", address="100.64.0.8:7789", tailnet=Tailnet(online=False))
+    snap = today([healthy("alice"), lid_closed])
+    snap.me.address, snap.me.longpolls = "100.64.0.5:7789", 2
+    tip = stack.tip_for(snap, stack.build(snap), "head:me")
+    assert tip.plain.splitlines() == ["★ you = your grange",
+                                      "headscale: connected. Your sidecar is logged in and reaches it.",
+                                      "It lists 2 other devices: 1 online, 1 offline."]
+    star = tip.spans[0]
+    assert tip.plain[star.start:star.end] == "★ " and star.style == theme.GOOD, "the star is green"
+
+    def said(snap) -> str:
+        tip = stack.tip_for(snap, stack.build(snap), "head:me").plain
+        assert tip.startswith("★ you = your grange\nheadscale: ")
+        for gone in ("100.64.0.5", "grange-djp3", "Source:", "long-poll", "cursor", "last known  ·"):
+            assert gone not in tip, gone
+        return tip
+
+    snap.sidecar = Sidecar(state="no-control", since=192.0)
+    tip = said(snap)
+    assert "not reachable for 3m12" in tip and "no longer update" in tip and "It last listed 2 other devices" in tip
+    snap.sidecar = Sidecar(state="logged-out", since=120.0)
+    tip = said(snap)
+    assert "logged out for 2m" in tip and "removed on headscale" in tip and "other device" not in tip
+    snap.sidecar = Sidecar(state="no-socket", since=40.0)
+    tip = said(snap)
+    assert "not known. Your grange can't reach its sidecar for 40s" in tip and "other device" not in tip
+    snap.sidecar = Sidecar(state="ok", since=900.0, stale=True)
+    assert "last known connected. Nothing new of your sidecar" in said(snap)
+    snap.sidecar = Sidecar()
+    assert "has not asked its sidecar yet, or runs with none" in said(snap)
+
+    alone = today([])
+    assert "It lists no other device." in said(alone)
+    one = today([healthy("alice")])
+    assert "It lists 1 other device: 1 online, 0 offline." in said(one)
+    silent = today([healthy("alice")], has_tailnet=False)
+    silent.sidecar = Sidecar()
+    assert "not known. Your grange relays its sidecar through GET /v1/tailnet, which it has not answered." in said(silent)
+    assert said(not_running([])).endswith("headscale: not known. Your grange is not running.")
+
+
 def test_without_the_tailnet_route_the_sidecars_rows_are_not_known_and_break_nothing():
     """A grange older than GET /v1/tailnet says nothing of its sidecar, and nobody else is
     asked. The headscale and tailnet rows read as not known; they are never drawn as down."""
@@ -541,7 +654,7 @@ def test_what_a_grange_that_answered_does_not_have_is_not_blamed_on_a_route():
     assert detail["tailnet"] == "no device: your sidecar lists none for it"
     assert frank.at("gossip").lines[0] == ("fit", "none", "—") and frank.at("gossip").ghost
     assert frank.at("tailnet").lines[0][1] == "no device" and frank.at("tailnet").ghost
-    assert "named by the id of a record your grange held" in said[1] and "lists no device for it" in said[1]
+    assert "The name is the id of a record your grange held" in said[1] and "lists no device for it" in said[1]
     assert "no address is known for this grange now" in said[3]
     assert stack.LAYERS[frank.brk] == "record" and frank.verdict == "expired", "what it breaks at is unchanged"
 

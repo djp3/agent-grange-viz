@@ -777,7 +777,6 @@ LEGEND = {   # what the marks in each row mean, for the end of every tip in that
                 ("· ", MUTED), ("not known  ", INK2), ("yellow: ", MUTED), ("yours to fix", WAITING)),
 }
 SOURCE_TIP = {   # where a cell's data comes from, when its tip does not already say
-    ("head", "me"): "Source: your grange's GET /health and /version; the top line shows the same.",
     ("gossip", "peer"): f"Source: the grange's gossip core, per address: last exchange, status, sent and received "
                         f"counts, its place in the live set ({MESH}).",
     ("gossip", "me"): f"Source: GET /health (last_gossip_age_s, rejected); sent counts from {MESH}.",
@@ -795,6 +794,52 @@ NO_TAILNET_TIP = (f"Not known: this comes from {TAILNET}, through which a grange
 STOPPED_TIP = ("Not known: your grange is not running. Its image is out of date, so it answers 503 to every "
                "request and gossips with nobody (R5.16). What it held before is not shown, because nothing keeps "
                "it up. cd docker && make update, in agent-grange, starts it again.")
+
+
+def _listed(snap: Snapshot) -> str:
+    """The other devices headscale lists to your sidecar, and how it marks them."""
+    known = [p.tailnet for p in snap.peers if p.tailnet is not None and not p.tailnet.hint_only]
+    if not known:
+        return "no other device"
+    marks = [f"{sum(t.online is True for t in known)} online", f"{sum(t.online is False for t in known)} offline"]
+    unsaid = sum(t.online is None for t in known)
+    return (f"{len(known)} other device{'' if len(known) == 1 else 's'}: "
+            + ", ".join(marks + ([f"{unsaid} not known"] if unsaid else [])))
+
+
+def _headscale_you(snap: Snapshot) -> list:
+    """How your sidecar stands with headscale, for the tip on your own column's head: rows of
+    (text, style) parts. It is all the tip says after its first row."""
+    sc = snap.sidecar
+    since = age(sc.since) if sc.since is not None else "a while"
+    word = {"ok": "connected", "no-control": "not reachable", "logged-out": "logged out"}
+    lead = ("headscale: ", INK2)
+
+    def unknown(why: str) -> list:
+        return [(lead, ("not known", INK), (f". {why}", INK2))]
+
+    if snap.refusing:
+        return unknown("Your grange is not running.")
+    if not snap.has_tailnet:
+        return unknown(f"Your grange relays its sidecar through {TAILNET}, which it has not answered.")
+    if sc.stale:                                       # no word of it for some rounds: nothing here is "now"
+        was = f"last known {word[sc.state]}" if sc.state in word else "not known"
+        return [(lead, (was, INK), (". Nothing new of your sidecar has reached the viewer lately.", INK2))]
+    if sc.state == "ok":
+        return [(lead, ("connected", INK), (". Your sidecar is logged in and reaches it.", INK2)),
+                ((f"It lists {_listed(snap)}.", INK2),)]
+    if sc.state == "no-control":
+        return [(lead, ("not reachable", WARN), (f" for {since}.", INK2)),
+                (("The online marks in this row are from before that and no longer update. Tunnels already up "
+                  "keep working; nobody new can join.", INK2),),
+                ((f"It last listed {_listed(snap)}.", MUTED),)]
+    if sc.state == "logged-out":
+        return [(lead, ("logged out", CRIT), (f" for {since}. Your sidecar has no place on the tailnet.", INK2)),
+                (("Was the node removed on headscale? Ask the admin, then make up.", MUTED),)]
+    if sc.state == "no-socket":
+        return unknown(f"Your grange can't reach its sidecar for {since}, so nothing says how it stands with "
+                       f"headscale.")
+    return unknown("Your grange has not asked its sidecar yet, or runs with none.")
 
 
 def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
@@ -816,8 +861,6 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
     if key == "layer:headscale":
         line(("headscale", f"bold {INK}"), (" · who headscale says is on the tailnet", INK2))
         line(*LEGEND["head"])
-        line((f"Source: the online hint in your sidecar's status, {via(snap)}. The grange reads its sidecar when "
-              "the viewer asks, at most every 2 s. Headscale is slow to notice a closed lid.", MUTED))
         if not snap.has_tailnet and not stopped:
             line((NO_TAILNET_TIP, MUTED))
         line(("The name is the grange id from the last good exchange with that address (R6.19); until there is "
@@ -890,47 +933,55 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
             line(("every layer holds", INK2))
         line(("Source: worked out by this app from the rows above.", MUTED))
         line(*LEGEND["verdict"])
-    elif kind == "head" and which == "me":
-        line(("★ you", f"bold {INK}"), (f" · {me.address or 'address not known'} · grange-{me.gid}", INK2))
-        line((f"This {desktop.current().computer}'s grange; its tailnet address is the sidecar's.", INK2))
-        if me.longpolls is not None:
-            line(("frolic: ", MUTED), (f"{me.longpolls} long-poll(s) held open on /v1/agents", INK2),
-                 (f" · cursor {me.cursor}", MUTED))
-    elif kind == "head" and p is not None:
+    elif kind == "head" and which == "me":             # this row is headscale's: nothing else is said here
+        line(("★ ", GOOD), ("you", f"bold {INK}"), (" = your grange", INK2))
+        for parts in _headscale_you(snap):
+            line(*parts)
+        return t
+    elif kind == "head" and p is not None:             # headscale's row too: its word on this device, no more
         tn = p.tailnet
-        line((col.name, f"bold {INK}"), (" · " + " · ".join(x for x in (p.address, p.hostname) if x), INK2))
+        device = f", {p.address.rsplit(':', 1)[0]}," if p.address else ""
+        mark = (("· ", MUTED) if col.online is None else
+                ("● " if col.online else "○ ", MUTED if col.stale else GOOD if col.online else CRIT))
+        word = "online" if col.online else "offline"
+
+        def means(what: str) -> None:                  # the head's own mark, in its colour, and what it says
+            line(mark, (col.name, f"bold {INK}"), (f" = {what}", INK2))
+
         if tn is None:
-            line(("· ", MUTED), ("not known", INK),
-                 (" — your grange is not running, so nobody says whether it is online" if stopped else
-                  " — your sidecar lists no device for it, so nobody says whether it is online" if snap.has_tailnet
-                  else f" — {TAILNET} has not answered, so nobody has said whether it is online", INK2))
+            means("not known")
+            line(("Your grange is not running, so nobody says whether its device is online." if stopped else
+                  "Your sidecar lists no device for it, so headscale says nothing of it here." if snap.has_tailnet
+                  else f"Your grange relays its sidecar through {TAILNET}, which it has not answered.", INK2))
+        elif tn.online is None:
+            means("not known")
+            line((f"Your sidecar lists its device{device} and does not say whether it is online.", INK2))
         elif tn.hint_only:
-            line(("● " if tn.online else "○ ", MUTED), ("last known: ", INK2), ("online" if tn.online else "offline", INK),
-                 (" — the hint of your grange's last discovery (it looks every 30 s). No device is known at this "
-                  "address now, so nothing fresher says", INK2))
+            means(f"last known {word}")
+            line(("That is the hint of your grange's last discovery (it looks every 30 s). No device is known at "
+                  "this address now, so nothing fresher says.", INK2))
         elif tn.stale:
-            line(("● ", MUTED), ("last known: ", INK2), ("online" if tn.online else "offline", INK),
-                 (" — your grange can't ask its sidecar right now, so this is what it said last", INK2))
+            means(f"last known {word}")
+            line((f"Your grange can't ask its sidecar right now, so this is what headscale last said of its "
+                  f"device{device.rstrip(',')}.", INK2))
         elif tn.online:
-            line(("● ", GOOD), ("online", INK), (" — headscale says the device is up", INK2))
+            means("online")
+            line((f"Headscale says its device{device} is up.", INK2))
+            line(("A closed lid can still read as online for a long while: headscale is slow to notice one.", MUTED))
         else:
-            line(("○ ", CRIT), ("offline", INK), (" — headscale says the device is gone (laptop off, sidecar "
-                                                  "stopped, or removed)", INK2))
-        if p.bound is True:
-            line(("bound", INK2), (f": its exchanges say it is {p.name} (R6.19)", MUTED))
-        elif p.bound is False:
-            line(("not bound yet", INK2), (": no good exchange has named it; the name is its sidecar's hostname", MUTED))
-        elif stopped:
-            line(("named by its sidecar's hostname", INK2),
-                 ("; your grange is not running, so it cannot say who answers there", MUTED))
-        elif snap.has_mesh:                            # in the forget map, and bound to no address
-            line(("named by the id of a record your grange held", INK2),
-                 ("; no address is bound to that id now", MUTED))
-        else:
-            line(("named by its sidecar's hostname and its record's id", INK2),
-                 (f"; whether an exchange has named who answers there is in {MESH}, which this grange has not "
-                  f"answered", MUTED))
-        line((f"Source: your sidecar's status (Online, HostName), {via(snap)}.", MUTED))
+            means("offline")
+            line((f"Headscale says its device{device} is gone: laptop off, sidecar stopped, or removed.", INK2))
+        if p.bound is False:                           # a name no exchange gave is headscale's, or a record's
+            line(("The name is its device's hostname on headscale: no exchange has yet said who answers there.", MUTED))
+        elif p.bound is None and stopped:
+            line(("The name is its device's hostname on headscale; your grange is not running, so it cannot say "
+                  "who answers there.", MUTED))
+        elif p.bound is None and snap.has_mesh:        # in the forget map, and bound to no address
+            line(("The name is the id of a record your grange held; no address is bound to that id now.", MUTED))
+        elif p.bound is None:
+            line((f"The name is its device's hostname, or its record's id. Whether an exchange has named who "
+                  f"answers there is in {MESH}, which this grange has not answered.", MUTED))
+        return t
     elif kind == "tailnet" and which == "me":
         since = age(sc.since) if sc.since is not None else "a while"
         text = {"ok": (("★ ", GOOD), ("ok", INK), (" — your sidecar answers and reports no health warnings", INK2)),
@@ -1110,7 +1161,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
     else:
         return None
 
-    if kind in ("head", "tailnet", "gossip", "record", "farm"):
+    if kind in ("tailnet", "gossip", "record", "farm"):  # a head's tip ends where it ends: it returned above
         line(*LEGEND[kind])
         src = SOURCE_TIP.get((kind, "me" if which == "me" else "peer"))
         if src and not (stopped and kind in ("gossip", "record", "farm")):

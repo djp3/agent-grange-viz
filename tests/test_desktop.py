@@ -93,7 +93,7 @@ def test_the_screen_calls_the_computer_what_it_is(monkeypatch, kind, named):
     monkeypatch.setattr(desktop, "current", kind)
     snap = today([healthy("alice")])
     columns = stack.build(snap, False)
-    said = " ".join(stack.tip_for(snap, columns, key).plain for key in ("head:me", "layer:farm"))
+    said = " ".join(stack.tip_for(snap, columns, key).plain for key in ("farm:me", "layer:farm"))
     said += stack.detail(columns[0]).plain
     assert f"his {named}" in said and (named == "Mac" or "Mac" not in said)
 
