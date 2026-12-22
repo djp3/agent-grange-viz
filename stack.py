@@ -47,14 +47,6 @@ LAYERS = ("tailnet", "gossip", "record", "farm")
 MAX_LINES = {"tailnet": 2, "gossip": 2, "record": 2, "farm": 2}   # rows a layer needs at most
 SOURCE = {"tailnet": "sidecar", "gossip": ":7789", "record": "", "farm": ""}   # under the row's name
 ROLE_ORDER = {"you": 0, "successor": 1, "neighbour": 2, "pool": 3, "outside": 4, "": 5}
-ROLE_TIP = {"successor": ("ring successor", "the next live address after yours in sorted order (R6.10); "
-                                             "your changes are pushed to it, and its edge keeps the ring whole"),
-            "neighbour": ("neighbor", "one of four picked by a hash of your id and its address (R6.10); "
-                                      "your changes are pushed to it at once (R6.11)"),
-            "pool": ("repair pool", "live but not a neighbor; every 3 s one of these gets a repair exchange, "
-                                    "which carries heartbeats and anything a push missed (R6.13)"),
-            "outside": ("outside the live set", "a failed mark, or no record and headscale says offline; "
-                                                "only the probe tries it, every 30 s (R6.10, R6.20)")}
 TONE = {"ok": GOOD, "warn": WARN, "bad": CRIT, "none": MUTED, "you": WAITING}
 MARK = {"ok": "●", "warn": "◐", "bad": "✗", "none": "○", "you": "✗"}
 GUTTER = 11
@@ -773,9 +765,6 @@ LEGEND = {   # what the marks in each row mean, for the end of every tip in that
                 ("· ", MUTED), ("not known  ", INK2), ("yellow: ", MUTED), ("yours to fix", WAITING)),
 }
 SOURCE_TIP = {   # where a cell's data comes from, when its tip does not already say
-    ("gossip", "peer"): f"Source: the grange's gossip core, per address: last exchange, status, sent and received "
-                        f"counts, its place in the live set ({MESH}).",
-    ("gossip", "me"): f"Source: GET /health (last_gossip_age_s, rejected); sent counts from {MESH}.",
     ("record", "peer"): f"Source: the grange's Store: seen_age_s from GET /v1/agents; rev, counter and incarnation "
                         f"from {MESH}.",
     ("record", "me"): f"Source: GET /health (incarnation, duplicate_id); rev and counter from {MESH}.",
@@ -790,6 +779,22 @@ NO_TAILNET_TIP = (f"Not known: this comes from {TAILNET}, through which a grange
 STOPPED_TIP = ("Not known: your grange is not running. Its image is out of date, so it answers 503 to every "
                "request and gossips with nobody (R5.16). What it held before is not shown, because nothing keeps "
                "it up. cd docker && make update, in agent-grange, starts it again.")
+
+
+REFUSED = {"proto": "of another protocol version", "group": "from another group",
+           "identity": "not tagged as a grange", "overflow": "over the size limits"}
+
+
+def _ago(seconds: float) -> str:
+    """How long ago, as a tip's first row says it."""
+    return "just now" if seconds < 1 else f"{age(seconds)} ago"
+
+
+def _refused(rejected: dict) -> str:
+    """The requests this grange refused, by reason, the reasons with none left out. A reason
+    this viewer has no words for is given by the grange's own name for it."""
+    said = [f"{n} {REFUSED.get(why, why)}" for why, n in sorted(rejected.items()) if n]
+    return " · ".join(said) or "none"
 
 
 def _listed(snap: Snapshot) -> str:
@@ -870,13 +875,12 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         if not snap.has_tailnet and not stopped:
             line((NO_TAILNET_TIP, MUTED))
     elif key == "layer:gossip":
-        line(("gossip", f"bold {INK}"), (" · this grange's exchanges with each address, port 7789", INK2))
+        line(("gossip", f"bold {INK}"), (" · your grange's exchanges with each teammate's", INK2))
         line(*LEGEND["gossip"])
-        line(("first line   ● how long since the last good exchange; ✗ why the last one failed and how long ago "
-              "(t/o timed out, 409 another group or protocol, 503 image out of date, 403 not a tagged grange)", INK2))
-        line(("second line  exchanges sent ↑ and received ↓, pushes, repairs and probes together", INK2))
-        line(("Each address's place in the protocol (ring successor, neighbor, repair pool, outside) is in its "
-              "cell's tip.", MUTED))
+        line(("first line   ● time since the last good exchange · ✗ why the last one failed, and how long ago", INK2))
+        line(("second line  exchanges sent ↑ and received ↓", INK2))
+        line(("Your own column: time since your last good exchange with anyone, and how many requests your grange "
+              "refused", MUTED))
         if stopped:
             line((STOPPED_TIP, MUTED))
         elif not snap.has_mesh:
@@ -1058,52 +1062,86 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
                 line(("No WireGuard handshake yet.", INK2))
             line((f"{size(tn.tx)} sent · {size(tn.rx)} received so far", MUTED))
         return t
-    elif stopped and kind in ("gossip", "record", "farm") and col is not None:
-        line((col.label, f"bold {INK}"), (f" · {kind}", INK2))
-        if which == "me" and kind == "gossip":
+    elif stopped and kind == "gossip" and col is not None:    # it gossips with nobody, and says nothing of before
+        if which == "me":
             since = f" for {age(me.stale_for)}" if me.stale_for is not None else ""
-            line(("✗ ", WAITING), ("stopped", INK), (f"{since}: built from {me.built or '?'}, the tag is at "
-                                                      f"{me.tag_commit or '?'}", INK2))
-        line((STOPPED_TIP, INK2))
-    elif kind == "gossip" and which == "me":
-        line(("you", f"bold {INK}"), (f" · gossip on {me.address or 'the tailnet'}", INK2))
-        line(("last good exchange, either direction: ", INK2),
-             (f"{age(me.last_gossip_age)} ago" if me.last_gossip_age is not None else "never", INK))
-        if me.sent is not None:
-            line(("sent: ", INK2), (counts(me.sent), INK))
-        line(("refused here: ", INK2), (counts(me.rejected), INK), ("  (/health rejected)", MUTED))
-        found = f" of {me.peers_discovered} found" if me.peers_discovered is not None else ""
-        if me.peers_live is not None:
-            line(((f"{me.neighbours} neighbors · " if me.neighbours is not None else "")
-                  + f"{me.peers_live} live{found}", MUTED))
-    elif kind == "gossip" and p is not None:
-        g = p.gossip
-        line((col.name, f"bold {INK}"), (f" · {p.address}" if p.address else "", INK2))
-        if g is None and not snap.has_mesh:
-            line((NO_MESH_TIP, INK2))
-        elif g is None and not p.address:              # the grange answered: it is in the forget map only
-            line(("· ", MUTED), ("none", INK),
-                 (" — no address is known for this grange now, so yours has nobody to exchange with under this "
-                  "name. Its record is gone: the record row says how", INK2))
-        elif g is None:                                # the sidecar lists the device; discovery has yet to
-            line(("· ", MUTED), ("none yet", INK),
-                 (" — your grange has not discovered this address. It looks at its sidecar's list every 30 s, "
-                  "and exchanges begin after that", INK2))
+            line(("✗ ", WAITING), ("you", f"bold {INK}"), (f" = stopped{since}", INK2))
+            line((f"Your grange is not running: its image is out of date (built from {me.built or '?'}, the tag is at "
+                  f"{me.tag_commit or '?'}), so it answers 503 to every request and gossips with nobody.", INK2))
         else:
-            role, why = ROLE_TIP.get(g.role, (g.role, ""))
-            line((role, f"bold {INK}"), (f" — {why}", INK2))
-            if g.last_ok_age is not None:
-                line(("last good  ", MUTED), (f"{age(g.last_ok_age)} ago", INK))
-            if g.last_fail_age is not None:
-                code = "timed out" if g.last_status is None else str(g.last_status)
-                line(("last fail  ", MUTED), (f"{age(g.last_fail_age)} ago", INK),
-                     (f" ({code}{': ' + g.last_note if g.last_note else ''}) · {g.fails} failure(s) in all", MUTED))
-            if g.failed:
-                line(("marked failed", f"bold {INK}"), (": out of the live set until an exchange succeeds or "
-                                                        "discovery says it is online (R6.20)", INK2))
-            line(("sent ↑     ", MUTED), (counts(g.sent), INK))
-            line(("received ↓ ", MUTED), (counts(g.recv), INK))
-            line(("bytes      ", MUTED), (f"out {size(g.bytes_out)} · in {size(g.bytes_in)}", INK))
+            line(("· ", MUTED), (col.name, f"bold {INK}"), (" = not known", INK2))
+            line(("Your grange is not running: its image is out of date, so it answers 503 to every request and "
+                  "gossips with nobody. What it held before is not shown, because nothing keeps it up.", INK2))
+        line(("cd docker && make update, in agent-grange, starts it again.", MUTED))
+        return t
+    elif stopped and kind in ("record", "farm") and col is not None:
+        line((col.label, f"bold {INK}"), (f" · {kind}", INK2))
+        line((STOPPED_TIP, INK2))
+    elif kind == "gossip" and which == "me":           # your grange's exchanges with everyone, and what it refused
+        last, alone = me.last_gossip_age, me.peers_discovered == 0 and not snap.peers
+
+        def you(mark: tuple, what: str) -> None:
+            line(mark, ("you", f"bold {INK}"), (f" = {what}", INK2))
+
+        if not alone and last is None:                 # the same reading as the cell's: _me
+            you(("✗ ", WAITING), "no good exchange yet")
+        elif not alone and last > 30:
+            you(("✗ ", WAITING), f"no good exchange for {age(last)}")
+        elif last is None:
+            you(("○ ", MUTED), "alone")
+        else:
+            you(("● ", GOOD), "last good exchange " + _ago(last))
+        if alone:
+            line(("No other grange has been found, so there is nobody to exchange with.", INK2))
+        elif me.peers_live is not None:
+            found = me.peers_discovered if me.peers_discovered is not None else len(snap.peers)
+            line((f"{me.peers_live} of {found} teammates' granges {'is' if me.peers_live == 1 else 'are'} live"
+                  + ("" if me.neighbours is None else
+                     f" · {me.neighbours} neighbor{'' if me.neighbours == 1 else 's'}"), INK2))
+        if me.sent is not None:
+            line(("Sent: ", MUTED), (counts(me.sent), INK2))
+        line(("Refused here: ", MUTED), (_refused(me.rejected), INK2))
+        return t
+    elif kind == "gossip" and p is not None:           # the cell's mark and what it says, then the ledger
+        g = p.gossip
+        dot = ("· ", MUTED)
+
+        def means(mark: tuple, what: str, more: str = "") -> None:
+            line(mark, (col.name, f"bold {INK}"), (f" = {what}", INK2))
+            if more:
+                line((more, INK2))
+
+        if g is None and not snap.has_mesh:
+            means(dot, "not known", f"This comes from {MESH}, which your grange has not answered. The viewer asks "
+                                    f"again every minute.")
+        elif g is None and not p.address:              # the grange answered: it is in the forget map only
+            means(dot, "none", "No address is known for this grange now, so yours has nobody to exchange with under "
+                               "this name.")
+        elif g is None:                                # the sidecar lists the device; discovery has yet to
+            means(dot, "none yet", "Your grange has not discovered this address. It looks at its sidecar's list "
+                                   "every 30 s, and exchanges begin after that.")
+        else:
+            why = "timed out" if g.last_status is None else f"refused ({g.last_status})"
+            fails = f"{g.fails} failure{'' if g.fails == 1 else 's'} in all"
+            if g.failing:
+                when = f", {_ago(g.last_fail_age)}" if g.last_fail_age is not None else ""
+                means(("✗ ", CRIT), f"failing: {why}{when}",
+                      f"It said: {g.last_note}" if g.last_status is not None and g.last_note else "")
+                line(((f"Last good exchange {age(g.last_ok_age)} ago" if g.last_ok_age is not None else
+                       "No good exchange yet") + f" · {fails}", INK2))
+            elif g.last_ok_age is not None:
+                means(("● ", GOOD), f"last exchange good, {_ago(g.last_ok_age)}")
+                if g.last_fail_age is not None:
+                    said = f" ({g.last_note})" if g.last_status is not None and g.last_note else ""
+                    line((f"Last failure {age(g.last_fail_age)} ago: {why}{said} · {fails}", INK2))
+            else:
+                means(("○ ", MUTED), "never tried", "Your grange has sent it nothing yet.")
+            if p.bound is False:
+                line(("No exchange has yet named who answers at this address.", MUTED))
+            line(("Sent ↑      ", MUTED), (counts(g.sent), INK2))
+            line(("Received ↓  ", MUTED), (counts(g.recv), INK2))
+            line(("Bytes       ", MUTED), (f"{size(g.bytes_out)} out · {size(g.bytes_in)} in", INK2))
+        return t
     elif kind == "record" and which == "me":
         line(("your record", f"bold {INK}"), (" · what your grange publishes about itself", INK2))
         if me.rev is not None:
@@ -1167,10 +1205,10 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
     else:
         return None
 
-    if kind in ("gossip", "record", "farm"):           # the two rows above end their own tips: they returned
+    if kind in ("record", "farm"):                     # the three rows above end their own tips: they returned
         line(*LEGEND[kind])
         src = SOURCE_TIP.get((kind, "me" if which == "me" else "peer"))
-        if src and not (stopped and kind in ("gossip", "record", "farm")):
+        if src and not stopped:
             line((src, MUTED))
         if col is not None and col.brk is not None and kind in LAYERS and LAYERS.index(kind) > col.brk:
             line(("Greyed: this column already breaks at ", MUTED), (LAYERS[col.brk], INK2),

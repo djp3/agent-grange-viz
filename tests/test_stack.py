@@ -372,6 +372,91 @@ def test_the_tip_on_the_headscale_rows_name_does_not_say_where_the_row_comes_fro
     assert "GET /v1/tailnet" in stack.tip_for(quiet, stack.build(quiet), "layer:headscale").plain
 
 
+def test_the_gossip_rows_tips_give_the_cells_mark_then_the_ledger():
+    """The cell's own mark in its colour and what it says, then the exchanges with that address.
+    No legend in a cell's tip, no line of where the data comes from, no place in the protocol,
+    no rule numbers, and no word that the column breaks higher up."""
+    good = healthy("alice", bound=True, gossip=Gossip(
+        role="successor", last_ok_age=0.3, last_fail_age=1588.0, last_note="timeout", fails=33140,
+        sent={"push": 3044, "repair": 90428, "probe": 26807}, recv={"push": 2357, "repair": 84201},
+        bytes_out=32_000_000, bytes_in=32_400_000))
+    down = Peer(key="bob", name="bob", address="100.64.0.8:7789", bound=True, tailnet=Tailnet(online=False),
+                record=Record(seen_age=3.0, farm_age=8.0, farm_stale=False, agents=2),
+                gossip=Gossip(role="outside", failed=True, last_ok_age=529500.0, last_fail_age=136.0, fails=1,
+                              sent={"probe": 5}, recv={}))
+    refused = Peer(key="judy", name="judy", address="100.64.0.14:7789", bound=False, tailnet=Tailnet(online=True, path="direct"),
+                   gossip=Gossip(role="outside", last_fail_age=120.0, last_status=409,
+                                 last_note="group 'default' is not 'proto-judy'", fails=9, sent={"probe": 9}))
+    untried = Peer(key="dave", name="dave", address="100.64.0.4:7789", bound=False, tailnet=Tailnet(online=True),
+                   gossip=Gossip(role="pool"))
+    zoe = Peer(key="zoe", name="zoe", address="100.64.0.20:7789", bound=False, tailnet=Tailnet(online=True, path="direct"))
+    frank = Peer(key="frank", name="frank", gone=Gone("expired", 19.0, 581.0))
+    snap = today([good, down, refused, untried, zoe, frank], has_mesh=True)
+    snap.me.sent, snap.me.neighbours, snap.me.last_gossip_age = {"push": 6271, "repair": 264134, "probe": 148009}, 1, 0.2
+    snap.me.peers_live, snap.me.peers_discovered = 1, 5
+    cols = stack.build(snap)
+
+    def tip(name: str, of=None):
+        t = stack.tip_for(of or snap, cols if of is None else stack.build(of),
+                          f"gossip:{name if name == 'me' else col(cols, name).key}")
+        for gone in ("Source:", "last exchange good  ✗", "R6.", "R5.", "successor", "live set", "repair pool",
+                     "consequence", "breaks at", "100.64."):
+            assert gone not in t.plain, (name, gone)
+        return t.plain.splitlines(), t.spans[0].style
+
+    assert tip("alice") == (["● alice = last exchange good, just now",
+                             "Last failure 26m28 ago: timed out · 33140 failures in all",
+                             "Sent ↑      probe 26807 · push 3044 · repair 90428",
+                             "Received ↓  push 2357 · repair 84201", "Bytes       32.0M out · 32.4M in"], theme.GOOD)
+    rows, colour = tip("bob")
+    assert rows[:2] == ["✗ bob = failing: timed out, 2m16 ago", "Last good exchange 147h05 ago · 1 failure in all"]
+    assert colour == theme.CRIT and rows[-1].startswith("Bytes") and len(rows) == 5, "greyed, and it does not say so"
+    assert col(cols, "bob").brk is not None and stack.LAYERS[col(cols, "bob").brk] == "tailnet"
+    assert tip("judy")[0][:4] == ["✗ judy = failing: refused (409), 2m00 ago", "It said: group 'default' is not 'proto-judy'",
+                                  "No good exchange yet · 9 failures in all",
+                                  "No exchange has yet named who answers at this address."]
+    assert tip("dave")[0][:3] == ["○ dave = never tried", "Your grange has sent it nothing yet.",
+                                  "No exchange has yet named who answers at this address."]
+    assert tip("zoe") == (["· zoe = none yet", "Your grange has not discovered this address. It looks at its sidecar's "
+                                               "list every 30 s, and exchanges begin after that."], theme.MUTED)
+    assert tip("frank")[0][0] == "· frank = none"
+
+    assert tip("me") == (["● you = last good exchange just now", "1 of 5 teammates' granges is live · 1 neighbor",
+                          "Sent: probe 148009 · push 6271 · repair 264134", "Refused here: none"], theme.GOOD)
+    snap.me.rejected = {"proto": 0, "group": 9, "identity": 1, "overflow": 0, "key": 2}
+    snap.me.last_gossip_age, snap.me.peers_live, snap.me.neighbours = 45.0, 3, 2
+    rows, colour = tip("me")
+    assert rows[:2] == ["✗ you = no good exchange for 45s", "3 of 5 teammates' granges are live · 2 neighbors"]
+    assert colour == theme.WAITING and rows[-1] == "Refused here: 9 from another group · 1 not tagged as a grange · 2 key"
+    snap.me.last_gossip_age = None
+    assert tip("me")[0][0] == "✗ you = no good exchange yet"
+    alone = today([], has_mesh=True)
+    alone.me.last_gossip_age, alone.me.peers_discovered = None, 0
+    said = stack.tip_for(alone, stack.build(alone), "gossip:me")
+    assert said.plain.splitlines()[:2] == ["○ you = alone", "No other grange has been found, so there is nobody to exchange with."]
+    assert said.spans[0].style == theme.MUTED
+
+    quiet = today([healthy("alice")])                                     # a grange older than the mesh route
+    said = stack.tip_for(quiet, stack.build(quiet), f"gossip:{col(stack.build(quiet), 'alice').key}").plain
+    assert said == ("· alice = not known\nThis comes from GET /v1/mesh, which your grange has not answered. The viewer "
+                    "asks again every minute.")
+    down = not_running([device("lightsail-test")])
+    cols_down = stack.build(down)
+    mine = stack.tip_for(down, cols_down, "gossip:me").plain.splitlines()
+    assert mine[0] == "✗ you = stopped for 2h13" and "built from 3f4d4a6, the tag is at 4fc66bd" in mine[1]
+    assert mine[-1] == "cd docker && make update, in agent-grange, starts it again."
+    theirs = stack.tip_for(down, cols_down, f"gossip:{col(cols_down, 'lightsail-test').key}").plain
+    assert theirs.startswith("· lightsail-test = not known\nYour grange is not running") and "503" in theirs
+
+    name = stack.tip_for(snap, cols, "layer:gossip").plain.splitlines()
+    assert name == ["gossip · your grange's exchanges with each teammate's",
+                    "● last exchange good  ✗ failing  ○ never tried  · not known",
+                    "first line   ● time since the last good exchange · ✗ why the last one failed, and how long ago",
+                    "second line  exchanges sent ↑ and received ↓",
+                    "Your own column: time since your last good exchange with anyone, and how many requests your "
+                    "grange refused"]
+
+
 def test_the_tailnet_rows_tips_give_the_cells_mark_then_the_path_and_its_numbers():
     """As in the row above: the cell's own mark in its colour and what it says, then what is known
     of the path. No legend in a cell's tip, no line of where the data comes from, and nothing of
@@ -716,7 +801,7 @@ def test_what_a_grange_that_answered_does_not_have_is_not_blamed_on_a_route():
     assert frank.at("gossip").lines[0] == ("fit", "none", "—") and frank.at("gossip").ghost
     assert frank.at("tailnet").lines[0][1] == "no device" and frank.at("tailnet").ghost
     assert "The name is the id of a record your grange held" in said[1] and "lists no device for it" in said[1]
-    assert "no address is known for this grange now" in said[3]
+    assert said[3].startswith("· frank = none\nNo address is known for this grange now")
     assert stack.LAYERS[frank.brk] == "record" and frank.verdict == "expired", "what it breaks at is unchanged"
 
     zoe = col(cols, "zoe")                               # a device the grange's next discovery has yet to find
