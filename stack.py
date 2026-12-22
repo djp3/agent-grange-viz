@@ -124,11 +124,6 @@ def agents(n: int) -> tuple:
     return ("fit", f"{n} agent" + ("" if n == 1 else "s"), f"{n} agt" + ("" if n == 1 else "s"), f"{n} ag")
 
 
-def via(snap: Snapshot) -> str:
-    """How the sidecar's answers reach the viewer: through the grange, and no other way."""
-    return f"relayed by your grange ({TAILNET})"
-
-
 def _unknown() -> Cell:
     return Cell("none", [UNKNOWN, ""], glyph="·", ghost=True)
 
@@ -764,8 +759,9 @@ LEGEND = {   # what the marks in each row mean, for the end of every tip in that
     "head": (("★ ", GOOD), ("you  ", INK2), ("● ", GOOD), ("online  ", INK2), ("○ ", CRIT), ("offline  ", INK2),
              ("● ", MUTED), ("last known  ", INK2), ("· ", MUTED), ("not known", INK2)),
     "tailnet": (("● ", GOOD), ("direct  ", INK2), ("○ ", GOOD), ("relayed  ", INK2), ("✗ ", CRIT), ("no path  ", INK2),
-                ("· ", MUTED), ("stale or not known  ", INK2), ("you: ", MUTED), ("★ ", GOOD), ("ok ", INK2),
-                ("◐ ", WARN), ("no control ", INK2), ("✗ ", CRIT), ("no socket", INK2)),
+                ("· ", MUTED), ("not known", INK2)),
+    "sidecar": (("★ ", GOOD), ("ok  ", INK2), ("◐ ", WARN), ("no control  ", INK2), ("✗ ", CRIT),
+                ("no socket or logged out", INK2)),
     "gossip": (("● ", GOOD), ("last exchange good  ", INK2), ("✗ ", CRIT), ("failing  ", INK2), ("○ ", MUTED),
                ("never tried  ", INK2), ("· ", MUTED), ("not known", INK2)),
     "record": (("● ", GOOD), ("seen < 20 s  ", INK2), ("◐ ", WARN), ("20–45 s  ", INK2), ("✗ ", CRIT),
@@ -866,14 +862,11 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         line(("The name is the grange id from the last good exchange with that address (R6.19); until there is "
               "one, the sidecar's hostname grange-<id>.", MUTED))
     elif key == "layer:tailnet":
-        line(("tailnet", f"bold {INK}"), (" · the WireGuard path to each teammate, from your sidecar", INK2))
+        line(("tailnet", f"bold {INK}"), (" · the path from your sidecar to each teammate's", INK2))
         line(*LEGEND["tailnet"])
-        line(("first line   round trip of the last ping that came back, in whole ms; your grange sends one a "
-              "second for this viewer, to each device in turn", INK2))
-        line(("second line  seconds since the last WireGuard handshake (>999s past that; the exact number is in "
-              "the cell's tip): a link carrying traffic re-keys about every 120 s, so a busy one stays under "
-              "~180 s", INK2))
-        line(("Your column is your own sidecar.", MUTED))
+        line(("first line   round trip of the last ping that came back", INK2))
+        line(("second line  seconds since the last WireGuard handshake", INK2))
+        line(("Your own column shows your sidecar: ", MUTED), *LEGEND["sidecar"])
         if not snap.has_tailnet and not stopped:
             line((NO_TAILNET_TIP, MUTED))
     elif key == "layer:gossip":
@@ -982,76 +975,89 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
             line((f"The name is its device's hostname, or its record's id. Whether an exchange has named who "
                   f"answers there is in {MESH}, which this grange has not answered.", MUTED))
         return t
-    elif kind == "tailnet" and which == "me":
+    elif kind == "tailnet" and which == "me":          # your own sidecar: the cell's mark, and what it means here
         since = age(sc.since) if sc.since is not None else "a while"
-        text = {"ok": (("★ ", GOOD), ("ok", INK), (" — your sidecar answers and reports no health warnings", INK2)),
-                "no-control": (("◐ ", WARN), ("no control", INK), (f" for {since} — tailscaled can't reach headscale; "
-                                                                   "tunnels already up keep working", INK2)),
-                "no-socket": (("✗ ", CRIT), ("no socket", INK), (f" for {since} — the grange can't reach tailscaled's "
-                                                                 "LocalAPI: no discovery, no whois", INK2)),
-                "logged-out": (("✗ ", CRIT), ("logged out", INK), (f" for {since} — no tailnet at all", INK2)),
-                "unknown": (("· ", MUTED), ("not known", INK),
-                            (" — your grange has not asked its sidecar yet, or runs with none" if snap.has_tailnet
-                             else " — your grange is not running" if stopped
-                             else f" — {TAILNET} has not answered", INK2))}
-        line(("your sidecar", f"bold {INK}"),
-             (f" · home DERP '{sc.home_derp}'" + (f" (region {sc.home_region})" if sc.home_region is not None else "")
-              if sc.home_derp else "", INK2))
+
+        def you(mark: tuple, what: str, more: str) -> None:
+            line(mark, ("you", f"bold {INK}"), (f" = {what}", INK2))
+            line((more, INK2))
+
         if sc.stale:                                   # no word of it for some rounds: nothing below is "now"
-            line(("· ", MUTED), ("stale", INK),
-                 (f" — nothing new of your sidecar has reached the viewer lately: your grange has not answered "
-                  f"{TAILNET}, or answers it with a status it read a while ago. It last reported your sidecar as "
-                  f"{SIDECAR_WORD.get(sc.state, (sc.state,))[0]}", INK2))
+            you(("· ", MUTED), "stale",
+                f"Nothing new of your sidecar has reached the viewer lately: your grange has not answered {TAILNET}, "
+                f"or answers it with a status it read a while ago. It last reported your sidecar as "
+                f"{SIDECAR_WORD.get(sc.state, (sc.state,))[0]}.")
+        elif sc.state == "ok":
+            you(("★ ", GOOD), "your sidecar is up",
+                "It answers your grange and reports no warnings." if not sc.health else "It answers your grange.")
+        elif sc.state == "no-control":
+            you(("◐ ", WARN), f"no control for {since}",
+                "Your sidecar can't reach headscale. Tunnels already up keep working.")
+        elif sc.state == "logged-out":
+            you(("✗ ", CRIT), f"logged out for {since}",
+                "Your sidecar has no place on the tailnet, so there is no path to anyone.")
+        elif sc.state == "no-socket":
+            you(("✗ ", CRIT), f"no socket for {since}",
+                "Your grange can't reach its sidecar, so nothing in this row is fresh.")
         else:
-            line(*text.get(sc.state, (("", ""), (sc.state, INK))))
-            if sc.backend:
-                line(("backend: ", MUTED), (sc.backend, INK2))
-            if sc.health:
-                line(("health: ", MUTED), (", ".join(sc.health), INK2))
-        line((f"Source: the sidecar's state as your grange works it out, with its backend state and health "
-              f"warnings, {via(snap)}.", MUTED))
-    elif kind == "tailnet" and p is not None:
+            you(("· ", MUTED), "not known",
+                "Your grange has not asked its sidecar yet, or runs with none." if snap.has_tailnet else
+                "Your grange is not running." if stopped else
+                f"Your grange relays its sidecar through {TAILNET}, which it has not answered.")
+        if not sc.stale:
+            if sc.health:                              # tailscaled's own words
+                line(("It warns: ", MUTED), (" · ".join(sc.health), INK2))
+            said = ([f"Home relay: '{sc.home_derp}'."] if sc.home_derp else []) + \
+                   ([f"Traffic so far: {size(sc.path_bytes.get('direct', 0))} direct, "
+                     f"{size(sc.path_bytes.get('derp', 0))} relayed."] if sc.path_bytes else [])
+            if said and sc.state in ("ok", "no-control"):
+                line((" ".join(said), MUTED))
+        return t
+    elif kind == "tailnet" and p is not None:          # the path to its sidecar: the cell's mark, then its numbers
         tn = p.tailnet
-        line((col.name, f"bold {INK}"), (f" · tailnet {p.address.rsplit(':', 1)[0]}" if p.address else "", INK2))
+        dot = ("· ", MUTED)
+
+        def means(mark: tuple, what: str, more: str) -> None:
+            line(mark, (col.name, f"bold {INK}"), (f" = {what}", INK2))
+            line((more, INK2))
+
         if tn is None:
-            line(("· ", MUTED), ("not known", INK) if stopped or not snap.has_tailnet else ("no device", INK),
-                 (" — your grange is not running" if stopped else
-                  " — your sidecar lists no device for it, so there is no path to show" if snap.has_tailnet
-                  else f" — {TAILNET} has not answered", INK2))
+            means(dot, "not known" if stopped or not snap.has_tailnet else "no device",
+                  "Your grange is not running." if stopped else
+                  "Your sidecar lists no device for it, so there is no path to show." if snap.has_tailnet else
+                  f"Your grange relays its sidecar through {TAILNET}, which it has not answered.")
         elif tn.hint_only:
-            line(("· ", MUTED), ("not known", INK),
-                 (f" — no device is known at this address: your sidecar lists none there now, or your grange has not "
+            means(dot, "not known",
+                  f"No device is known at this address: your sidecar lists none there now, or your grange has not "
                   f"answered {TAILNET}. So there is no path, round trip or handshake to show. Your grange found the "
-                  f"address at its last discovery; nothing here says it has lost its sidecar", INK2))
+                  f"address at its last discovery; nothing here says it has lost its sidecar.")
         else:
             if tn.stale:
-                line(("· ", MUTED), ("stale", INK), (" — your grange can't ask its sidecar right now; these are the "
-                                                     "last values it gave", INK2))
+                means(dot, "stale", "Your grange can't ask its sidecar right now; these are the last values it gave.")
             elif tn.online is False:
-                line(("✗ ", CRIT), ("no path", INK), (" — headscale says the device is offline", INK2))
+                means(("✗ ", CRIT), "no path", "Headscale says its device is offline, so there is no tunnel to it.")
             elif tn.path == "derp":
-                line(("○ ", GOOD), ("relayed", INK), (f" through DERP '{tn.relay or sc.home_derp}': no direct UDP path; "
-                                                      "it works, slower, and the relay carries every byte", INK2))
+                means(("○ ", GOOD), "relayed",
+                      f"No direct path: everything goes through the relay '{tn.relay or sc.home_derp}'.")
             elif tn.path == "peer":
-                line(("○ ", GOOD), ("relayed", INK), (f" through another device ({tn.relay}): no direct UDP path; it "
-                                                      "works, slower, and that device carries every byte", INK2))
+                means(("○ ", GOOD), "relayed", f"No direct path: everything goes through another device ({tn.relay}).")
             elif tn.path == "direct":
-                line(("● ", GOOD), ("direct", INK), (f": UDP straight to its sidecar at {tn.endpoint}", INK2))
+                means(("● ", GOOD), "direct",
+                      "Straight to its sidecar over UDP" + (f", at {tn.endpoint}." if tn.endpoint else "."))
             else:
-                line(("· ", MUTED), ("idle", INK), (" — online, and no WireGuard session to it yet", INK2))
+                means(dot, "idle", "Online, and no tunnel to it has been opened yet.")
             if tn.rtt_ms is not None:
-                line((ms_int(tn.rtt_ms), f"bold {INK}"), (" round trip of the last ping to its sidecar that came back", INK2),
-                     (f", {age(tn.rtt_age)} ago" if tn.rtt_age is not None else "", MUTED))
+                when = "" if tn.rtt_age is None else ", just now" if tn.rtt_age < 1 else f", {age(tn.rtt_age)} ago"
+                line((ms_int(tn.rtt_ms), f"bold {INK}"), ("  round trip of the last ping that came back", INK2),
+                     (when, MUTED))
             if tn.handshake_age is not None:
                 hs = tn.handshake_age
                 line((f"{int(hs)} s", f"bold {INK}"), (f" ({age(hs)})" if hs >= 60 else "", MUTED),
-                     (" since the last WireGuard handshake; a link carrying traffic re-keys about every 120 s, so "
-                      "more than ~180 s means it has been quiet or can't re-key", INK2))
+                     ("  since the last WireGuard handshake", INK2))
             else:
-                line(("no WireGuard handshake yet", INK2))
-            line((f"tx {size(tn.tx)} · rx {size(tn.rx)} over WireGuard so far", MUTED))
-        line((f"Source: your sidecar's status (CurAddr, Relay, LastHandshake, TxBytes, RxBytes), and the pings your "
-              f"grange sends when this viewer asks, {via(snap)}.", MUTED))
+                line(("No WireGuard handshake yet.", INK2))
+            line((f"{size(tn.tx)} sent · {size(tn.rx)} received so far", MUTED))
+        return t
     elif stopped and kind in ("gossip", "record", "farm") and col is not None:
         line((col.label, f"bold {INK}"), (f" · {kind}", INK2))
         if which == "me" and kind == "gossip":
@@ -1161,7 +1167,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
     else:
         return None
 
-    if kind in ("tailnet", "gossip", "record", "farm"):  # a head's tip ends where it ends: it returned above
+    if kind in ("gossip", "record", "farm"):           # the two rows above end their own tips: they returned
         line(*LEGEND[kind])
         src = SOURCE_TIP.get((kind, "me" if which == "me" else "peer"))
         if src and not (stopped and kind in ("gossip", "record", "farm")):

@@ -372,6 +372,66 @@ def test_the_tip_on_the_headscale_rows_name_does_not_say_where_the_row_comes_fro
     assert "GET /v1/tailnet" in stack.tip_for(quiet, stack.build(quiet), "layer:headscale").plain
 
 
+def test_the_tailnet_rows_tips_give_the_cells_mark_then_the_path_and_its_numbers():
+    """As in the row above: the cell's own mark in its colour and what it says, then what is known
+    of the path. No legend in a cell's tip, no line of where the data comes from, and nothing of
+    how fast a relay is or how often a link re-keys."""
+    alice = healthy("alice", bound=True)
+    alice.tailnet.rtt_age, alice.tailnet.tx, alice.tailnet.rx = 0.4, 86010, 81233
+    relayed = Peer(key="bob", name="bob", address="100.64.0.8:7789", bound=True,
+                   tailnet=Tailnet(online=True, path="derp", relay="xyz", rtt_ms=214.0, rtt_age=3.0, handshake_age=75.0))
+    off = Peer(key="carol", name="carol", address="100.64.0.7:7789", bound=True, tailnet=Tailnet(online=False, tx=7600))
+    idle = Peer(key="dave", name="dave", address="100.64.0.4:7789", bound=True, tailnet=Tailnet(online=True))
+    old = Peer(key="erin", name="erin", address="100.64.0.3:7789", bound=True,
+               tailnet=Tailnet(online=True, path="direct", rtt_ms=9.0, handshake_age=30.0, stale=True))
+    frank = Peer(key="frank", name="frank", gone=Gone("expired", 19.0, 581.0))
+    snap = today([alice, relayed, off, idle, old, frank], has_mesh=True)
+    snap.sidecar = Sidecar(state="ok", home_derp="xyz", path_bytes={"direct": 1882113, "derp": 20211})
+    cols = stack.build(snap)
+
+    def tip(name: str):
+        t = stack.tip_for(snap, cols, f"tailnet:{name if name == 'me' else col(cols, name).key}")
+        for gone in ("Source:", "direct  ○", "It works, slower", "re-key", "backend", "tailnet 100."):
+            assert gone not in t.plain, (name, gone)
+        return t.plain.splitlines(), t.spans[0].style
+
+    assert tip("alice") == (["● alice = direct", "Straight to its sidecar over UDP, at 192.168.1.9:41641.",
+                             "4ms  round trip of the last ping that came back, just now",
+                             "40 s  since the last WireGuard handshake", "86.0k sent · 81.2k received so far"], theme.GOOD)
+    assert tip("bob") == (["○ bob = relayed", "No direct path: everything goes through the relay 'xyz'.",
+                           "214ms  round trip of the last ping that came back, 3s ago",
+                           "75 s (1m15)  since the last WireGuard handshake", "0B sent · 0B received so far"], theme.GOOD)
+    assert tip("carol") == (["✗ carol = no path", "Headscale says its device is offline, so there is no tunnel to it.",
+                             "No WireGuard handshake yet.", "7.6k sent · 0B received so far"], theme.CRIT)
+    assert tip("dave")[0][:2] == ["· dave = idle", "Online, and no tunnel to it has been opened yet."]
+    rows, colour = tip("erin")
+    assert rows[:2] == ["· erin = stale", "Your grange can't ask its sidecar right now; these are the last values it gave."]
+    assert colour == theme.MUTED and rows[2].startswith("9ms")
+    assert tip("frank") == (["· frank = no device", "Your sidecar lists no device for it, so there is no path to show."],
+                            theme.MUTED)
+
+    assert tip("me") == (["★ you = your sidecar is up", "It answers your grange and reports no warnings.",
+                          "Home relay: 'xyz'. Traffic so far: 1.9M direct, 20.2k relayed."], theme.GOOD)
+    snap.sidecar = Sidecar(state="no-control", since=192.0, health=("not in map poll",), home_derp="xyz")
+    assert tip("me") == (["◐ you = no control for 3m12", "Your sidecar can't reach headscale. Tunnels already up keep working.",
+                          "It warns: not in map poll", "Home relay: 'xyz'."], theme.WARN)
+    snap.sidecar = Sidecar(state="logged-out", since=120.0, home_derp="xyz")
+    assert tip("me") == (["✗ you = logged out for 2m00",
+                          "Your sidecar has no place on the tailnet, so there is no path to anyone."], theme.CRIT)
+    snap.sidecar = Sidecar(state="no-socket", since=40.0)
+    assert tip("me") == (["✗ you = no socket for 40s",
+                          "Your grange can't reach its sidecar, so nothing in this row is fresh."], theme.CRIT)
+    snap.sidecar = Sidecar()
+    assert tip("me") == (["· you = not known", "Your grange has not asked its sidecar yet, or runs with none."], theme.MUTED)
+
+    name = stack.tip_for(snap, cols, "layer:tailnet").plain.splitlines()
+    assert name == ["tailnet · the path from your sidecar to each teammate's",
+                    "● direct  ○ relayed  ✗ no path  · not known",
+                    "first line   round trip of the last ping that came back",
+                    "second line  seconds since the last WireGuard handshake",
+                    "Your own column shows your sidecar: ★ ok  ◐ no control  ✗ no socket or logged out"]
+
+
 def test_the_tip_on_a_teammates_head_gives_its_mark_and_what_headscale_says_of_its_device():
     """Its first row is the head's own mark, in the colour the grid draws it, and what that mark
     says. Then headscale's word on the device. A name that no exchange gave is explained, since
@@ -558,7 +618,7 @@ def test_a_discovered_address_with_no_device_is_not_drawn_as_a_sidecar_that_cann
     assert c.online is True and c.stale, "the head keeps the hint, greyed: it is no word of now"
     head, cell = stack.tip_for(snap, cols, f"head:{c.key}").plain, stack.tip_for(snap, cols, f"tailnet:{c.key}").plain
     assert "the hint of your grange's last discovery" in head and "No device is known at this address now" in head
-    assert "no device is known at this address" in cell and "handshake to show" in cell
+    assert "No device is known at this address" in cell and "handshake to show" in cell
     for said in (head, cell, stack.detail(c).plain):
         assert "can't ask its sidecar" not in said and "the last values it gave" not in said, said
     assert "no device is known at this address" in stack.detail(c).plain
@@ -578,9 +638,9 @@ def test_your_own_sidecar_is_last_known_once_its_route_has_gone_quiet():
     assert me.at("tailnet").ghost and me.at("tailnet").lines[0] == "stale" and me.at("tailnet").glyph == "·"
     assert me.brk is None and me.verdict == "you"
     tip = stack.tip_for(snap, cols, "tailnet:me").plain
-    assert "stale" in tip and "nothing new of your sidecar has reached the viewer lately" in tip
+    assert tip.startswith("· you = stale\nNothing new of your sidecar has reached the viewer lately")
     assert "GET /v1/tailnet" in tip and "last reported your sidecar as ok" in tip
-    assert "your sidecar answers" not in tip
+    assert "your sidecar is up" not in tip and "answers your grange" not in tip and "Home relay" not in tip
     panel = "\n".join(t.plain for t in panels.tailnet(snap, 100, 14))
     assert "last known" in panel.splitlines()[0] and "not read lately" in panel and "no warnings" not in panel
 
@@ -620,7 +680,8 @@ def test_a_path_through_another_device_is_drawn_as_relayed():
     assert c.at("tailnet").glyph == "○" and c.at("tailnet").tone == "ok" and c.brk is None
     assert col(cols, "alice").at("tailnet").glyph == "●"
     tip = stack.tip_for(snap, cols, f"tailnet:{c.key}").plain
-    assert "relayed through another device (100.64.0.7:41641:vni:5)" in tip and "DERP" not in tip
+    assert tip.startswith("○ tobias = relayed\nNo direct path: everything goes through another device "
+                          "(100.64.0.7:41641:vni:5).") and "DERP" not in tip and "the relay '" not in tip
     assert "peer relay · via the device at 100.64.0.7:41641:vni:5" in stack.detail(c).plain
     panel = "\n".join(t.plain for t in panels.tailnet(snap, 100, 12))
     assert "1 direct · 1 relayed" in panel and "tobias 31 ms" in panel
@@ -678,7 +739,7 @@ def test_tips_say_what_is_not_known_without_the_mesh():
     cols = stack.build(snap)
     key = col(cols, "alice").key
     assert "/v1/mesh" in stack.tip_for(snap, cols, f"gossip:{key}").plain
-    assert "relayed by your grange (GET /v1/tailnet)" in stack.tip_for(snap, cols, f"tailnet:{key}").plain
+    assert "GET /v1/tailnet" not in stack.tip_for(snap, cols, f"tailnet:{key}").plain, "it answered: nothing to say of it"
     assert "4ms" in stack.tip_for(snap, cols, f"tailnet:{key}").plain and "40 s" in stack.tip_for(snap, cols, f"tailnet:{key}").plain
 
 
