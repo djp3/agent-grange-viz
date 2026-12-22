@@ -372,6 +372,75 @@ def test_the_tip_on_the_headscale_rows_name_does_not_say_where_the_row_comes_fro
     assert "GET /v1/tailnet" in stack.tip_for(quiet, stack.build(quiet), "layer:headscale").plain
 
 
+def test_the_record_rows_tips_give_the_cells_mark_then_the_records_three_numbers():
+    """The cell's own mark in its colour and what it says. Then rev, counter and incarnation, each
+    with what moves it: yours and a teammate's read alike. No legend in a cell's tip, no line of
+    where the data comes from, no rule numbers, nothing of when it expires or how long it has
+    been held, and no word that the column breaks higher up."""
+    def held(name: str, seen: float, **kw) -> Peer:
+        return Peer(key=name, name=name, address=f"100.64.0.{len(name)}:7789", bound=True,
+                    tailnet=Tailnet(online=True, path="direct"), gossip=Gossip(role="pool", last_ok_age=1.0),
+                    record=Record(seen_age=seen, farm_age=8.0, farm_stale=False, agents=2, rev=2, counter=64258,
+                                  incarnation=1796384630296, held_for=2130.0), **kw)
+
+    late = held("bobby", 31.0)
+    later = held("carole", 50.0)
+    back = held("davina", 2.0, back_kind="restart", back_age=12.0)
+    plain = healthy("erin")                              # as GET /v1/agents alone gives it: no rev
+    frank = Peer(key="frank", name="frank", gone=Gone("expired", 19.0, 581.0))
+    left = Peer(key="gus", name="gus", gone=Gone("left", 200.0))
+    zoe = Peer(key="zoe", name="zoe", address="100.64.0.20:7789", bound=False, tailnet=Tailnet(online=True, path="direct"))
+    none = Peer(key="hal", name="hal", address="100.64.0.21:7789", bound=True, tailnet=Tailnet(online=False))
+    snap = today([held("alice", 1.4), late, later, back, plain, frank, left, zoe, none], has_mesh=True)
+    snap.me.rev, snap.me.counter, snap.me.incarnation = 1249, 113706, 1796781196036
+    cols = stack.build(snap)
+
+    def tip(name: str):
+        t = stack.tip_for(snap, cols, f"record:{name if name == 'me' else col(cols, name).key}")
+        for gone in ("Source:", "seen < 20 s", "R6.", "R4.", "expires", "Held", "= held", "publishes", "on the board",
+                     "breaks at", "top line"):
+            assert gone not in t.plain, (name, gone)
+        return t.plain.splitlines(), t.spans[0].style
+
+    three = ["rev 2 · changes when its farm's list changes", "counter 64258 · moves with every heartbeat",
+             "incarnation 1796384630296 · set when its grange started; a restart makes a new one"]
+    assert tip("alice") == (["● alice = refreshed 1 s ago"] + three, theme.GOOD)
+    assert tip("bobby") == (["◐ bobby = refreshed 31 s ago"] + three, theme.WARN)
+    assert tip("carole") == (["✗ carole = refreshed 50 s ago"] + three, theme.CRIT)
+    assert tip("davina")[0] == ["● davina = refreshed 2 s ago"] + three + ["↻ It restarted 12s ago."]
+    assert tip("erin")[0] == ["● erin = refreshed 3 s ago",
+                              "Its rev and counter come from GET /v1/mesh, which your grange has not answered."]
+    assert tip("frank") == (["✗ frank = expired 19s ago",
+                             "Your grange remembers it for 9m41 more, so an old copy can't bring it back."], theme.CRIT)
+    assert tip("gus")[0][1] == "Your grange remembers it for 10 minutes, so an old copy can't bring it back."
+    assert tip("zoe") == (["○ zoe = not tied to an id yet", "Records are kept by id. Until an exchange names who "
+                                                           "answers at this address, none can be shown here."], theme.MUTED)
+    assert tip("hal") == (["✗ hal = no record held"], theme.CRIT)
+
+    mine = ["rev 1249 · changes when your farm's list changes", "counter 113706 · moves with every heartbeat",
+            "incarnation 1796781196036 · set when your grange started; a restart makes a new one"]
+    assert tip("me") == (["● you"] + mine, theme.GOOD)
+    snap.me.duplicate_id = True
+    assert tip("me") == (["✗ you = duplicate id", "Another grange runs with your GRANGE_ID. Pick another."] + mine,
+                         theme.WAITING)
+    snap.me.duplicate_id, snap.me.rev, snap.me.counter = False, None, None
+    assert tip("me")[0][1:] == ["Its rev and counter come from GET /v1/mesh, which your grange has not answered.", mine[2]]
+
+    down = not_running([device("lightsail-test")])
+    cols_down = stack.build(down)
+    for which, name in (("me", "you"), (col(cols_down, "lightsail-test").key, "lightsail-test")):
+        said = stack.tip_for(down, cols_down, f"record:{which}").plain.splitlines()
+        assert said[0] == f"· {name} = not known" and "not running" in said[1] and "503" in said[1]
+        assert said[-1] == "cd docker && make update, in agent-grange, starts it again."
+
+    name = stack.tip_for(snap, cols, "layer:record").plain.splitlines()
+    assert name == ["record · the record your grange holds for each teammate's grange",
+                    "● seen < 20 s  ◐ 20–45 s  ✗ > 45 s, gone, or none  ○ not tied to an id yet  · not known",
+                    "first line   the bar: time since it was last refreshed, filling toward the 60 s expiry",
+                    "second line  r its rev · c its counter · ↻ it came back in the last minute",
+                    "Your own column: the rev and counter of the record your grange publishes"]
+
+
 def test_the_gossip_rows_tips_give_the_cells_mark_then_the_ledger():
     """The cell's own mark in its colour and what it says, then the exchanges with that address.
     No legend in a cell's tip, no line of where the data comes from, no place in the protocol,

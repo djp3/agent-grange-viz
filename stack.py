@@ -765,9 +765,6 @@ LEGEND = {   # what the marks in each row mean, for the end of every tip in that
                 ("· ", MUTED), ("not known  ", INK2), ("yellow: ", MUTED), ("yours to fix", WAITING)),
 }
 SOURCE_TIP = {   # where a cell's data comes from, when its tip does not already say
-    ("record", "peer"): f"Source: the grange's Store: seen_age_s from GET /v1/agents; rev, counter and incarnation "
-                        f"from {MESH}.",
-    ("record", "me"): f"Source: GET /health (incarnation, duplicate_id); rev and counter from {MESH}.",
     ("farm", "peer"): "Source: GET /v1/agents: farm_age_s, farm_stale and the agents list, as their grange relays them.",
     ("farm", "me"): "Source: your own entry in GET /v1/agents (farm_age_s, agents), from your farm's pushes.",
 }
@@ -783,6 +780,21 @@ STOPPED_TIP = ("Not known: your grange is not running. Its image is out of date,
 
 REFUSED = {"proto": "of another protocol version", "group": "from another group",
            "identity": "not tagged as a grange", "overflow": "over the size limits"}
+
+
+def _versions(rev, counter, incarnation, whose: str) -> list:
+    """A record's three numbers, each with what moves it: rows of (text, style) parts. `whose` is
+    "your" or "its"."""
+    rows = []
+    if rev is not None and counter is not None:
+        rows += [(("rev ", MUTED), (str(rev), INK), (f" · changes when {whose} farm's list changes", INK2)),
+                 (("counter ", MUTED), (str(counter), INK), (" · moves with every heartbeat", INK2))]
+    else:
+        rows.append(((f"Its rev and counter come from {MESH}, which your grange has not answered.", MUTED),))
+    if incarnation:
+        rows.append((("incarnation ", MUTED), (str(incarnation), INK),
+                     (f" · set when {whose} grange started; a restart makes a new one", INK2)))
+    return rows
 
 
 def _ago(seconds: float) -> str:
@@ -886,13 +898,11 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         elif not snap.has_mesh:
             line((NO_MESH_TIP, MUTED))
     elif key == "layer:record":
-        line(("record", f"bold {INK}"), (" · what your grange holds for each teammate's id", INK2))
+        line(("record", f"bold {INK}"), (" · the record your grange holds for each teammate's grange", INK2))
         line(*LEGEND["record"])
-        line(("first line   the bar: seen age, time since a heartbeat or change for it last reached you, filling "
-              "toward the 60 s expiry (R6.4)", INK2))
-        line(("second line  r rev, the content version; c counter, the liveness version (heartbeats); ↻ when it "
-              "restarted, rejoined or joined in the last minute", INK2))
-        line(("No bar: expired or left (and how long ago), or no record tied to the address yet.", MUTED))
+        line(("first line   the bar: time since it was last refreshed, filling toward the 60 s expiry", INK2))
+        line(("second line  r its rev · c its counter · ↻ it came back in the last minute", INK2))
+        line(("Your own column: the rev and counter of the record your grange publishes", MUTED))
         if stopped:
             line((STOPPED_TIP, MUTED))
     elif key == "layer:farm":
@@ -1062,8 +1072,8 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
                 line(("No WireGuard handshake yet.", INK2))
             line((f"{size(tn.tx)} sent · {size(tn.rx)} received so far", MUTED))
         return t
-    elif stopped and kind == "gossip" and col is not None:    # it gossips with nobody, and says nothing of before
-        if which == "me":
+    elif stopped and kind in ("gossip", "record") and col is not None:   # nothing it said before is drawn
+        if which == "me" and kind == "gossip":
             since = f" for {age(me.stale_for)}" if me.stale_for is not None else ""
             line(("✗ ", WAITING), ("you", f"bold {INK}"), (f" = stopped{since}", INK2))
             line((f"Your grange is not running: its image is out of date (built from {me.built or '?'}, the tag is at "
@@ -1074,7 +1084,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
                   "gossips with nobody. What it held before is not shown, because nothing keeps it up.", INK2))
         line(("cd docker && make update, in agent-grange, starts it again.", MUTED))
         return t
-    elif stopped and kind in ("record", "farm") and col is not None:
+    elif stopped and kind == "farm" and col is not None:
         line((col.label, f"bold {INK}"), (f" · {kind}", INK2))
         line((STOPPED_TIP, INK2))
     elif kind == "gossip" and which == "me":           # your grange's exchanges with everyone, and what it refused
@@ -1142,42 +1152,42 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
             line(("Received ↓  ", MUTED), (counts(g.recv), INK2))
             line(("Bytes       ", MUTED), (f"{size(g.bytes_out)} out · {size(g.bytes_in)} in", INK2))
         return t
-    elif kind == "record" and which == "me":
-        line(("your record", f"bold {INK}"), (" · what your grange publishes about itself", INK2))
-        if me.rev is not None:
-            line(("rev ", MUTED), (str(me.rev), INK), ("  content version: moves when your farm's list changes", INK2))
-            line(("counter ", MUTED), (str(me.counter), INK), ("  liveness version: moves every 10 s heartbeat too", INK2))
-        else:
-            line(("on the board", INK2),
-                 (f"; rev and counter come from {MESH}, which this grange has not answered", MUTED))
-        line(("incarnation ", MUTED), (str(me.incarnation), INK), ("  chosen at start", INK2))
+    elif kind == "record" and which == "me":           # the record your grange publishes about itself
         if me.duplicate_id:
-            line(("✗ ", WAITING), ("another grange runs with your GRANGE_ID (R4.8)", INK))
-    elif kind == "record" and p is not None:
-        rec = p.record
-        line((col.name, f"bold {INK}"), (f" · the record held for id {p.name}" if p.bound is not False else
-                                         " · no id bound to this address yet", INK2))
-        if rec is not None:
-            line((f"seen {rec.seen_age:.0f} s ago", f"bold {INK}"),
-                 (f" — expires at 60 s, in {max(0, EXPIRE_S - rec.seen_age):.0f} s unless a heartbeat arrives (R6.4)", INK2))
-            if rec.rev is not None:
-                line(("rev ", MUTED), (str(rec.rev), INK), ("  counter ", MUTED), (str(rec.counter), INK),
-                     ("  incarnation ", MUTED), (str(rec.incarnation), INK))
-            else:
-                line((f"rev, counter and incarnation come from {MESH}, which this grange has not answered", MUTED))
-            if rec.held_for is not None:
-                line((f"on the board here for {age(rec.held_for)}", MUTED))
-            if p.back_age is not None and p.back_age < 60:
-                line((f"↻ {p.back_kind or 'back'} {age(p.back_age)} ago", INK2))
-        elif p.gone is not None:
-            more = (f" — remembered for {age(p.gone.forget_left)} more, so a lagging copy can't bring it back (R6.6)"
-                    if p.gone.forget_left is not None else " — remembered for 10 minutes (R6.6)")
-            line((f"{p.gone.kind} {age(p.gone.age)} ago", f"bold {INK}"), (more, INK2))
-        elif p.bound is False:
-            line(("Records are kept by id; until an exchange names who answers at this address, its record (if any) "
-                  "can't be tied to this column.", INK2))
+            line(("✗ ", WAITING), ("you", f"bold {INK}"), (" = duplicate id", INK2))
+            line(("Another grange runs with your GRANGE_ID. Pick another.", INK2))
         else:
-            line(("no record held for this id", INK2))
+            line(("● ", GOOD), ("you", f"bold {INK}"))
+        for parts in _versions(me.rev, me.counter, me.incarnation, "your"):
+            line(*parts)
+        return t
+    elif kind == "record" and p is not None:           # the cell's mark and what it says, then its versions
+        rec = p.record
+
+        def means(mark: tuple, what: str, more: str = "") -> None:
+            line(mark, (col.name, f"bold {INK}"), (f" = {what}", INK2))
+            if more:
+                line((more, INK2))
+
+        if rec is not None:
+            mark = ("● ", GOOD) if rec.seen_age < 20 else ("◐ ", WARN) if rec.seen_age < 45 else ("✗ ", CRIT)
+            means(mark, f"refreshed {rec.seen_age:.0f} s ago")
+            for parts in _versions(rec.rev, rec.counter, rec.incarnation, "its"):
+                line(*parts)
+            if p.back_age is not None and p.back_age < 60:
+                came = {"restart": "restarted", "readmit": "rejoined", "join": "joined"}.get(p.back_kind, "came back")
+                line((f"↻ It {came} {age(p.back_age)} ago.", INK2))
+        elif p.gone is not None:
+            means(("✗ ", CRIT), f"{p.gone.kind} {age(p.gone.age)} ago",
+                  "Your grange remembers it for "
+                  + (f"{age(p.gone.forget_left)} more" if p.gone.forget_left is not None else "10 minutes")
+                  + ", so an old copy can't bring it back.")
+        elif p.bound is False:
+            means(("○ ", MUTED), "not tied to an id yet",
+                  "Records are kept by id. Until an exchange names who answers at this address, none can be shown here.")
+        else:
+            means(("✗ ", CRIT), "no record held")
+        return t
     elif kind == "farm" and which == "me":
         line(("your farm", f"bold {INK}"), (f" · agent-farm on {desktop.here()}, pushing to your grange", INK2))
         if me.farm_age is None:
@@ -1205,7 +1215,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
     else:
         return None
 
-    if kind in ("record", "farm"):                     # the three rows above end their own tips: they returned
+    if kind == "farm":                                 # the four rows above end their own tips: they returned
         line(*LEGEND[kind])
         src = SOURCE_TIP.get((kind, "me" if which == "me" else "peer"))
         if src and not stopped:
