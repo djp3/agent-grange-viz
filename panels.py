@@ -90,8 +90,9 @@ def place(labels, w: int, rows: int = 2) -> list:
     return lines
 
 
-def _title(title: str, subtitle: str, right: Text, w: int) -> Text:
-    return spread(T((title, f"bold {INK}"), ("  " + subtitle, MUTED)), right, w)
+def _title(title: str, right: Text, w: int) -> Text:
+    """A panel's first row: its name, and flush with the right edge what it counts."""
+    return spread(T((title, f"bold {INK}")), right, w)
 
 
 def _label(p) -> str:
@@ -101,7 +102,7 @@ def _label(p) -> str:
 # ---- liveness --------------------------------------------------------------------------------------
 def liveness(snap: Snapshot, w: int, h: int) -> list:
     if snap.refusing:                                 # no record is drawn: nothing keeps any of them up
-        return [_title("liveness", "", T(mark("crit"), ("not known", INK)), w),
+        return [_title("liveness", T(mark("crit"), ("not known", INK)), w),
                 T(("  your grange is not running: it answers 503 to every request", INK2)),
                 T(("  its records are not shown: it gossips with nobody, so nothing", MUTED)),
                 T(("  keeps them up and every age would stand still", MUTED)),
@@ -113,7 +114,7 @@ def liveness(snap: Snapshot, w: int, h: int) -> list:
     found = snap.me.peers_discovered if snap.me.peers_discovered is not None else len(snap.peers)
     right = T(mark(ok), (f"{live} live" if live is not None else f"{len(seen)} held", INK),
               (f" of {found} found · {len(seen)} records", MUTED))
-    out = [_title("liveness", "", right, w)]
+    out = [_title("liveness", right, w)]
     h -= 1
     aw = max(10, w - 16)
     cols: dict = {}
@@ -207,7 +208,7 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
         right = T(mark("crit" if snap.refusing else "none"), ("not known", INK))
     elif last_known:
         right = T(mark("crit" if lost else "none"), ("last known", INK))
-    out = [_title("tailnet", "the sidecars' paths · relayed by your grange", right, w)]
+    out = [_title("tailnet", right, w)]
     h -= 1
     if not snap.has_tailnet:
         out.append(T(("  your grange is not running: it answers 503 to this too" if snap.refusing else
