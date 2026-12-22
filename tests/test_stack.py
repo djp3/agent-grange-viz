@@ -266,6 +266,16 @@ def test_the_liveness_panel_shows_no_record_while_the_grange_refuses():
     assert "lightsail-test" not in paths and "direct" not in paths, "nor a path: the sidecar is known through the grange"
 
 
+def test_the_liveness_panels_title_is_its_name_alone():
+    """The axis under it says what is drawn against what: seconds, and the expiry at 60 s. The
+    title gives the panel's name, and at its right how many records are live."""
+    for snap in (demo_at(165), not_running([healthy("alice")])):
+        title = panels.liveness(snap, 72, 10)[0].plain
+        assert title.split()[0] == "liveness" and "R6.4" not in title and "seen age" not in title
+        assert not title.split()[1][0].isalnum(), "after the name comes the mark of the count at the right"
+    assert "expire 60 s" in "\n".join(t.plain for t in panels.liveness(demo_at(165), 72, 10))
+
+
 # ------------------------------------------------------------- what is said when the mesh is silent
 OUTDATED = ("not served", "does not serve", "served yet", "serve it", "today's grange", "needs GET", "need GET",
             "needs mesh", "no mesh", "would say")

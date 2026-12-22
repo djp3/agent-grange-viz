@@ -101,7 +101,7 @@ def _label(p) -> str:
 # ---- liveness --------------------------------------------------------------------------------------
 def liveness(snap: Snapshot, w: int, h: int) -> list:
     if snap.refusing:                                 # no record is drawn: nothing keeps any of them up
-        return [_title("liveness", "R6.4 · seen age, expiry at 60 s", T(mark("crit"), ("not known", INK)), w),
+        return [_title("liveness", "", T(mark("crit"), ("not known", INK)), w),
                 T(("  your grange is not running: it answers 503 to every request", INK2)),
                 T(("  its records are not shown: it gossips with nobody, so nothing", MUTED)),
                 T(("  keeps them up and every age would stand still", MUTED)),
@@ -113,7 +113,7 @@ def liveness(snap: Snapshot, w: int, h: int) -> list:
     found = snap.me.peers_discovered if snap.me.peers_discovered is not None else len(snap.peers)
     right = T(mark(ok), (f"{live} live" if live is not None else f"{len(seen)} held", INK),
               (f" of {found} found · {len(seen)} records", MUTED))
-    out = [_title("liveness", "R6.4 · seen age, expiry at 60 s", right, w)]
+    out = [_title("liveness", "", right, w)]
     h -= 1
     aw = max(10, w - 16)
     cols: dict = {}
