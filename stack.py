@@ -793,6 +793,15 @@ def _versions(rev, counter, incarnation, whose: str) -> list:
     return rows
 
 
+RULES = re.compile(r"\s*\(R\d+\.\d+(?:, R\d+\.\d+)*\)|, R\d+\.\d+(?=\))")
+
+
+def _no_rules(text: str) -> str:
+    """A sentence of the diagnosis without the numbers of the rules it cites: "(R6.3)", and the
+    one at the end of "(1 refused, R5.13)"."""
+    return RULES.sub("", text)
+
+
 def _since(seconds: float) -> str:
     """A farm's age: whole seconds under a minute, then as every other age is written."""
     return f"{seconds:.0f} s" if seconds < 60 else age(seconds)
@@ -921,29 +930,30 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
             line((STOPPED_TIP, MUTED))
     elif key == "layer:verdict":
         line(("verdict", f"bold {INK}"), (" · one word per column: where it breaks, or that it holds", INK2))
-        line(("Worked out by this app, not reported by anything: read each column from the top; the first layer "
-              "that fails names the verdict, and the cells below it grey out as its consequence.", INK2))
-        line(("The diagnosis below says the same in plain words, with the evidence.", MUTED))
         line(*LEGEND["verdict"])
+        line(("Read a column from the top: the first row that fails names the verdict, and the cells under it are "
+              "greyed.", INK2))
     elif kind == "more":
         n, bad = (int(x) for x in which.split(","))
         line((f"{abs(n)} more column(s) off to the {'left' if n < 0 else 'right'}", INK2),
              (f" · {bad} of them break" if bad else "", INK2))
         line(("The wheel, the trackpad and shift+← → scroll; ← → moves the selection.", MUTED))
-    elif kind == "verdict" and col is not None:
-        line((col.label, f"bold {INK}"), (" · verdict ", INK2), (col.verdict, f"bold {INK}"))
-        if col.diag is not None:
+    elif kind == "verdict" and col is not None:        # the cell's mark; when the column does not hold, where and why
+        mark = ("● " if col.vtone == "ok" else "· " if col.vtone == "none" else MARK[col.vtone] + " ", TONE[col.vtone])
+        if col.diag is not None:                       # the diagnosis's own words, without its rule numbers
             tone, layer, evidence, advice = col.diag
-            line((f"{'breaks at' if tone in ('bad', 'you') else 'degraded at'} {layer}: ", INK2), (evidence, INK))
+            how = "breaks at" if tone in ("bad", "you") else "degraded at"
+            line(mark, (col.name, f"bold {INK}"), (f" = {col.verdict}: {how} {layer}", INK2))
+            line((_no_rules(evidence), INK2))
             if advice:
-                line(("— " + advice, MUTED))
+                line((_no_rules(advice), MUTED))
         elif col.vtone == "none":
-            line(("only the tailnet row is there to judge by: your grange is not running, so nothing else about "
-                  "this column is known", INK2))
+            line(mark, (col.name, f"bold {INK}"), (" = not known", INK2))
+            line(("Only the tailnet row is there to judge by: your grange is not running, so nothing else about this "
+                  "column is known.", INK2))
         else:
-            line(("every layer holds", INK2))
-        line(("Source: worked out by this app from the rows above.", MUTED))
-        line(*LEGEND["verdict"])
+            line(mark, (col.name, f"bold {INK}"))
+        return t
     elif kind == "head" and which == "me":             # this row is headscale's: nothing else is said here
         line(("★ ", GOOD), ("you", f"bold {INK}"), (" = your grange", INK2))
         for parts in _headscale_you(snap):

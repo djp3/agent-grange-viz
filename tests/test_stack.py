@@ -372,6 +372,58 @@ def test_the_tip_on_the_headscale_rows_name_does_not_say_where_the_row_comes_fro
     assert "GET /v1/tailnet" in stack.tip_for(quiet, stack.build(quiet), "layer:headscale").plain
 
 
+def test_the_verdict_rows_tips_give_the_cells_mark_and_only_say_more_when_a_column_does_not_hold():
+    """A column that holds has its mark and its name, and nothing after them. One that breaks or
+    is degraded has the verdict's word and the row it happens at, then the diagnosis's own
+    evidence and advice without their rule numbers. No legend in a cell's tip, and no line
+    saying that the app worked it out."""
+    def held(name: str, **kw) -> Peer:
+        kw.setdefault("record", Record(seen_age=2.0, farm_age=8.0, farm_stale=False, agents=2, rev=2, counter=9))
+        return Peer(key=name, name=name, address=f"100.64.0.{len(name)}:7789", bound=True,
+                    tailnet=Tailnet(online=True, path="direct"), gossip=Gossip(role="pool", last_ok_age=1.0), **kw)
+
+    quiet_farm = held("kenji", record=Record(seen_age=2.0, farm_age=84.0, farm_stale=True, agents=2, rev=2, counter=9))
+    late = held("bobby", record=Record(seen_age=31.0, farm_age=8.0, farm_stale=False, agents=2, rev=2, counter=9))
+    off = Peer(key="hal", name="hal", address="100.64.0.21:7789", bound=True, tailnet=Tailnet(online=False))
+    snap = today([held("alice"), quiet_farm, late, off], has_mesh=True)
+    cols = stack.build(snap)
+
+    def tip(name: str):
+        c = cols[0] if name == "me" else col(cols, name)
+        t = stack.tip_for(snap, cols, f"verdict:{c.key}")
+        for gone in ("Source:", "worked out", "● ok  ◐", "every row holds", "every layer holds", "(R", ", R"):
+            assert gone not in t.plain, (name, gone)
+        assert t.spans[0].style == stack.TONE[c.vtone], "the mark has the colour the grid gives it"
+        return t.plain.splitlines()
+
+    assert tip("me") == ["● you"] and tip("alice") == ["● alice"]
+    rows = tip("kenji")
+    assert rows[0] == "✗ kenji = no farm: breaks at farm" and rows[1] == "farm silent 1m24 · farm_stale" and len(rows) == 3
+    assert rows[2] == col(cols, "kenji").diag[3], "the advice as the diagnosis gives it"
+    rows = tip("bobby")
+    assert rows[0] == "◐ bobby = quiet: degraded at record" and "expires at 60s" in rows[1]
+    assert tip("hal")[0] == "✗ hal = offline: breaks at tailnet"
+
+    snap.sidecar = Sidecar(state="no-socket", since=40.0)             # your own column, with a rule number inside brackets
+    snap.me.rejected = {"identity": 3}
+    cols = stack.build(snap)
+    rows = tip("me")
+    assert rows[0] == "✗ you = sock?: breaks at tailnet" and "(3 refused)" in rows[1]
+
+    down = not_running([device("lightsail-test")])
+    cols = stack.build(down)
+    said = stack.tip_for(down, cols, f"verdict:{col(cols, 'lightsail-test').key}").plain.splitlines()
+    assert said[0] == "· lightsail-test = not known" and "your grange is not running" in said[1]
+    mine = stack.tip_for(down, cols, "verdict:me").plain.splitlines()
+    assert mine[0] == "✗ you = stopped: breaks at gossip" and "503" in mine[1] and mine[2] == "make update"
+
+    name = stack.tip_for(snap, cols, "layer:verdict").plain.splitlines()
+    assert name == ["verdict · one word per column: where it breaks, or that it holds",
+                    "● ok  ◐ degraded  ✗ breaks  · not known  yellow: yours to fix",
+                    "Read a column from the top: the first row that fails names the verdict, and the cells under it "
+                    "are greyed."]
+
+
 def test_the_farm_rows_tips_give_the_cells_mark_then_the_agents_reported():
     """The cell's own mark in its colour and when the farm last pushed, then how many agents it
     reports. No legend in a cell's tip, no line of where the data comes from, no rule numbers,

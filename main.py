@@ -10,7 +10,7 @@ One window, read top to bottom:
 - Two panels. Left, liveness: every record's seen age as a dot on a 0–60 s axis against the
   expiry wall. Right, tailnet: direct vs DERP, round trips, path changes, tailscaled's health.
 - The Stack (stack.py): a column for every grange, a row for every layer, a verdict under each
-  column. Hovering any cell says what it shows, what its mark means and where it comes from.
+  column. Hovering any cell gives its mark, what the mark says and the exact numbers.
 - The diagnosis: every column that breaks or degrades, in plain words; enter opens the
   selected column's full values beside it.
 - The farm news (news.py): what the farms reported, as it reached this grange. An agent
