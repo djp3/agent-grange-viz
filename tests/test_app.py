@@ -280,6 +280,17 @@ async def test_the_top_line_shows_no_clock():
 
 
 @drive
+async def test_the_top_line_names_the_app_and_no_view():
+    """There is one view, so the top line does not name it: after the app's name comes the
+    grange, and before that the word demo when it is one."""
+    app = main.GrangeViz(DemoSource(start=100.0), live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        head = text_of(app, "#head")
+        assert head.startswith("agent-grange-viz   demo   ") and "stack" not in head
+
+
+@drive
 async def test_the_demo_still_says_where_it_is_in_its_loop():
     app = main.GrangeViz(DemoSource(start=100.0), live=False)
     async with app.run_test(size=(170, 46)) as pilot:

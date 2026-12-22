@@ -392,7 +392,7 @@ class GrangeViz(App):
         snap, me = self.snap, self.shown.me
         t = Text()
         t.append("agent-grange-viz", style=f"bold {INK}")
-        t.append("  stack   ", style=MUTED)
+        t.append("   ", style=MUTED)
         if snap.demo:
             t.append("demo", style=f"bold {INK2}")
             t.append("   ", style=MUTED)
