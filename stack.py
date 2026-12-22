@@ -764,10 +764,6 @@ LEGEND = {   # what the marks in each row mean, for the end of every tip in that
     "verdict": (("● ", GOOD), ("ok  ", INK2), ("◐ ", WARN), ("degraded  ", INK2), ("✗ ", CRIT), ("breaks  ", INK2),
                 ("· ", MUTED), ("not known  ", INK2), ("yellow: ", MUTED), ("yours to fix", WAITING)),
 }
-SOURCE_TIP = {   # where a cell's data comes from, when its tip does not already say
-    ("farm", "peer"): "Source: GET /v1/agents: farm_age_s, farm_stale and the agents list, as their grange relays them.",
-    ("farm", "me"): "Source: your own entry in GET /v1/agents (farm_age_s, agents), from your farm's pushes.",
-}
 NO_MESH_TIP = (f"Not known: this comes from {MESH}, which this grange has not answered. The viewer asks again "
                f"every minute and fills it in when it does. Run with --demo to see this row on made-up data.")
 NO_TAILNET_TIP = (f"Not known: this comes from {TAILNET}, through which a grange relays what its sidecar says. This "
@@ -795,6 +791,15 @@ def _versions(rev, counter, incarnation, whose: str) -> list:
         rows.append((("incarnation ", MUTED), (str(incarnation), INK),
                      (f" · set when {whose} grange started; a restart makes a new one", INK2)))
     return rows
+
+
+def _since(seconds: float) -> str:
+    """A farm's age: whole seconds under a minute, then as every other age is written."""
+    return f"{seconds:.0f} s" if seconds < 60 else age(seconds)
+
+
+def _reported(n: int) -> str:
+    return f"{n} agent{'' if n == 1 else 's'} reported"
 
 
 def _ago(seconds: float) -> str:
@@ -908,11 +913,10 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
     elif key == "layer:farm":
         line(("farm", f"bold {INK}"), (" · each teammate's agent-farm, as their grange relays it", INK2))
         line(*LEGEND["farm"])
-        line(("first line   the bar: farm age, time since that farm last pushed its list, filling toward the "
-              "60 s farm_stale line (R6.3)", INK2))
-        line(("second line  how many agents that farm reports. Who they are is in the farm news under the "
-              "diagnosis: pick the column", INK2))
-        line(("A farm pushes on every change and at least every 30 s (R5.2).", MUTED))
+        line(("first line   the bar: time since that farm last pushed its list, filling toward the 60 s farm_stale "
+              "line", INK2))
+        line(("second line  how many agents that farm reports", INK2))
+        line((f"Your own column: agent-farm on {desktop.here()}, pushing to your grange", MUTED))
         if stopped:
             line((STOPPED_TIP, MUTED))
     elif key == "layer:verdict":
@@ -1072,7 +1076,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
                 line(("No WireGuard handshake yet.", INK2))
             line((f"{size(tn.tx)} sent · {size(tn.rx)} received so far", MUTED))
         return t
-    elif stopped and kind in ("gossip", "record") and col is not None:   # nothing it said before is drawn
+    elif stopped and kind in ("gossip", "record", "farm") and col is not None:   # nothing it said before is drawn
         if which == "me" and kind == "gossip":
             since = f" for {age(me.stale_for)}" if me.stale_for is not None else ""
             line(("✗ ", WAITING), ("you", f"bold {INK}"), (f" = stopped{since}", INK2))
@@ -1084,9 +1088,6 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
                   "gossips with nobody. What it held before is not shown, because nothing keeps it up.", INK2))
         line(("cd docker && make update, in agent-grange, starts it again.", MUTED))
         return t
-    elif stopped and kind == "farm" and col is not None:
-        line((col.label, f"bold {INK}"), (f" · {kind}", INK2))
-        line((STOPPED_TIP, INK2))
     elif kind == "gossip" and which == "me":           # your grange's exchanges with everyone, and what it refused
         last, alone = me.last_gossip_age, me.peers_discovered == 0 and not snap.peers
 
@@ -1188,41 +1189,34 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         else:
             means(("✗ ", CRIT), "no record held")
         return t
-    elif kind == "farm" and which == "me":
-        line(("your farm", f"bold {INK}"), (f" · agent-farm on {desktop.here()}, pushing to your grange", INK2))
-        if me.farm_age is None:
-            line(("never pushed", f"bold {INK}"), (" since this grange started; farm_stale after 60 s (R6.3)", INK2))
-        else:
-            line((f"last push {me.farm_age:.0f} s ago", f"bold {INK}"),
-                 ((f" · {me.farm_pushes} pushes so far" if me.farm_pushes is not None else "")
-                  + "; farm_stale at 60 s (R6.3)", INK2))
-        line((f"{me.agents} agent(s) reported", INK2))
-    elif kind == "farm" and p is not None:
+    elif kind == "farm" and which == "me":             # the cell's mark, as _me reads it, and what was pushed
+        fa = me.farm_age
+        stale = me.farm_stale or (fa is not None and fa > FARM_STALE_S)
+        mark = ("✗ ", WAITING) if stale else ("◐ ", WARN) if fa is None or fa > 30 else ("● ", GOOD)
+        what = (("farm_stale: no push " + ("since your grange started" if fa is None else f"for {age(fa)}")) if stale
+                else "no push yet" if fa is None else f"pushed {_since(fa)} ago")
+        line(mark, ("you", f"bold {INK}"), (f" = {what}", INK2))
+        if stale:
+            line(("Is agent-farm running?", INK2))
+        line((_reported(me.agents), INK2))
+        return t
+    elif kind == "farm" and p is not None:             # the cell's mark, and what their grange relays of their farm
         rec = p.record
-        line((col.name, f"bold {INK}"), (" · their agent-farm, as their grange relays it", INK2))
         if rec is None:
-            line(("no record held, so nothing to say about their farm", INK2))
+            mark, what = ("○ ", MUTED), "no record"
+        elif rec.farm_stale:
+            mark, what = ("✗ ", CRIT), "farm_stale: " + ("never pushed" if rec.farm_age is None else
+                                                          f"last push {_since(rec.farm_age)} ago")
+        elif rec.farm_age is None:
+            mark, what = ("● ", GOOD), "no push yet"
         else:
-            if rec.farm_age is None:
-                line(("their farm has never pushed since their grange started", INK2))
-            else:
-                line((f"last push {rec.farm_age:.0f} s ago", f"bold {INK}"),
-                     ("  (relayed: their grange's age plus how long the record has travelled)", MUTED))
-            if rec.farm_stale:
-                line(("✗ ", CRIT), ("farm_stale", INK), (": their grange flagged the farm as quiet; its last agents "
-                                                         "stay on boards, flagged (R6.3)", INK2))
-            line((f"{rec.agents} agent(s) reported", INK2))
+            mark, what = ("◐ ", WARN) if rec.farm_age > 45 else ("● ", GOOD), f"pushed {_since(rec.farm_age)} ago"
+        line(mark, (col.name, f"bold {INK}"), (f" = {what}", INK2))
+        if rec is not None:
+            line((_reported(rec.agents), INK2))
+        return t
     else:
         return None
-
-    if kind == "farm":                                 # the four rows above end their own tips: they returned
-        line(*LEGEND[kind])
-        src = SOURCE_TIP.get((kind, "me" if which == "me" else "peer"))
-        if src and not stopped:
-            line((src, MUTED))
-        if col is not None and col.brk is not None and kind in LAYERS and LAYERS.index(kind) > col.brk:
-            line(("Greyed: this column already breaks at ", MUTED), (LAYERS[col.brk], INK2),
-                 ("; this cell is its consequence, not a separate problem.", MUTED))
     return t
 
 

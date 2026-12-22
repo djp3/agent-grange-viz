@@ -372,6 +372,69 @@ def test_the_tip_on_the_headscale_rows_name_does_not_say_where_the_row_comes_fro
     assert "GET /v1/tailnet" in stack.tip_for(quiet, stack.build(quiet), "layer:headscale").plain
 
 
+def test_the_farm_rows_tips_give_the_cells_mark_then_the_agents_reported():
+    """The cell's own mark in its colour and when the farm last pushed, then how many agents it
+    reports. No legend in a cell's tip, no line of where the data comes from, no rule numbers,
+    no count of pushes, and nothing of how an age is relayed."""
+    def farm(name: str, age_s, stale: bool = False, agents: int = 5) -> Peer:
+        return Peer(key=name, name=name, address=f"100.64.0.{len(name)}:7789", bound=True,
+                    tailnet=Tailnet(online=True, path="direct"), gossip=Gossip(role="pool", last_ok_age=1.0),
+                    record=Record(seen_age=2.0, farm_age=age_s, farm_stale=stale, agents=agents))
+
+    none = Peer(key="hal", name="hal", address="100.64.0.21:7789", bound=True, tailnet=Tailnet(online=False))
+    snap = today([farm("alice", 12.4), farm("bobby", 52.0), farm("kenji", 84.0, True), farm("carole", None, True, 0),
+                  farm("davina", None, agents=1), none], has_mesh=True)
+    snap.me.farm_age, snap.me.agents, snap.me.farm_pushes = 7.2, 11, 55008
+    cols = stack.build(snap)
+
+    def tip(name: str):
+        t = stack.tip_for(snap, cols, f"farm:{name if name == 'me' else col(cols, name).key}")
+        for gone in ("Source:", "pushed < 45 s", "R6.", "R5.", "pushes", "relayed", "breaks at", "(s)", "on this"):
+            assert gone not in t.plain, (name, gone)
+        return t.plain.splitlines(), t.spans[0].style
+
+    assert tip("alice") == (["● alice = pushed 12 s ago", "5 agents reported"], theme.GOOD)
+    assert tip("bobby") == (["◐ bobby = pushed 52 s ago", "5 agents reported"], theme.WARN)
+    assert tip("kenji") == (["✗ kenji = farm_stale: last push 1m24 ago", "5 agents reported"], theme.CRIT)
+    assert tip("carole") == (["✗ carole = farm_stale: never pushed", "0 agents reported"], theme.CRIT)
+    assert tip("davina") == (["● davina = no push yet", "1 agent reported"], theme.GOOD)
+    assert tip("hal") == (["○ hal = no record"], theme.MUTED)
+    for name in ("alice", "bobby", "kenji", "carole", "davina", "hal"):       # the mark is the cell's own
+        c = col(cols, name).at("farm")
+        assert tip(name)[1] == stack.TONE[c.tone] and tip(name)[0][0][0] == (c.glyph or stack.MARK[c.tone]), name
+
+    assert tip("me") == (["● you = pushed 7 s ago", "11 agents reported"], theme.GOOD)
+    snap.me.farm_age = 41.0
+    assert tip("me") == (["◐ you = pushed 41 s ago", "11 agents reported"], theme.WARN)
+    snap.me.farm_age = 84.0
+    assert tip("me") == (["✗ you = farm_stale: no push for 1m24", "Is agent-farm running?", "11 agents reported"],
+                         theme.WAITING)
+    snap.me.farm_age, snap.me.agents = None, 0
+    assert tip("me") == (["◐ you = no push yet", "0 agents reported"], theme.WARN)
+    snap.me.farm_stale = True
+    assert tip("me")[0][:2] == ["✗ you = farm_stale: no push since your grange started", "Is agent-farm running?"]
+    for stage in (7.2, 41.0, 84.0, None):                                    # and so is yours
+        snap.me.farm_age, snap.me.farm_stale = stage, False
+        c = stack.build(snap)[0].at("farm")
+        t = stack.tip_for(snap, stack.build(snap), "farm:me")
+        assert t.spans[0].style == stack.TONE[c.tone] and t.plain[0] == (c.glyph or stack.MARK[c.tone]), stage
+
+    down = not_running([device("lightsail-test")])
+    cols_down = stack.build(down)
+    for which, name in (("me", "you"), (col(cols_down, "lightsail-test").key, "lightsail-test")):
+        said = stack.tip_for(down, cols_down, f"farm:{which}").plain.splitlines()
+        assert said[0] == f"· {name} = not known" and "not running" in said[1] and "503" in said[1]
+        assert said[-1] == "cd docker && make update, in agent-grange, starts it again."
+
+    name = stack.tip_for(snap, cols, "layer:farm").plain.splitlines()
+    assert name == ["farm · each teammate's agent-farm, as their grange relays it",
+                    "● pushed < 45 s ago  ◐ 45–60 s  ✗ farm_stale  ○ no record  · not known",
+                    "first line   the bar: time since that farm last pushed its list, filling toward the 60 s "
+                    "farm_stale line",
+                    "second line  how many agents that farm reports",
+                    f"Your own column: agent-farm on {stack.desktop.here()}, pushing to your grange"]
+
+
 def test_the_record_rows_tips_give_the_cells_mark_then_the_records_three_numbers():
     """The cell's own mark in its colour and what it says. Then rev, counter and incarnation, each
     with what moves it: yours and a teammate's read alike. No legend in a cell's tip, no line of
@@ -897,12 +960,17 @@ def test_tips_say_what_is_not_known_without_the_mesh():
     assert "4ms" in stack.tip_for(snap, cols, f"tailnet:{key}").plain and "40 s" in stack.tip_for(snap, cols, f"tailnet:{key}").plain
 
 
-def test_a_cell_below_a_break_says_it_is_a_consequence():
+def test_a_cell_below_a_break_does_not_say_so_in_its_tip():
+    """It is drawn greyed, which is the grid's to show. Where the column breaks is said by the
+    verdict's tip, and by the diagnosis."""
     snap = demo_at(165)
     cols = stack.build(snap)
     frank = col(cols, "frank")
-    assert "consequence" in stack.tip_for(snap, cols, f"farm:{frank.key}").plain
-    assert "consequence" not in stack.tip_for(snap, cols, f"tailnet:{frank.key}").plain
+    assert frank.brk is not None and stack.LAYERS[frank.brk] != "farm"
+    for kind in ("tailnet", "gossip", "record", "farm"):
+        tip = stack.tip_for(snap, cols, f"{kind}:{frank.key}").plain
+        assert "consequence" not in tip and "breaks at" not in tip and "Greyed" not in tip, kind
+    assert f"breaks at {stack.LAYERS[frank.brk]}" in stack.tip_for(snap, cols, f"verdict:{frank.key}").plain
 
 
 def test_the_diagnosis_lists_breaks_yours_first_and_strangers_last():
