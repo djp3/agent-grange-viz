@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import main
+import stack
 from demo import DemoSource
 from model import Snapshot
 from live import LiveSource
@@ -288,6 +289,20 @@ async def test_the_top_line_names_the_app_and_no_view():
         await pilot.pause()
         head = text_of(app, "#head")
         assert head.startswith("agent-grange-viz   demo   ") and "stack" not in head
+
+
+@drive
+async def test_the_top_line_does_not_give_the_incarnation():
+    """It gave the last six digits of a thirteen-digit number, which told nobody much. The whole
+    number is in the tip on your own record, where it is said what it is."""
+    app = main.GrangeViz(DemoSource(start=100.0), live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        head, me = text_of(app, "#head"), app.shown.me
+        assert me.incarnation and str(me.incarnation)[-6:] not in head and "inc " not in head
+        assert f"group {me.group} · cursor {me.cursor}" in head, "what stood either side of it now meets"
+        tip = stack.tip_for(app.shown, app.columns, "record:me").plain
+        assert str(me.incarnation) in tip and "top line" not in tip
 
 
 @drive

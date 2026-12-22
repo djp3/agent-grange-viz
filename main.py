@@ -5,7 +5,7 @@ agent-grange-viz: watch agent-grange's communication plane, and see where it bre
 
 One window, read top to bottom:
 
-- The top line: this Mac's grange (id, tailnet address, group, incarnation, cursor), and how
+- The top line: this Mac's grange (id, tailnet address, group, cursor), and how
   many granges were found and are live. In the demo, where the demo is in its loop.
 - Two panels. Left, liveness: every record's seen age as a dot on a 0–60 s axis against the
   expiry wall. Right, tailnet: direct vs DERP, round trips, path changes, tailscaled's health.
@@ -414,9 +414,7 @@ class GrangeViz(App):
         else:
             t.append(me.gid or "?", style=f"bold {INK}")
             bits = ([f" @ {me.address}"] if me.address else []) + \
-                   [x for x in (f"group {me.group}" if me.group else "",
-                                f"inc …{str(me.incarnation)[-6:]}" if me.incarnation else "",
-                                f"cursor {me.cursor}") if x]
+                   [x for x in (f"group {me.group}" if me.group else "", f"cursor {me.cursor}") if x]
             t.append((bits[0] if me.address else "") + "".join(f" · {b}" for b in bits[1 if me.address else 0:]), style=INK2)
             if width >= 140:
                 found = me.peers_discovered if me.peers_discovered is not None else len(self.shown.peers)

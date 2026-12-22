@@ -1055,7 +1055,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         else:
             line(("on the board", INK2),
                  (f"; rev and counter come from {MESH}, which this grange has not answered", MUTED))
-        line(("incarnation ", MUTED), (str(me.incarnation), INK), ("  chosen at start; on the top line", INK2))
+        line(("incarnation ", MUTED), (str(me.incarnation), INK), ("  chosen at start", INK2))
         if me.duplicate_id:
             line(("✗ ", WAITING), ("another grange runs with your GRANGE_ID (R4.8)", INK))
     elif kind == "record" and p is not None:
