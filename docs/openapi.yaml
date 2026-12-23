@@ -53,9 +53,9 @@ info:
       moved on since they were agreed: a grange of agent-grange's `develop` speaks `proto` 2,
       and `/v1/mesh/gossip` is described here as such a grange answers it. `/v1/mesh` and
       `/v1/tailnet` are still described as a `proto` 1 grange answers them. What `proto` 2
-      added to those two (a `key` flag, `superuser_public_key_hash`, two more refusal counts,
-      and `online` and `tagged` for the sidecar) is in agent-grange's requirements (4.4, 5.5,
-      5.6) and not yet here.
+      added to those two (a `key` flag, `superuser_public_key_hash`, a `key_entries` list,
+      two more refusal counts, and `online` and `tagged` for the sidecar) is in agent-grange's
+      requirements (4.4, 5.5, 5.6) and not yet here.
     - **Nothing unasked.** A grange whose agreed routes are never called does nothing it
       would not do without them, apart from keeping a few counts in memory: it reads its
       sidecar no more often, and it sends no pings (R5.19).
@@ -353,6 +353,13 @@ paths:
         `incarnation`, `counter`, `rev` and `farm_age_s`. `grange` may be this grange's own
         id; the body is then its own record as it pushes it.
 
+        `key_entries` holds the key entry this grange would add to a message it sent to
+        `grange` (R5.38): the entry it remembers for that grange, while nothing shows that the
+        grange holds it yet. So it has one entry or none. It is empty for this grange's own id,
+        and when the record shown already carries the entry remembered. While an entry is on
+        its way, the record can still carry an older one; that is as it should be. A grange
+        built before the field (agent-grange before `2ce8d7c`) answers without it.
+
         When no record is held for `grange` (it was never heard of, or its record expired or
         left), the answer is still 200: `records` is empty and the digest has no entry for
         it. `forgotten` in `/v1/mesh` says why a record is gone.
@@ -386,6 +393,8 @@ paths:
               examples:
                 held:
                   $ref: '#/components/examples/GossipHeld'
+                key-on-its-way:
+                  $ref: '#/components/examples/GossipKeyOnItsWay'
                 no-record:
                   $ref: '#/components/examples/GossipNoRecord'
         '400':
@@ -1055,10 +1064,10 @@ components:
       type: object
       x-rule: R5.36
       description: |
-        A gossip message as `/v1/mesh/gossip` answers one: the six fields a message has, in
+        A gossip message as `/v1/mesh/gossip` answers one: the seven fields a message has, in
         this order. On the tailnet a push leaves `digest` out and a repair request has no
         bodies; here both are always present.
-      required: [proto, group, superuser_public_key_hash, from, digest, records]
+      required: [proto, group, superuser_public_key_hash, from, digest, records, key_entries]
       properties:
         proto: {type: integer, description: The protocol version this grange speaks.}
         group: {type: string}
@@ -1077,6 +1086,16 @@ components:
           description: The record held for the id asked for, or nothing.
           items:
             $ref: '#/components/schemas/GossipRecord'
+        key_entries:
+          type: array
+          x-rule: R5.37
+          maxItems: 1
+          description: |
+            The key entries that travel beside the records (R5.37). On the tailnet a message
+            may carry up to 16. Here it holds the one this grange would send to the grange
+            asked for (R5.38), or nothing. Each has the shape of a record's `key`.
+          items:
+            $ref: '#/components/schemas/KeyEntry'
 
     Mesh:
       type: object
@@ -1496,6 +1515,44 @@ components:
             agents:
               - {owner: alice, name: acme-web-pr-7 docs, state: idle}
               - {owner: alice, name: acme-api-pr-31 fix tests, state: busy}
+        key_entries: []
+    GossipKeyOnItsWay:
+      summary: The same grange asked for bob, whose record shows no key yet while an entry for him is remembered
+      description: |
+        The super user put bob's entry to djp3's grange, and bob's own grange has not shown it
+        yet. So the record held for bob has `key` null, and `key_entries` has the entry a
+        message to bob would carry. `public_key` and `sig` are cut short here: the real ones
+        are 1762 and 3228 characters.
+      value:
+        proto: 2
+        group: default
+        superuser_public_key_hash: 'sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345'
+        from: djp3
+        digest:
+          djp3: [1763323200123, 418, 12, 7.2]
+          alice: [1763322000047, 535, 9, 12.0]
+          bob: [1763321990310, 541, 4, 3.1]
+        records:
+          - proto: 2
+            group: default
+            grange: bob
+            incarnation: 1763321990310
+            counter: 541
+            rev: 4
+            farm_age_s: 3.1
+            farm_stale: false
+            leaving: false
+            key: null
+            agents:
+              - {owner: bob, name: acme-infra-pr-12 flaky job, state: waiting}
+        key_entries:
+          - signed:
+              format_version: 1
+              group: default
+              grange: bob
+              key_serial: 2
+              public_key: 'ml-dsa-44:QUJDQUJDQUJDQUJDQUJD'
+            sig: c2lnc2lnc2lnc2lnc2lnc2ln
     GossipNoRecord:
       summary: The same grange asked for frank, whose record expired half a minute ago
       value:
@@ -1508,6 +1565,7 @@ components:
           alice: [1763322000047, 538, 9, 14.6]
           bob: [1763321990310, 544, 4, 5.7]
         records: []
+        key_entries: []
     MeshTeam:
       summary: A team of five as djp3 sees it; alice is as in the requirements' example, frank's lid is shut, judy runs another group, ivan restarted half a minute ago
       description: |

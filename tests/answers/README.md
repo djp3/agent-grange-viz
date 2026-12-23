@@ -81,3 +81,6 @@ the body agree, as R5.36 says.
 
 Not among them, because that grange could not produce them yet: an answer whose body has a key
 entry, and one for another grange's record.
+
+These three were taken before agent-grange gave a gossip message a seventh field,
+`key_entries` (its `2ce8d7c`), so they have six. `docs/openapi.yaml` describes seven.
