@@ -39,14 +39,20 @@ def T(*parts) -> Text:
 
 
 def spread(left: Text, right: Text, w: int) -> Text:
-    """left, then right flush with the edge; left gives way first."""
-    if left.cell_len + right.cell_len + 1 > w:
+    """left, then right flush with the edge. Short of room left gives way first: it is cut, and
+    left out altogether once there is no room for a letter of it and its ellipsis. right is cut
+    only when it is wider than `w` by itself."""
+    room = w - right.cell_len - 1                     # for left, with a cell between the two
+    if left.cell_len <= room:
+        return T(left, " " * (w - left.cell_len - right.cell_len), right)
+    if room >= 2:
         left = left.copy()
-        left.truncate(max(0, w - right.cell_len - 1), overflow="ellipsis")
-    if left.cell_len + right.cell_len + 1 > w:
+        left.truncate(room, overflow="ellipsis")
+        return T(left, " ", right)
+    if right.cell_len > w:
         right = right.copy()
-        right.truncate(max(0, w - left.cell_len - 1), overflow="ellipsis")
-    return T(left, " " * max(1, w - left.cell_len - right.cell_len), right)
+        right.truncate(max(0, w), overflow="ellipsis")
+    return T(" " * (w - right.cell_len), right)
 
 
 def clip(t: Text, w: int) -> Text:
