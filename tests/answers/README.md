@@ -41,3 +41,22 @@ What the real daemon showed that the stand-in had not: its version carries a bui
 the number; a device reached through the relay has no endpoint and can be listed online and
 active with no handshake yet and nothing received; and a relayed ping has no endpoint, and the
 relay's region id and code.
+
+## A grange alone on `proto` 2
+
+Two more from a real grange, taken on 2026-12-23 from a developer's grange running
+agent-grange's `develop` (`0e29b0e`) about 80 seconds after it started, while its five teammates
+were still on `proto` 1. Scrubbed as the four above: the teammates' hostnames became
+`grange-teammate-1` to `grange-teammate-5`, every address was renumbered into `100.64.0.x`, the
+relay's region code was written `headscale`, and `superuser_public_key_hash` was replaced with
+the example hash of agent-grange's requirements (4.4). Nothing else was altered.
+
+| file | what it is |
+|---|---|
+| `mesh-real-alone-on-proto-2.json` | `GET /v1/mesh`: `proto` 2, five discovered addresses and none bound, one teammate answering 409 `proto 2, this grange speaks 1`, and this grange's own refusal of that teammate, `proto 1, this grange speaks 2` |
+| `tailnet-real-online-tagged.json` | `GET /v1/tailnet` at the same moment, with the two newer fields `online` and `tagged`: five devices, one online, four offline |
+
+What they showed: a teammate on the older version answers and is refused in the same words
+with the two numbers changed round, and a teammate that is offline says nothing, so its version
+is not known. Every peer has `id` null, `record` null and `failed` true.
+

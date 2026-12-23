@@ -1,0 +1,209 @@
+{
+  "grange": "djp3",
+  "address": "100.64.0.1:7789",
+  "group": "default",
+  "proto": 2,
+  "incarnation": 1797984356011,
+  "rev": 4,
+  "counter": 12,
+  "key": false,
+  "superuser_public_key_hash": "sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345",
+  "cursor": 4,
+  "uptime_s": 81.9,
+  "image": {
+    "commit": "0e29b0e2c4d87a48a6d6d944d0c8e2b069588ddd",
+    "tag": "agent-grange-latest",
+    "tag_commit": "adb4a727aca98c03de759b2f4d416811387cb254",
+    "verdict": "ahead"
+  },
+  "freshness": {
+    "last_polled": "2026-12-23T00:06:55+00:00",
+    "last_summary": "image is 7 commit(s) ahead of tag 'agent-grange-latest' (unreleased work)",
+    "recheck_seconds": 30.0,
+    "polls": 2,
+    "consecutive_unchanged_polls": 1
+  },
+  "farm": {
+    "last_push_age_s": 8.4,
+    "pushes": 5,
+    "stale": false,
+    "agents": 11
+  },
+  "local_api": {
+    "long_polls": 2
+  },
+  "gossip": {
+    "sent": {
+      "push": 0,
+      "repair": 3,
+      "probe": 27
+    },
+    "outstanding": 1,
+    "neighbours": [],
+    "discovered": 5,
+    "live": 0,
+    "last_ok_age_s": null,
+    "discovery_age_s": 21.8,
+    "resumes": 0,
+    "corrections": 0
+  },
+  "duplicate_id": false,
+  "duplicate_source": null,
+  "peers": [
+    {
+      "address": "100.64.0.2:7789",
+      "id": null,
+      "hostname": "grange-teammate-1",
+      "hint": false,
+      "failed": true,
+      "role": "outside",
+      "last_ok_age_s": null,
+      "last_status": null,
+      "fails": 9,
+      "last_fail_age_s": 2.8,
+      "last_fail_status": null,
+      "last_error": "timeout",
+      "sent": {
+        "push": 0,
+        "repair": 0,
+        "probe": 10
+      },
+      "recv": {
+        "push": 0,
+        "repair": 0
+      },
+      "bytes_out": 0,
+      "bytes_in": 0,
+      "lag": null,
+      "record": null
+    },
+    {
+      "address": "100.64.0.3:7789",
+      "id": null,
+      "hostname": "grange-teammate-2",
+      "hint": true,
+      "failed": true,
+      "role": "outside",
+      "last_ok_age_s": null,
+      "last_status": 409,
+      "fails": 7,
+      "last_fail_age_s": 21.5,
+      "last_fail_status": 409,
+      "last_error": "proto 2, this grange speaks 1",
+      "sent": {
+        "push": 0,
+        "repair": 3,
+        "probe": 4
+      },
+      "recv": {
+        "push": 0,
+        "repair": 0
+      },
+      "bytes_out": 1651,
+      "bytes_in": 977,
+      "lag": null,
+      "record": null
+    },
+    {
+      "address": "100.64.0.4:7789",
+      "id": null,
+      "hostname": "grange-teammate-3",
+      "hint": false,
+      "failed": true,
+      "role": "outside",
+      "last_ok_age_s": null,
+      "last_status": null,
+      "fails": 5,
+      "last_fail_age_s": 5.8,
+      "last_fail_status": null,
+      "last_error": "timeout",
+      "sent": {
+        "push": 0,
+        "repair": 0,
+        "probe": 5
+      },
+      "recv": {
+        "push": 0,
+        "repair": 0
+      },
+      "bytes_out": 0,
+      "bytes_in": 0,
+      "lag": null,
+      "record": null
+    },
+    {
+      "address": "100.64.0.5:7789",
+      "id": null,
+      "hostname": "grange-teammate-4",
+      "hint": false,
+      "failed": true,
+      "role": "outside",
+      "last_ok_age_s": null,
+      "last_status": null,
+      "fails": 4,
+      "last_fail_age_s": 20.8,
+      "last_fail_status": null,
+      "last_error": "timeout",
+      "sent": {
+        "push": 0,
+        "repair": 0,
+        "probe": 4
+      },
+      "recv": {
+        "push": 0,
+        "repair": 0
+      },
+      "bytes_out": 0,
+      "bytes_in": 0,
+      "lag": null,
+      "record": null
+    },
+    {
+      "address": "100.64.0.6:7789",
+      "id": null,
+      "hostname": "grange-teammate-5",
+      "hint": false,
+      "failed": true,
+      "role": "outside",
+      "last_ok_age_s": null,
+      "last_status": null,
+      "fails": 4,
+      "last_fail_age_s": 11.8,
+      "last_fail_status": null,
+      "last_error": "timeout",
+      "sent": {
+        "push": 0,
+        "repair": 0,
+        "probe": 4
+      },
+      "recv": {
+        "push": 0,
+        "repair": 0
+      },
+      "bytes_out": 0,
+      "bytes_in": 0,
+      "lag": null,
+      "record": null
+    }
+  ],
+  "forgotten": [],
+  "rejected": {
+    "proto": 6,
+    "group": 0,
+    "superuser": 0,
+    "identity": 0,
+    "key": 0,
+    "overflow": 0
+  },
+  "refusals": [
+    {
+      "source": "100.64.0.3",
+      "address": "100.64.0.3:7789",
+      "kind": "proto",
+      "status": 409,
+      "count": 6,
+      "last_age_s": 4.0,
+      "note": "proto 1, this grange speaks 2"
+    }
+  ]
+}

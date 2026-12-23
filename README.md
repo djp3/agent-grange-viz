@@ -208,7 +208,9 @@ cannot say that there was no news. A long diagnosis takes the rows it needs firs
 | `ok` | nowhere | every layer holds |
 | `offline` | tailnet | headscale says the device is gone: laptop off, sidecar stopped, or removed |
 | `timeout` | gossip | no exchange is answered; with headscale still saying online, a lid is probably shut |
-| `refused` | gossip | it answers 409 or 403: another group or protocol, or not a tagged grange |
+| `refused` | gossip | it answers 409 or 403: another group, or not a tagged grange |
+| `old proto` | gossip | its grange speaks an older version of the gossip protocol than yours, so the two refuse each other and no record passes; its owner needs `make update` |
+| `new proto` | gossip | its grange speaks a newer version than yours: yours is the old one, and yours to update (yellow) |
 | `outdated` | gossip | it answers 503: its image is out of date, and they need `make update` |
 | `silent` | record | its record is still held and has not been refreshed for 45 seconds; it expires at 60 |
 | `expired`, `left`, `gone` | record | the record went: it timed out, their grange said goodbye, or (where only `GET /v1/mesh` could tell) one of the two |

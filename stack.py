@@ -56,7 +56,7 @@ DIAG_MIN = 7                                   # the diagnosis keeps its rule, t
 NEWS_MIN = 5                                   # the farm news under it: a blank line, its title, three rows
 SHORT = {"refused": "refuse", "timeout": "t/o", "offline": "off", "expired": "gone", "no farm": "farm",
          "outdated": "503", "no body": "body?", "no sock": "sock?", "log out": "logout", "stopped": "stop",
-         "unknown": "?"}
+         "unknown": "?", "old proto": "older", "new proto": "newer"}
 SIDECAR_WORD = {"ok": ("ok",), "no-control": ("no control", "no ctrl", "ctrl?"),
                 "no-socket": ("no socket", "no sock", "sock?"), "logged-out": ("logged out", "log out", "logout"),
                 "unknown": ("unknown", "?")}
@@ -116,6 +116,15 @@ def agents(n: int) -> tuple:
     return ("fit", f"{n} agent" + ("" if n == 1 else "s"), f"{n} agt" + ("" if n == 1 else "s"), f"{n} ag")
 
 
+def other_proto(snap: Snapshot, g) -> Optional[tuple]:
+    """(theirs, yours) when the exchanges with an address fail and a refusal says its grange
+    speaks another version of the gossip protocol than yours; else None. Older or newer, the
+    two refuse each other (R5.11), and no record passes until one of them is updated."""
+    if g is None or not g.failing or g.proto is None or snap.me.proto is None or g.proto == snap.me.proto:
+        return None
+    return g.proto, snap.me.proto
+
+
 def _unknown() -> Cell:
     return Cell("none", [UNKNOWN, ""], glyph="·", ghost=True)
 
@@ -144,7 +153,8 @@ def _judge(col: Column) -> None:
     elif layer == "gossip":
         first = c("gossip").lines[0]
         word = (first[-1] if isinstance(first, tuple) else first).split()[0]   # the status code
-        col.verdict = {"t/o": "timeout", "409": "refused", "403": "refused", "503": "outdated"}.get(word, word)
+        col.verdict = {"t/o": "timeout", "409": "refused", "403": "refused", "503": "outdated",
+                       "old": "old proto", "new": "new proto"}.get(word, word)
         col.vtone = "bad"
     elif layer == "record":                            # the cell says why in a word (expired, left, no body),
         first = c("record").lines[0]                   # or is the bar of a record held and not heard from
@@ -191,7 +201,11 @@ def _peer(snap: Snapshot, p: Peer) -> Column:
     else:
         updown = f"↑{sum(g.sent.values())} ↓{sum(g.recv.values())}"
         code = "t/o" if g.last_status is None else str(g.last_status)
-        if g.failing:                                  # why it failed, and how long ago; never clipped
+        other = other_proto(snap, g)
+        if other is not None:                          # another version of the protocol: that is why, whatever
+            word = "older" if other[0] < other[1] else "newer"     # the last code. Newer: yours is the old one
+            col.cells.append(Cell("bad" if word == "older" else "you", [("fit", f"{word} proto", word, word[:3]), updown]))
+        elif g.failing:                                # why it failed, and how long ago; never clipped
             ago = g.last_fail_age or 0.0
             col.cells.append(Cell("bad", [("fit", f"{code} {age(ago)}", f"{code} {short_age(ago)}", code), updown]))
         elif g.last_ok_age is not None:                # the mark says ok; the age is enough
@@ -254,6 +268,16 @@ def _diagnose(snap: Snapshot, col: Column, p: Peer) -> None:
     if layer == "tailnet":
         col.diag = ("bad", "tailnet", f"headscale says offline · no path · {rec_state}",
                     "its sidecar is down or the laptop is off; nothing to do here")
+    elif layer == "gossip" and other_proto(snap, g) is not None:
+        theirs, ours = other_proto(snap, g)
+        if theirs < ours:
+            col.diag = ("bad", "gossip", f"tailnet fine · its grange speaks protocol {theirs}, an older version than "
+                                         f"yours ({ours}): the two refuse each other (R5.11)",
+                        "its owner updates it: make update, in agent-grange")
+        else:
+            col.diag = ("you", "gossip", f"tailnet fine · its grange speaks protocol {theirs}, a newer version than "
+                                         f"yours ({ours}): the two refuse each other (R5.11)",
+                        "yours is the older one: make update, in agent-grange")
     elif layer == "gossip" and g is not None:
         code = "t/o" if g.last_status is None else str(g.last_status)
         fails = f"{g.fails} failed, last {age(g.last_fail_age)} ago"
@@ -1172,7 +1196,19 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         else:
             why = _why(g)
             fails = f"{g.fails} failure{'' if g.fails == 1 else 's'} in all"
-            if g.failing:
+            other = other_proto(snap, g)
+            if other is not None:
+                theirs, ours = other
+                when = f", {_ago(g.last_fail_age)}" if g.last_fail_age is not None else ""
+                if theirs < ours:
+                    means(f"failing: older protocol ({theirs}; yours is {ours}){when}",
+                          "Its grange and yours refuse each other until it is updated.")
+                else:
+                    means(f"failing: newer protocol ({theirs}; yours is {ours}){when}",
+                          "Its grange and yours refuse each other until yours is updated: make update, in agent-grange.")
+                line(((f"Last good exchange {age(g.last_ok_age)} ago" if g.last_ok_age is not None else
+                       "No good exchange yet") + f" · {fails}", INK2))
+            elif g.failing:
                 when = f", {_ago(g.last_fail_age)}" if g.last_fail_age is not None else ""
                 means(f"failing: {why}{when}",
                       f"It said: {g.last_note}" if g.last_status is not None and g.last_note else "")
@@ -1228,6 +1264,9 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
                   "Records are kept by id. Until an exchange names who answers at this address, none can be shown here.")
         else:
             means("no record held")
+        other = other_proto(snap, p.gossip)
+        if rec is None and other is not None:          # and none will come while the two speak different versions
+            line((f"Its grange speaks protocol {other[0]} and yours {other[1]}, so no record passes between them.", INK2))
         return t
     elif kind == "farm" and which == "me":             # the cell's mark, as _me reads it, and what was pushed
         fa = me.farm_age

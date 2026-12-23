@@ -1235,3 +1235,56 @@ def test_start_reads_and_stop_stops(grange):
     time.sleep(0.6)
     assert len(grange.requests) <= asked + 1             # a request in flight may land; no more follow
     assert grange.wrote() == []
+
+
+# ---- a grange on another version of the protocol -----------------------------------------------------
+def test_the_version_a_teammates_grange_speaks_is_read_from_the_refusals(grange):
+    """A real grange alone on proto 2 (tests/answers). The teammate that answers refuses it with
+    "proto 2, this grange speaks 1", and is refused by it in the same words turned round. One
+    that is offline says nothing, so nothing is known of its version."""
+    grange.mesh, grange.tailnet = answer("mesh-real-alone-on-proto-2.json"), answer("tailnet-real-online-tagged.json")
+    src, _clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    snap = src.snapshot()
+    assert snap.me.proto == 2
+    by = {p.address: p for p in snap.peers}
+    answers, silent = by["100.64.0.3:7789"], by["100.64.0.2:7789"]
+    assert (answers.gossip.last_status, answers.gossip.proto, answers.gossip.failing) == (409, 1, True)
+    assert (silent.gossip.last_status, silent.gossip.proto) == (None, None)
+    assert [p.gossip.proto for p in snap.peers].count(1) == 1 and all(p.bound is False for p in snap.peers)
+
+
+def test_this_granges_own_refusal_says_the_version_too_while_it_is_fresh(grange):
+    """Their request reached this grange and was refused for its version, while this grange's
+    own requests to them time out. A refusal from long ago says nothing of now: they may have
+    updated since. Nor does a refusal for another reason, or one from another address."""
+    mesh = answer("mesh-real-alone-on-proto-2.json")
+    peer = next(p for p in mesh["peers"] if p["address"] == "100.64.0.3:7789")
+    peer.update(last_status=None, last_fail_status=None, last_error="timeout")
+    grange.mesh = mesh
+    src, _clock = source(grange)
+
+    def speaks():
+        src._mesh_due = 0.0
+        src.poll_api()
+        return {p.address: p.gossip.proto for p in src.snapshot().peers}["100.64.0.3:7789"]
+
+    assert speaks() == 1, "refused here 4 s ago"
+    # It has updated since: an exchange went well after that refusal, and the timeout that followed is
+    # only a timeout. What the refusal said is past, though it is not a minute and a half old.
+    mesh["refusals"][0]["last_age_s"] = 60.0
+    peer.update(last_ok_age_s=10.0, last_fail_age_s=1.0)
+    assert speaks() is None, "refused 60 s ago, a good exchange 10 s ago"
+    peer.update(last_ok_age_s=70.0)
+    assert speaks() == 1, "the good exchange was before the refusal: it has gone back, or another grange answers there"
+    peer.update(last_ok_age_s=None)
+    mesh["refusals"][0]["last_age_s"] = 4.0
+    mesh["refusals"][0]["last_age_s"] = 600.0
+    assert speaks() is None, "ten minutes ago"
+    mesh["refusals"][0].update(last_age_s=4.0, kind="group", note="group 'x' is not 'default'")
+    assert speaks() is None, "another reason"
+    mesh["refusals"][0].update(kind="proto", note="proto 1, this grange speaks 2", address="100.64.0.9:7789")
+    assert speaks() is None, "another address"
+    mesh["refusals"][0].update(address="100.64.0.3:7789", note="something a later grange words differently")
+    assert speaks() is None, "words this viewer does not know"
+
