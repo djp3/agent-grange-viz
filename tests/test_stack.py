@@ -372,6 +372,38 @@ def test_the_tip_on_the_headscale_rows_name_does_not_say_where_the_row_comes_fro
     assert "GET /v1/tailnet" in stack.tip_for(quiet, stack.build(quiet), "layer:headscale").plain
 
 
+def test_every_cells_tip_opens_with_the_mark_the_grid_draws_in_that_cell():
+    """Not the mark the cell would have had: the one that is drawn. A cell is greyed when its
+    column breaks higher up or nothing vouches for it, and the grid then draws a dot; so does
+    its tip, in the tips' own grey (the grid's is too faint on a tip's background). Checked for
+    every cell of the rows through the demo's loop, and with the grange stopped."""
+    def as_drawn(column, li: int) -> tuple:
+        cell = stack._cell(column, li, 0, 12, False)
+        colour = next(str(span.style) for span in cell.spans if span.start <= 1 < span.end)
+        return cell.plain[1], colour.split(" on ")[0]    # the mark's own colour: a break also has a background
+
+    seen = set()
+    snaps = [demo_at(t) for t in (0, 40, 70, 95, 120, 133, 165, 203, 216, 240, 285, 480)]
+    snaps.append(not_running([healthy("alice"), device("lightsail-test")]))
+    lost = demo_at(165)                                # your own column breaks at the top: all under it is greyed
+    lost.sidecar = Sidecar(state="no-socket", since=40.0)
+    for snap in snaps + [lost]:
+        cols = stack.build(snap)
+        for column in cols:
+            for li, layer in enumerate(stack.LAYERS):
+                mark, colour = as_drawn(column, li)
+                tip = stack.tip_for(snap, cols, f"{layer}:{column.key}")
+                greyed = colour == theme.AXIS
+                where = (snap.loop, column.name, layer, tip.plain.splitlines()[0])
+                assert tip.plain[:2] == mark + " ", where
+                assert str(tip.spans[0].style) == (theme.MUTED if greyed else colour), where
+                assert greyed == (mark == "·" and (column.brk is not None and li > column.brk or column.cells[li].ghost)) \
+                    or not greyed, where
+                seen.add((mark, greyed))
+    assert {mark for mark, _ in seen} >= {"●", "○", "◐", "✗", "★", "·"}, "every mark the rows have was met"
+    assert ("·", True) in seen and any(not greyed for _, greyed in seen)
+
+
 def test_the_verdict_rows_tips_give_the_cells_mark_and_only_say_more_when_a_column_does_not_hold():
     """A column that holds has its mark and its name, and nothing after them. One that breaks or
     is degraded has the verdict's word and the row it happens at, then the diagnosis's own
@@ -440,6 +472,7 @@ def test_the_farm_rows_tips_give_the_cells_mark_then_the_agents_reported():
     cols = stack.build(snap)
 
     def tip(name: str):
+        cols = stack.build(snap)
         t = stack.tip_for(snap, cols, f"farm:{name if name == 'me' else col(cols, name).key}")
         for gone in ("Source:", "pushed < 45 s", "R6.", "R5.", "pushes", "relayed", "breaks at", "(s)", "on this"):
             assert gone not in t.plain, (name, gone)
@@ -450,10 +483,7 @@ def test_the_farm_rows_tips_give_the_cells_mark_then_the_agents_reported():
     assert tip("kenji") == (["✗ kenji = farm_stale: last push 1m24 ago", "5 agents reported"], theme.CRIT)
     assert tip("carole") == (["✗ carole = farm_stale: never pushed", "0 agents reported"], theme.CRIT)
     assert tip("davina") == (["● davina = no push yet", "1 agent reported"], theme.GOOD)
-    assert tip("hal") == (["○ hal = no record"], theme.MUTED)
-    for name in ("alice", "bobby", "kenji", "carole", "davina", "hal"):       # the mark is the cell's own
-        c = col(cols, name).at("farm")
-        assert tip(name)[1] == stack.TONE[c.tone] and tip(name)[0][0][0] == (c.glyph or stack.MARK[c.tone]), name
+    assert tip("hal") == (["· hal = no record"], theme.MUTED), "greyed: its column breaks at the tailnet row"
 
     assert tip("me") == (["● you = pushed 7 s ago", "11 agents reported"], theme.GOOD)
     snap.me.farm_age = 41.0
@@ -465,11 +495,6 @@ def test_the_farm_rows_tips_give_the_cells_mark_then_the_agents_reported():
     assert tip("me") == (["◐ you = no push yet", "0 agents reported"], theme.WARN)
     snap.me.farm_stale = True
     assert tip("me")[0][:2] == ["✗ you = farm_stale: no push since your grange started", "Is agent-farm running?"]
-    for stage in (7.2, 41.0, 84.0, None):                                    # and so is yours
-        snap.me.farm_age, snap.me.farm_stale = stage, False
-        c = stack.build(snap)[0].at("farm")
-        t = stack.tip_for(snap, stack.build(snap), "farm:me")
-        assert t.spans[0].style == stack.TONE[c.tone] and t.plain[0] == (c.glyph or stack.MARK[c.tone]), stage
 
     down = not_running([device("lightsail-test")])
     cols_down = stack.build(down)
@@ -511,6 +536,7 @@ def test_the_record_rows_tips_give_the_cells_mark_then_the_records_three_numbers
     cols = stack.build(snap)
 
     def tip(name: str):
+        cols = stack.build(snap)
         t = stack.tip_for(snap, cols, f"record:{name if name == 'me' else col(cols, name).key}")
         for gone in ("Source:", "seen < 20 s", "R6.", "R4.", "expires", "Held", "= held", "publishes", "on the board",
                      "breaks at", "top line"):
@@ -530,7 +556,7 @@ def test_the_record_rows_tips_give_the_cells_mark_then_the_records_three_numbers
     assert tip("gus")[0][1] == "Your grange remembers it for 10 minutes, so an old copy can't bring it back."
     assert tip("zoe") == (["○ zoe = not tied to an id yet", "Records are kept by id. Until an exchange names who "
                                                            "answers at this address, none can be shown here."], theme.MUTED)
-    assert tip("hal") == (["✗ hal = no record held"], theme.CRIT)
+    assert tip("hal") == (["· hal = no record held"], theme.MUTED), "greyed: its column breaks at the tailnet row"
 
     mine = ["rev 1249 · changes when your farm's list changes", "counter 113706 · moves with every heartbeat",
             "incarnation 1796781196036 · set when your grange started; a restart makes a new one"]
@@ -581,7 +607,7 @@ def test_the_gossip_rows_tips_give_the_cells_mark_then_the_ledger():
     cols = stack.build(snap)
 
     def tip(name: str, of=None):
-        t = stack.tip_for(of or snap, cols if of is None else stack.build(of),
+        t = stack.tip_for(of or snap, stack.build(of or snap),
                           f"gossip:{name if name == 'me' else col(cols, name).key}")
         for gone in ("Source:", "last exchange good  ✗", "R6.", "R5.", "successor", "live set", "repair pool",
                      "consequence", "breaks at", "100.64."):
@@ -593,8 +619,8 @@ def test_the_gossip_rows_tips_give_the_cells_mark_then_the_ledger():
                              "Sent ↑      probe 26807 · push 3044 · repair 90428",
                              "Received ↓  push 2357 · repair 84201", "Bytes       32.0M out · 32.4M in"], theme.GOOD)
     rows, colour = tip("bob")
-    assert rows[:2] == ["✗ bob = failing: timed out, 2m16 ago", "Last good exchange 147h05 ago · 1 failure in all"]
-    assert colour == theme.CRIT and rows[-1].startswith("Bytes") and len(rows) == 5, "greyed, and it does not say so"
+    assert rows[:2] == ["· bob = failing: timed out, 2m16 ago", "Last good exchange 147h05 ago · 1 failure in all"]
+    assert colour == theme.MUTED and rows[-1].startswith("Bytes") and len(rows) == 5, "greyed: the dot says so, no words"
     assert col(cols, "bob").brk is not None and stack.LAYERS[col(cols, "bob").brk] == "tailnet"
     assert tip("judy")[0][:4] == ["✗ judy = failing: refused (409), 2m00 ago", "It said: group 'default' is not 'proto-judy'",
                                   "No good exchange yet · 9 failures in all",
@@ -602,7 +628,7 @@ def test_the_gossip_rows_tips_give_the_cells_mark_then_the_ledger():
     # A request with no answer is not always one that timed out: the grange's own words say how (R5.22).
     for note, said in (("connection refused", "no answer (connection refused)"), ("", "no answer"), ("timeout", "timed out")):
         down.gossip.last_note = good.gossip.last_note = note
-        assert tip("bob")[0][0] == f"✗ bob = failing: {said}, 2m16 ago", note
+        assert tip("bob")[0][0] == f"· bob = failing: {said}, 2m16 ago", note
         assert tip("alice")[0][1] == f"Last failure 26m28 ago: {said} · 33140 failures in all", note
     untried.gossip.sent = {"push": 3, "repair": 0, "probe": 0}       # sent, and no result on record: not "nothing"
     rows = tip("dave")[0]
@@ -669,6 +695,7 @@ def test_the_tailnet_rows_tips_give_the_cells_mark_then_the_path_and_its_numbers
     cols = stack.build(snap)
 
     def tip(name: str):
+        cols = stack.build(snap)
         t = stack.tip_for(snap, cols, f"tailnet:{name if name == 'me' else col(cols, name).key}")
         for gone in ("Source:", "direct  ○", "It works, slower", "re-key", "backend", "tailnet 100."):
             assert gone not in t.plain, (name, gone)
