@@ -816,6 +816,17 @@ def _ago(seconds: float) -> str:
     return "just now" if seconds < 1 else f"{age(seconds)} ago"
 
 
+def _why(g) -> str:
+    """Why the last failed request to an address failed. With a status the other grange refused
+    it. Without one it got no answer, and the grange's own word or two say how (R5.22): mostly
+    that it timed out, but a refused or reset connection is not a timeout."""
+    if g.last_status is not None:
+        return f"refused ({g.last_status})"
+    if g.last_note == "timeout":
+        return "timed out"
+    return f"no answer ({g.last_note})" if g.last_note else "no answer"
+
+
 def _refused(rejected: dict) -> str:
     """The requests this grange refused, by reason, the reasons with none left out. A reason
     this viewer has no words for is given by the grange's own name for it."""
@@ -1142,7 +1153,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
             means(dot, "none yet", "Your grange has not discovered this address. It looks at its sidecar's list "
                                    "every 30 s, and exchanges begin after that.")
         else:
-            why = "timed out" if g.last_status is None else f"refused ({g.last_status})"
+            why = _why(g)
             fails = f"{g.fails} failure{'' if g.fails == 1 else 's'} in all"
             if g.failing:
                 when = f", {_ago(g.last_fail_age)}" if g.last_fail_age is not None else ""
@@ -1152,8 +1163,8 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
                        "No good exchange yet") + f" · {fails}", INK2))
             elif g.last_ok_age is not None:
                 means(("● ", GOOD), f"last exchange good, {_ago(g.last_ok_age)}")
-                if g.last_fail_age is not None:
-                    said = f" ({g.last_note})" if g.last_status is not None and g.last_note else ""
+                if g.last_fail_age is not None:    # a refusal's own words; a request with no answer has
+                    said = f" ({g.last_note})" if g.last_status is not None and g.last_note else ""    # them in `why`
                     line((f"Last failure {age(g.last_fail_age)} ago: {why}{said} · {fails}", INK2))
             else:
                 means(("○ ", MUTED), "never tried", "Your grange has sent it nothing yet.")

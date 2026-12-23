@@ -567,7 +567,7 @@ def test_the_gossip_rows_tips_give_the_cells_mark_then_the_ledger():
     down = Peer(key="bob", name="bob", address="100.64.0.8:7789", bound=True, tailnet=Tailnet(online=False),
                 record=Record(seen_age=3.0, farm_age=8.0, farm_stale=False, agents=2),
                 gossip=Gossip(role="outside", failed=True, last_ok_age=529500.0, last_fail_age=136.0, fails=1,
-                              sent={"probe": 5}, recv={}))
+                              last_note="timeout", sent={"probe": 5}, recv={}))
     refused = Peer(key="judy", name="judy", address="100.64.0.14:7789", bound=False, tailnet=Tailnet(online=True, path="direct"),
                    gossip=Gossip(role="outside", last_fail_age=120.0, last_status=409,
                                  last_note="group 'default' is not 'proto-judy'", fails=9, sent={"probe": 9}))
@@ -599,6 +599,11 @@ def test_the_gossip_rows_tips_give_the_cells_mark_then_the_ledger():
     assert tip("judy")[0][:4] == ["✗ judy = failing: refused (409), 2m00 ago", "It said: group 'default' is not 'proto-judy'",
                                   "No good exchange yet · 9 failures in all",
                                   "No exchange has yet named who answers at this address."]
+    # A request with no answer is not always one that timed out: the grange's own words say how (R5.22).
+    for note, said in (("connection refused", "no answer (connection refused)"), ("", "no answer"), ("timeout", "timed out")):
+        down.gossip.last_note = good.gossip.last_note = note
+        assert tip("bob")[0][0] == f"✗ bob = failing: {said}, 2m16 ago", note
+        assert tip("alice")[0][1] == f"Last failure 26m28 ago: {said} · 33140 failures in all", note
     assert tip("dave")[0][:3] == ["○ dave = never tried", "Your grange has sent it nothing yet.",
                                   "No exchange has yet named who answers at this address."]
     assert tip("zoe") == (["· zoe = none yet", "Your grange has not discovered this address. It looks at its sidecar's "
