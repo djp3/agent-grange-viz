@@ -388,6 +388,74 @@ def test_the_tip_on_the_headscale_rows_name_does_not_say_where_the_row_comes_fro
     assert "GET /v1/tailnet" in stack.tip_for(quiet, stack.build(quiet), "layer:headscale").plain
 
 
+def test_a_grange_with_nobody_to_gossip_with_is_not_told_to_fix_itself():
+    """Your grange has heard from nobody. When every teammate's grange is offline, by headscale's
+    word, or speaks an older version of the protocol, that is not yours to fix: your column
+    holds, and the gossip cell and its tip say who is out of reach and why. While anybody is left
+    who could answer, or nothing says they could not, the old warning stands."""
+    def off(name: str) -> Peer:
+        return Peer(key=name, name=name, address=f"100.64.0.{len(name)}:7789", bound=False, tailnet=Tailnet(online=False),
+                    gossip=Gossip(role="outside", failed=True, last_fail_age=5.0, last_note="timeout", fails=9))
+
+    def old(name: str, proto: int = 1) -> Peer:
+        return Peer(key=name, name=name, address=f"100.64.0.{len(name)}:7789", bound=False,
+                    tailnet=Tailnet(online=True, path="direct"),
+                    gossip=Gossip(role="outside", failed=True, last_fail_age=21.5, last_status=409, fails=7,
+                                  last_note=f"proto 2, this grange speaks {proto}", proto=proto))
+
+    def mine(peers: list, **me):
+        snap = today(peers, has_mesh=True)
+        snap.me.proto, snap.me.last_gossip_age, snap.me.peers_discovered, snap.me.peers_live = 2, None, len(peers), 0
+        for field, value in me.items():
+            setattr(snap.me, field, value)
+        cols = stack.build(snap)
+        return cols[0], stack.tip_for(snap, cols, "gossip:me"), stack.diagnosis(cols, snap, 300).plain
+
+    col_, tip, said = mine([off("aa"), off("bbb"), off("cccc"), off("ddddd"), old("eeeeee")])
+    cell = col_.at("gossip")
+    assert cell.lines[0] == ("fit", "nobody", "none") and cell.tone == "none"
+    assert (col_.brk, col_.verdict, col_.diag) == (None, "you", None), "the column holds: nothing of yours is broken"
+    assert tip.plain.splitlines()[:2] == ["○ you = nobody to gossip with",
+                                          "Of 5 teammates' granges, 4 are offline and 1 speaks an older protocol than yours."]
+    assert tip.spans[0].style == theme.MUTED and " you " not in said.splitlines()[1], "and it is not in the diagnosis"
+    assert "fix me" not in said and "has not gossiped" not in said
+
+    assert mine([off("aa"), off("bbb")])[1].plain.splitlines()[1] == "Of 2 teammates' granges, 2 are offline."
+    assert mine([old("aa"), old("bbb")])[1].plain.splitlines()[1] == (
+        "Of 2 teammates' granges, 2 speak an older protocol than yours.")
+    assert mine([off("aa")])[1].plain.splitlines()[1] == "The one teammate's grange is offline."
+    assert mine([old("aa")])[1].plain.splitlines()[1] == "The one teammate's grange speaks an older protocol than yours."
+    gone = Peer(key="frank", name="frank", gone=Gone("expired", 19.0, 581.0))          # a record that is gone is nobody to try
+    assert mine([off("aa"), gone])[0].verdict == "you"
+    assert mine([off("aa")], last_gossip_age=600.0)[0].at("gossip").lines[0] == ("fit", "nobody", "none"), "nor once it had"
+
+    # Somebody could answer, or nothing says they could not: a grange that hears from nobody may be at fault itself.
+    online = Peer(key="zz", name="zz", address="100.64.0.9:7789", bound=False, tailnet=Tailnet(online=True, path="direct"),
+                  gossip=Gossip(role="outside", failed=True, last_fail_age=5.0, last_note="timeout", fails=9))
+    unsaid = Peer(key="yy", name="yy", address="100.64.0.8:7789", bound=False,
+                  gossip=Gossip(role="outside", failed=True, last_fail_age=5.0, last_note="timeout", fails=9))
+    last_known = Peer(key="xx", name="xx", address="100.64.0.7:7789", bound=False, tailnet=Tailnet(online=False, stale=True),
+                      gossip=Gossip(role="outside", failed=True, last_fail_age=5.0, last_note="timeout", fails=9))
+    hinted = Peer(key="ww", name="ww", address="100.64.0.6:7789", bound=False, tailnet=Tailnet(online=False, hint_only=True),
+                  gossip=Gossip(role="outside", failed=True, last_fail_age=5.0, last_note="timeout", fails=9))
+    for other in (online, unsaid, last_known, hinted):    # hinted: no device is listed there; discovery's last word only
+        col_, tip, said = mine([off("aa"), old("bbb"), other])
+        assert (col_.verdict, col_.vtone) == ("fix me", "you"), other.name
+        assert tip.plain.startswith("✗ you = no good exchange yet") and "your grange has not gossiped in a while" in said
+    assert mine([off("aa")], last_gossip_age=2.0)[0].at("gossip").tone == "ok", "an exchange two seconds ago is no silence"
+
+    # A teammate's grange is ahead of yours: that one is yours to fix, and it says how.
+    col_, tip, said = mine([off("aa"), old("bbb", proto=3), old("cccc", proto=3)])
+    assert col_.at("gossip").lines[0] == ("fit", "older proto", "older", "old") and col_.at("gossip").tone == "you"
+    assert (col_.verdict, col_.vtone) == ("old proto", "you")
+    assert col_.diag == ("you", "gossip", "your grange speaks protocol 2, an older version than 2 teammates' granges: "
+                                         "they refuse each other (R5.11)", "make update, in agent-grange")
+    assert tip.plain.splitlines()[:2] == ["✗ you = older protocol than 2 teammates' granges",
+                                          "Yours speaks protocol 2 and theirs a newer one, so they refuse each other. "
+                                          "make update, in agent-grange."]
+    assert tip.spans[0].style == theme.WAITING and "docker compose logs" not in said
+
+
 def test_a_grange_on_an_older_protocol_is_said_to_be_in_its_column_and_not_just_refused():
     """Its grange answers 409 to every exchange because it speaks another version of the protocol
     than yours. The gossip cell, the verdict, the diagnosis and the tips say that, and whose

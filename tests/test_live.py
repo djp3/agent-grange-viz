@@ -1289,6 +1289,25 @@ def test_this_granges_own_refusal_says_the_version_too_while_it_is_fresh(grange)
     assert speaks() is None, "words this viewer does not know"
 
 
+def test_the_real_grange_alone_on_its_version_is_not_told_to_fix_itself(grange):
+    """The same two real answers, as the Stack draws them: one teammate answers on the older
+    version and four are offline, so nobody can be gossiped with and none of it is this grange's
+    to fix."""
+    import stack
+    grange.mesh, grange.tailnet = answer("mesh-real-alone-on-proto-2.json"), answer("tailnet-real-online-tagged.json")
+    grange.health["last_gossip_age_s"] = grange.mesh["gossip"]["last_ok_age_s"]       # null: it has had no good exchange
+    assert grange.health["last_gossip_age_s"] is None
+    src, _clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    snap = src.snapshot()
+    cols = stack.build(snap)
+    assert stack.nobody_to_gossip_with(snap) == (4, 1, 0)
+    assert (cols[0].verdict, cols[0].brk) == ("you", None) and cols[0].at("gossip").lines[0] == ("fit", "nobody", "none")
+    assert sorted(c.verdict for c in cols[1:]) == ["offline"] * 4 + ["old proto"]
+    assert stack.tip_for(snap, cols, "gossip:me").plain.splitlines()[1] == (
+        "Of 5 teammates' granges, 4 are offline and 1 speaks an older protocol than yours.")
+
+
 # ---- one grange's gossip message, while a pane shows it ----------------------------------------------
 def test_a_watched_granges_gossip_message_is_kept_up_and_nobody_is_asked_about_otherwise(grange):
     """The raw gossip pane tells the source whom to watch. Nobody watched, nothing is asked.
