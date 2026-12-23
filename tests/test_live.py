@@ -1270,6 +1270,15 @@ def test_this_granges_own_refusal_says_the_version_too_while_it_is_fresh(grange)
         return {p.address: p.gossip.proto for p in src.snapshot().peers}["100.64.0.3:7789"]
 
     assert speaks() == 1, "refused here 4 s ago"
+    # It has updated since: an exchange went well after that refusal, and the timeout that followed is
+    # only a timeout. What the refusal said is past, though it is not a minute and a half old.
+    mesh["refusals"][0]["last_age_s"] = 60.0
+    peer.update(last_ok_age_s=10.0, last_fail_age_s=1.0)
+    assert speaks() is None, "refused 60 s ago, a good exchange 10 s ago"
+    peer.update(last_ok_age_s=70.0)
+    assert speaks() == 1, "the good exchange was before the refusal: it has gone back, or another grange answers there"
+    peer.update(last_ok_age_s=None)
+    mesh["refusals"][0]["last_age_s"] = 4.0
     mesh["refusals"][0]["last_age_s"] = 600.0
     assert speaks() is None, "ten minutes ago"
     mesh["refusals"][0].update(last_age_s=4.0, kind="group", note="group 'x' is not 'default'")

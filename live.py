@@ -677,12 +677,12 @@ class LiveSource:
         extra = (self._frozen_at or now) - self._mesh_at
         devices = self._devices(now, has_tailnet)
         peers, by_id, joined = [], {}, set()
-        sent_here = {}                               # address -> the version its grange sent this one, refused here
-        for r in mesh.get("refusals") or ():
+        sent_here = {}                               # address -> (the version its grange sent this one, refused
+        for r in mesh.get("refusals") or ():         # here; how long ago)
             if isinstance(r, dict) and r.get("kind") == "proto" and r.get("address"):
-                said = PROTO_SAID.search(str(r.get("note") or ""))
-                if said and (_plus(r.get("last_age_s") or 0.0, extra)) <= REFUSAL_FRESH_S:
-                    sent_here[r["address"]] = int(said.group(1))
+                said, ago = PROTO_SAID.search(str(r.get("note") or "")), _plus(r.get("last_age_s") or 0.0, extra)
+                if said and ago <= REFUSAL_FRESH_S:
+                    sent_here[r["address"]] = (int(said.group(1)), ago)
         for p in mesh.get("peers") or ():
             if not isinstance(p, dict):
                 continue
@@ -698,7 +698,11 @@ class LiveSource:
                                  sent=dict(p.get("sent") or {}), recv=dict(p.get("recv") or {}),
                                  bytes_out=int(p.get("bytes_out") or 0), bytes_in=int(p.get("bytes_in") or 0))
             said = PROTO_SAID.search(peer.gossip.last_note) if peer.gossip.last_status == 409 else None
-            peer.gossip.proto = int(said.group(2)) if said else sent_here.get(address)
+            heard, ok = sent_here.get(address), peer.gossip.last_ok_age
+            if said:
+                peer.gossip.proto = int(said.group(2))
+            elif heard is not None and (ok is None or ok > heard[1]):    # an exchange that went well since then
+                peer.gossip.proto = heard[0]                              # says more: it speaks this one's version now
             if address in devices:
                 peer.tailnet = devices[address][1]
                 joined.add(address)
