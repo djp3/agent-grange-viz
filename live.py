@@ -77,7 +77,7 @@ from farms import Watch
 from fmt import one_line
 from grangeapi import ApiError, GrangeApi, Unreachable
 from model import (DEFAULT_PORT, EXPIRE_S, FORGET_S, GOSSIP_PORT, ROLES, SIDECAR_STATES, Agent, Event, Gone, Gossip,
-                   Me, Peer, Record, Sidecar, Snapshot, Tailnet)
+                   Me, Peer, Raw, Record, Sidecar, Snapshot, Tailnet)
 
 EVENTS_S = 300.0                         # how long an event is kept
 BACK_S = 60.0                            # how long a return counts as "lately"
@@ -90,6 +90,8 @@ PROTO_SAID = re.compile(r"proto (\d+), this grange speaks (\d+)")     # a 409's 
                                                                     # was sent, then the refuser's own
 REFUSAL_FRESH_S = 90.0                   # a refusal of theirs this recent says what they speak now: a grange on
                                          # another version is refused again at every probe, each 30 s
+GRANGE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,54}[a-z0-9])?\Z")    # the rule for GRANGE_ID: a grange holds no
+                                                                     # record under any other, and answers 400
 SIDECAR_SAYS = {"ok": "the sidecar is fine again",
                 "no-control": "tailscaled can't reach the coordination server",
                 "logged-out": "tailscaled is logged out",
@@ -121,12 +123,12 @@ def path_of(device: dict) -> Optional[str]:
 class LiveSource:
     def __init__(self, port: int = DEFAULT_PORT, *, host: str = "127.0.0.1", agents_wait: float = 1.0,
                  health_every: float = 2.0, probe_every: float = 60.0, tailnet_every: float = 2.0,
-                 ping_every: float = 1.0, clock: Callable[[], float] = time.monotonic,
-                 api: Optional[GrangeApi] = None):
+                 ping_every: float = 1.0, gossip_every: float = 1.0,
+                 clock: Callable[[], float] = time.monotonic, api: Optional[GrangeApi] = None):
         self.port = port
         self.api = api or GrangeApi(port, host)
         self.agents_wait, self.health_every, self.probe_every = agents_wait, health_every, probe_every
-        self.tailnet_every, self.ping_every = tailnet_every, ping_every
+        self.tailnet_every, self.ping_every, self.gossip_every = tailnet_every, ping_every, gossip_every
         self._clock = clock
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -165,6 +167,12 @@ class LiveSource:
         self._epoch = 0                              # moves when the grange restarts, goes stale or runs again:
                                                      # an answer asked for before that is not the grange's of now
         self._paths: dict = {}                       # address -> the path last seen in use
+        # one grange's gossip message, for as long as a pane shows it
+        self._watched: Optional[str] = None          # whose, by grange id
+        self._raw: Optional[tuple] = None            # (gid, state, text, at, note): model.Raw, with when
+        self._gossip_due = now                       # when a grange without the route is asked again,
+        self._gossip_epoch = -1                      # and the epoch that wait belongs to
+        self._wake = threading.Event()               # another id to watch is asked about at once
         # what it works out for itself
         self._held: dict = {}                        # id -> since when its record is on the board
         self._seen: dict = {}                        # id -> (seen_age_s, at): the last reading
@@ -181,14 +189,25 @@ class LiveSource:
             return
         self._stop.clear()
         for name, fn in (("grange-api", self._api_loop), ("grange-tailnet", self._tailnet_loop),
-                         ("grange-ping", self._ping_loop)):
+                         ("grange-ping", self._ping_loop), ("grange-gossip", self._gossip_loop)):
             t = threading.Thread(target=fn, name=name, daemon=True)
             t.start()
             self._threads.append(t)
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         self._threads = []
+
+    def watch(self, gid: Optional[str]) -> None:
+        """Whose gossip message `Snapshot.raw` is to be, or None for nobody's. It is asked for once
+        a second for as long as it is watched, which is while the pane that shows it is open, and
+        never otherwise."""
+        with self._lock:
+            if gid == self._watched:
+                return
+            self._watched, self._raw = gid, None
+        self._wake.set()
 
     # ------------------------------------------------------------------ the threads
     def _api_loop(self) -> None:
@@ -206,6 +225,12 @@ class LiveSource:
         while not self._stop.is_set():
             self._guard(self.poll_ping)
             self._stop.wait(self.ping_every)
+
+    def _gossip_loop(self) -> None:
+        while not self._stop.is_set():
+            self._guard(self.poll_gossip)
+            self._wake.wait(self.gossip_every)
+            self._wake.clear()
 
     def _guard(self, fn) -> bool:
         try:
@@ -289,7 +314,7 @@ class LiveSource:
             if self._stale is None:                  # what it said is gone with it; asked again when
                 self._has_mesh = self._has_tailnet = False     # it runs again
                 self._epoch += 1
-                self._mesh, self._tailnet = None, None
+                self._mesh, self._tailnet, self._raw = None, None, None
             self._stale = body
             if self._frozen_at is None and self._picture is not None:
                 self._frozen_at = now
@@ -324,6 +349,7 @@ class LiveSource:
                 self._farms.forget()                 # nor did its agents end
                 self._mesh_due = self._tailnet_due = now     # and it may serve routes the old one had not
                 self._epoch += 1
+                self._raw = None                             # nor is the old one's gossip message this one's
             me = body.get("grange")
             before = set(self._held)
             present = {}
@@ -462,6 +488,43 @@ class LiveSource:
             return self._pong(address, reply.body, self._clock())
 
     # ------------------------------------------------------------------ events
+    # ------------------------------------------------------------------ one grange's gossip message
+    def poll_gossip(self) -> bool:
+        """One GET /v1/mesh/gossip for the grange that is watched. False when nothing was asked:
+        nobody is watched, the grange is not answering or not running (the round of the grange
+        says so), or it has not the route and its minute is not up."""
+        now = self._clock()
+        with self._lock:
+            gid, epoch = self._watched, self._epoch
+            if not gid or not self._reachable or self._stale is not None:
+                return False
+            if self._gossip_epoch == epoch and now < self._gossip_due:
+                return False
+        if not GRANGE_ID.match(gid):
+            self._keep(gid, epoch, "refused", note="it is not a grange id")
+            return False
+        try:
+            reply = self.api.gossip(gid)
+        except Unreachable:
+            return False
+        except ApiError as e:
+            return self._keep(gid, epoch, "refused", note=f"{e.status}: {e.message}"[:160])
+        if reply is None:
+            return self._keep(gid, epoch, "no-route")
+        if reply.stale:
+            return False
+        return self._keep(gid, epoch, "ok", text=reply.body)
+
+    def _keep(self, gid: str, epoch: int, state: str, text: str = "", note: str = "") -> bool:
+        with self._lock:
+            if gid != self._watched or epoch != self._epoch:
+                return False                         # another column is selected by now, or the grange has
+            now = self._clock()                      # restarted, gone stale or come back: not an answer of now
+            self._raw = (gid, state, text, now, note)
+            if state == "no-route":                  # asked again in a minute, and at once if it restarts
+                self._gossip_due, self._gossip_epoch = now + self.probe_every, epoch
+        return True
+
     def _event(self, at: float, kind: str, peer: str, ok: bool, status: Optional[int], note: str) -> None:
         self._events.append((at, kind, peer or "", ok, status, note))
         while self._events and at - self._events[0][0] > EVENTS_S:
@@ -499,6 +562,14 @@ class LiveSource:
                                         one_line(r.get("note") or r.get("kind") or ""))
                                   for r in self._mesh.get("refusals") or ()
                                   if isinstance(r, dict) and not r.get("address")]
+            if self._watched and not stale:
+                held = self._raw if self._raw is not None and self._raw[0] == self._watched else None
+                if held is not None:
+                    snap.raw = Raw(held[0], held[1], held[2], now - held[3], held[4])
+                elif self._gossip_epoch == self._epoch and now < self._gossip_due:
+                    snap.raw = Raw(self._watched, "no-route")    # it is the route that is missing, whoever is
+                else:                                            # watched: nobody is asked until its minute is up
+                    snap.raw = Raw(gid=self._watched)
             snap.note = self._api_note
             return snap
 

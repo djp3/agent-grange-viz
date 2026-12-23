@@ -38,7 +38,7 @@ from rich.style import Style
 from rich.text import Text
 
 import desktop
-from fmt import age, counts, fit, ms, ms_int, secs, short_age, size
+from fmt import age, counts, fit, ms_int, secs, short_age, size
 from model import EXPIRE_S, FARM_STALE_S, Event, Peer, Snapshot
 from theme import (AXIS, BREAK_BG, CRIT, DIVIDER, GHOST, GOOD, INK, INK2, MUTED, RAISED, WAITING, WARN,
                    YOU_BG)
@@ -61,12 +61,9 @@ SIDECAR_WORD = {"ok": ("ok",), "no-control": ("no control", "no ctrl", "ctrl?"),
                 "no-socket": ("no socket", "no sock", "sock?"), "logged-out": ("logged out", "log out", "logout"),
                 "unknown": ("unknown", "?")}
 MESH = "GET /v1/mesh"                           # gossip per address, bindings, rev and counter come from it
-NO_MESH = f"not known: {MESH} has not answered"
 TAILNET = "GET /v1/tailnet"                     # the sidecar and every device it lists come from it
-NO_TAILNET = f"not known: {TAILNET} has not answered"
-GRANGE_DOWN = "not known: your grange is not running"
+GRANGE_DOWN = "not known: your grange is not running"     # the farm news says it of every farm then
 UNKNOWN = ("fit", "not known", "unknown", "?")  # what a cell reads when nothing can vouch for it
-PATH_WORD = {"direct": "direct", "derp": "derp", "peer": "peer relay"}     # model.PATHS, as the detail says them
 
 
 @dataclass
@@ -90,7 +87,6 @@ class Column:
     verdict: str = "ok"
     vtone: str = "ok"
     diag: Optional[tuple] = None               # (tone, layer, evidence, advice)
-    detail: list = field(default_factory=list)
     online: Optional[bool] = True              # headscale's hint, via the sidecar; None: not known
     stale: bool = False                        # the hint and the tailnet values are last known
 
@@ -264,7 +260,6 @@ def _peer(snap: Snapshot, p: Peer) -> Column:
     if stopped and col.brk is None:                    # only the tailnet row is there to judge by
         col.verdict, col.vtone = "unknown", "none"
     _diagnose(snap, col, p)
-    col.detail = _detail_peer(snap, p)
     return col
 
 
@@ -353,61 +348,6 @@ def _diagnose(snap: Snapshot, col: Column, p: Peer) -> None:
                     "a farm pushes every 30s at least (R5.2)")
 
 
-def _missing(snap: Snapshot, p: Peer, what: str) -> str:
-    """Why a column has no binding, gossip or tailnet to show, for its detail. A grange that is
-    not running or has not answered the route is one thing. A grange that answered, and has
-    nothing of the kind for this column, is another: then that is what is said."""
-    if snap.refusing:
-        return GRANGE_DOWN
-    if what == "tailnet":
-        return "no device: your sidecar lists none for it" if snap.has_tailnet else NO_TAILNET
-    if not snap.has_mesh:
-        return NO_MESH
-    if what == "binding":
-        return "none: no address is bound to this id now"
-    return ("none: no address is known for it, so there is nobody to exchange with" if not p.address else
-            "none yet: your grange has not discovered this address")
-
-
-def _detail_peer(snap: Snapshot, p: Peer) -> list:
-    tn, g, rec = p.tailnet, p.gossip, p.record
-    rows = [("address", " · ".join(x for x in (p.address, p.hostname) if x) or "not known"),
-            ("binding", {True: p.name, False: "none (no good exchange yet)", None: _missing(snap, p, "binding")}[p.bound]
-             + (f" · {g.role}" if g else ""))]
-    if tn is None:
-        rows.append(("tailnet", _missing(snap, p, "tailnet")))
-    elif tn.hint_only:
-        rows += [("hint", ("online" if tn.online else "offline") + " · from your grange's last discovery"),
-                 ("tailnet", "no device is known at this address, so no path to it is")]
-    else:
-        by = {"peer": f"via the device at {tn.relay}"}.get(tn.path, f"via relay {tn.relay}") if tn.relay else ""
-        rows += [("hint", {True: "online", False: "offline", None: "not known"}[tn.online]
-                  + (" · last known" if tn.stale else "")),
-                 ("path", " · ".join(x for x in (PATH_WORD.get(tn.path, "none"), tn.endpoint or by, ms(tn.rtt_ms)) if x)),
-                 ("wireguard", f"handshake {age(tn.handshake_age)} ago · tx {size(tn.tx)} rx {size(tn.rx)}")]
-    if g is None:
-        rows.append(("gossip", _missing(snap, p, "gossip")))
-    else:
-        fail = ("never" if g.last_fail_age is None else
-                f"{age(g.last_fail_age)} ago ({'timeout' if g.last_status is None else g.last_status})")
-        rows += [("mark", f"{'marked failed' if g.failed else 'no mark'} · {g.fails} fail(s)"),
-                 ("last", f"ok {age(g.last_ok_age) + ' ago' if g.last_ok_age is not None else 'never'} · fail {fail}"),
-                 ("sent ↑", counts(g.sent)), ("received ↓", counts(g.recv)),
-                 ("gossip bytes", f"out {size(g.bytes_out)} · in {size(g.bytes_in)}")]
-    if rec is not None:
-        if rec.rev is not None:
-            rows.append(("record", f"inc …{str(rec.incarnation)[-6:]} · rev {rec.rev} · counter {rec.counter}"))
-        rows += [("ages", f"seen {age(rec.seen_age)} · farm {age(rec.farm_age)}"
-                          f"{' · farm_stale' if rec.farm_stale else ''}"),
-                 ("agents", f"{rec.agents} (who they are: the farm news, under the diagnosis)")]
-    elif p.gone is not None:
-        more = f", remembered for {age(p.gone.forget_left)} more" if p.gone.forget_left is not None else ""
-        rows.append(("record", f"{p.gone.kind} {age(p.gone.age)} ago{more}"))
-    elif snap.refusing:
-        rows.append(("record", GRANGE_DOWN))
-    return rows
-
-
 def sidecar_cell(snap: Snapshot) -> Cell:
     sc = snap.sidecar
     if sc.stale:                                       # what the grange last said of it, some rounds ago: greyed
@@ -489,29 +429,6 @@ def _me(snap: Snapshot) -> Column:
                     "nothing to do unless it lasts; nobody new can join meanwhile")
     else:
         col.verdict = "you"
-    if stopped:
-        col.detail = [("address", me.address or "not known"),
-                      ("grange", "not running: 503 to every request"
-                                 + (f" for {age(me.stale_for)}" if me.stale_for is not None else "")),
-                      ("image", f"built from {me.built or '?'} · the tag is at {me.tag_commit or '?'}"),
-                      ("why", me.fresh_summary or "the image is out of date"),
-                      ("fix", "cd docker && make update, in agent-grange"),
-                      ("home DERP", f"{sc.home_derp or '?'} · {ms(sc.derp_ms)}"),
-                      ("health", ", ".join(sc.health) or "no warnings")]
-        return col
-    col.detail = [("address", me.address or "not known"), ("group", me.group or NO_MESH),
-                  ("incarnation", str(me.incarnation)),
-                  ("rev · counter", f"{me.rev} · {me.counter}" if me.rev is not None else NO_MESH),
-                  ("cursor", str(me.cursor)),
-                  ("farm", (f"pushed {age(fa)} ago" if fa is not None else "never pushed")
-                           + (f" · {me.farm_pushes} pushes" if me.farm_pushes is not None else "")),
-                  ("frolic", f"{me.longpolls} long-poll(s) held" if me.longpolls is not None else NO_MESH),
-                  ("sent", counts(me.sent) if me.sent is not None else NO_MESH),
-                  ("rejected", counts(me.rejected)),
-                  ("duplicate id", "yes" if me.duplicate_id else "no"),
-                  ("image", f"{me.built or '?'} · tag {me.tag_commit or '?'} · {me.fresh_unchanged} polls unchanged"),
-                  ("home DERP", f"{sc.home_derp or '?'} · {ms(sc.derp_ms)}"),
-                  ("health", ", ".join(sc.health) or "no warnings")]
     return col
 
 
@@ -806,16 +723,6 @@ def _facts(subtitle: str, rows: list, width: int) -> Text:
     for line in lines:                                # a row is cut, never wrapped: the fix stays in view
         line.truncate(width, overflow="ellipsis")
     return Text("\n").join(lines)
-
-
-def detail(c: Column) -> Text:
-    t = Text(no_wrap=True, overflow="ellipsis")
-    t.append(c.label, style=f"bold {INK}")
-    t.append("  " + " · ".join(x for x in (c.role, c.addr) if x) + "\n", style=MUTED)
-    for k, v in c.detail:
-        t.append(f"{k:<13}", style=MUTED)
-        t.append(f"{v}\n", style=INK2)
-    return t
 
 
 # ---- what a hover explains ---------------------------------------------------------------------------
@@ -1357,5 +1264,5 @@ def recent(snap: Snapshot, kinds: tuple, within: float = 300.0) -> list:
     return [e for e in snap.events if e.kind in kinds and e.age <= within]
 
 
-__all__ = ["Cell", "Column", "View", "build", "grid", "diagnosis", "unreachable", "not_running", "detail", "tip_for",
+__all__ = ["Cell", "Column", "View", "build", "grid", "diagnosis", "unreachable", "not_running", "tip_for",
            "fit_height", "layout", "strangers", "recent", "Event"]

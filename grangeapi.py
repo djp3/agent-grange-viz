@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
 The grange's local API on 127.0.0.1:<GRANGE_PORT>: GET /health, /version and /v1/agents, and
-the three routes the viewer reads the mesh and the tailnet from once a grange has them
-(docs/openapi.yaml): GET /v1/mesh, GET /v1/tailnet and POST /v1/tailnet/ping. It is all the
-viewer reads. The sidecar is reached through the grange and no other way.
+the routes the viewer reads the mesh and the tailnet from once a grange has them
+(docs/openapi.yaml): GET /v1/mesh, GET /v1/mesh/gossip, GET /v1/tailnet and POST
+/v1/tailnet/ping. It is all the viewer reads. The sidecar is reached through the grange and no
+other way.
 
 Three things are told apart, because the viewer draws each differently:
 
@@ -15,12 +16,14 @@ Three things are told apart, because the viewer draws each differently:
     stale=True; it is a state to show, not an error;
   • anything else that is not a 200 raises ApiError.
 
-A grange that does not have one of the three newer routes answers 404 to it. That is told
-apart too: the method answers None, which the viewer draws as "not known".
+A grange that does not have one of the newer routes answers 404 to it. That is told apart
+too: the method answers None, which the viewer draws as "not known".
 
 Every word in an answer is made safe to draw as it comes in here (`cleaned`), whichever field
 it is in. Many were typed on another machine, and a terminal obeys what it is sent: it would
-clear the screen for an escape sequence in a teammate's id, or fill the clipboard.
+clear the screen for an escape sequence in a teammate's id, or fill the clipboard. One answer
+is shown as it is and not read: the gossip message. It leaves here as text, written out again
+as JSON in which every such character is its \\u escape (`fmt.json_text`).
 
 The viewer never writes: PUT /v1/farm is agent-farm's and is not here. Its one POST asks the
 grange for a ping. That sends a packet and changes nothing the grange holds but the last
@@ -35,7 +38,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from fmt import one_id, one_line
+from fmt import json_text, one_id, one_line
 from model import DEFAULT_PORT
 
 MAX_BODY = 8 << 20                       # a grange holds at most 1000 records of 200 agents
@@ -109,6 +112,18 @@ class GrangeApi:
         """GET /v1/mesh, what the grange knows itself; None while it does not have the route (404)."""
         return self._unless(("GET", "/v1/mesh"), (404,))
 
+    def gossip(self, grange: str) -> Optional[Reply]:
+        """GET /v1/mesh/gossip?grange=<id>: what this grange holds of one grange, as the gossip
+        message it would send: its header, its whole digest, and that grange's record, or no
+        record when it holds none. The Reply's body is text: the message as JSON, to be shown
+        and not read (`fmt.json_text`). None while the grange does not have the route (404).
+        An id it will not answer for is a 400, and raises ApiError."""
+        path = "/v1/mesh/gossip?grange=" + urllib.parse.quote(grange, safe="")
+        reply = self._unless(("GET", path), (404,), clean=False)
+        if reply is not None and not reply.stale:
+            reply.body = json_text(reply.body)
+        return reply
+
     def tailnet(self) -> Optional[Reply]:
         """GET /v1/tailnet, what the sidecar reports as the grange relays it; None while the
         grange does not have the route (404). The grange may read its sidecar first, for up
@@ -125,10 +140,11 @@ class GrangeApi:
         return self._unless(("POST", path), NOT_NOW, timeout=self.timeout + SIDECAR_WAIT)
 
     # ------------------------------------------------------------------ plumbing
-    def _unless(self, request: tuple, statuses: tuple, timeout: Optional[float] = None) -> Optional[Reply]:
+    def _unless(self, request: tuple, statuses: tuple, timeout: Optional[float] = None,
+                clean: bool = True) -> Optional[Reply]:
         """The Reply to a request, or None when the grange answered one of `statuses`."""
         try:
-            return self._ask(*request, timeout=timeout)
+            return self._ask(*request, timeout=timeout) if clean else self._ask(*request, timeout=timeout, clean=False)
         except ApiError as e:
             if e.status in statuses:
                 return None
@@ -137,7 +153,9 @@ class GrangeApi:
     def _get(self, path: str, timeout: Optional[float] = None) -> Reply:
         return self._ask("GET", path, timeout)
 
-    def _ask(self, method: str, path: str, timeout: Optional[float] = None) -> Reply:
+    def _ask(self, method: str, path: str, timeout: Optional[float] = None, clean: bool = True) -> Reply:
+        """`clean=False` hands a 200's body on as it was parsed, for the one caller that writes it
+        out again as text that is safe. Every other body, and every error's words, is cleaned."""
         conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout or self.timeout)
         headers = {"Accept": "application/json", "Connection": "close"}
         if method != "GET":
@@ -152,13 +170,14 @@ class GrangeApi:
         finally:
             conn.close()
         try:
-            body = cleaned(json.loads(raw.decode("utf-8"))) if raw else None
+            parsed = json.loads(raw.decode("utf-8")) if raw else None
         except (UnicodeDecodeError, ValueError):
-            body = None
+            parsed = None
+        body = cleaned(parsed)
         if status == 200:
-            if body is None:
+            if parsed is None:
                 raise ApiError(status, f"{path} did not answer JSON")
-            return Reply(status, body)
+            return Reply(status, body if clean else parsed)
         if status == 503 and isinstance(body, dict) and "built_commit" in body:
             return Reply(status, body, stale=True)
         message = body.get("error", "") if isinstance(body, dict) else ""

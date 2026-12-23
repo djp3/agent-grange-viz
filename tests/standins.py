@@ -20,6 +20,7 @@ a source that hands out whatever snapshot it was last given; and `Breaks`, one t
 from __future__ import annotations
 
 import json
+import re
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -52,6 +53,24 @@ class FakeClock:
 
 
 # ---- the grange ------------------------------------------------------------------------------------
+NOT_AN_ID = ("grange must be a grange id: 1 to 56 lowercase letters, digits, or hyphens, not starting or ending "
+             "with a hyphen")               # a real grange's words (tests/answers/gossip-real-400.json)
+
+
+def message(sender: str, gid: str = "", agents=(), key=None, **held) -> dict:
+    """A gossip message as GET /v1/mesh/gossip answers one (R5.36): the header, a digest entry
+    for every grange in `held` (id -> [incarnation, counter, rev, farm_age_s]), and the body
+    of `gid`, which must be among them; without `gid`, no body."""
+    head = {"proto": 2, "group": "default"}
+    records = []
+    if gid:
+        incarnation, counter, rev, farm_age = held[gid]
+        records.append({**head, "grange": gid, "incarnation": incarnation, "counter": counter, "rev": rev,
+                        "farm_age_s": farm_age, "farm_stale": False, "leaving": False, "key": key,
+                        "agents": [{"owner": gid, "name": name, "state": state} for name, state in agents]})
+    return {**head, "superuser_public_key_hash": None, "from": sender, "digest": dict(held), "records": records}
+
+
 class FakeGrange:
     def __init__(self, gid: str = "me"):
         self.gid = gid
@@ -66,6 +85,8 @@ class FakeGrange:
         self.stale = None                    # a body: every route answers 503 with it
         self.mesh = None                     # a dict: GET /v1/mesh answers it
         self.tailnet = None                  # a dict: GET /v1/tailnet answers it, and the ping works
+        self.gossip = None                   # a dict, grange id -> body: GET /v1/mesh/gossip answers with
+                                             # that id's, or `no_record` for an id that is not in it
         self.pongs: dict = {}                # address -> the ping's answer, or the status it gets;
                                              # a device with nothing here answers in 7 ms, direct
         self.error = None                    # a status: every route answers it, with no body
@@ -106,6 +127,13 @@ class FakeGrange:
                 if url.path == "/v1/tailnet":
                     return self._send(404, {"error": "no route /v1/tailnet"}) if fake.tailnet is None \
                         else self._send(200, fake.tailnet)
+                if url.path == "/v1/mesh/gossip":
+                    if fake.gossip is None:
+                        return self._send(404, {"error": "no route /v1/mesh/gossip"})
+                    gid = (urllib.parse.parse_qs(url.query).get("grange") or [""])[-1]
+                    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,54}[a-z0-9])?", gid):
+                        return self._send(400, {"error": NOT_AN_ID})
+                    return self._send(200, fake.gossip.get(gid) or fake.no_record())
                 if url.path == "/v1/agents":
                     q = urllib.parse.parse_qs(url.query)
                     after = int(q["after"][0]) if "after" in q else None
@@ -148,6 +176,17 @@ class FakeGrange:
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+
+    def no_record(self) -> dict:
+        """What GET /v1/mesh/gossip answers for an id no record is held for: the header, the
+        digest, and no body (R5.36)."""
+        held = next(iter(self.gossip.values()), None) if self.gossip else None
+        return {**(held or message(self.gid)), "records": []}
+
+    def asked_gossip(self) -> list:
+        """The ids GET /v1/mesh/gossip was asked for, in order."""
+        return [urllib.parse.parse_qs(urllib.parse.urlsplit(path).query).get("grange", [""])[-1]
+                for method, path in self.requests if path.startswith("/v1/mesh/gossip")]
 
     # what a test changes
     def set_granges(self, others: list, incarnation=None, cursor=None) -> None:
@@ -316,6 +355,11 @@ class Scripted:
     def __init__(self, snap):
         self.snap = snap
         self.started = self.stopped = False
+        self.watched: list = []              # every id it was told to watch, None for nobody, as it changed
+
+    def watch(self, gid) -> None:
+        if not self.watched or self.watched[-1] != gid:
+            self.watched.append(gid)
 
     def start(self) -> None:
         self.started = True

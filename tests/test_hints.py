@@ -13,12 +13,13 @@ import theme
 from demo import DemoSource
 from standins import Scripted, drive, healthy, today
 
-LIVE = "←→ Column  ⇧←→ Scroll  enter Detail  t By address  q Quit"
-DEMO = "←→ Column  ⇧←→ Scroll  enter Detail  t By address  space Pause  e Next moment  + - Speed  q Quit"
+LIVE = "←→ Column  ⇧←→ Scroll  enter Gossip  t By address  q Quit"
+DEMO = "←→ Column  ⇧←→ Scroll  enter Gossip  t By address  space Pause  e Next moment  + - Speed  q Quit"
 LEGEND = "● holds ◐ degraded ✗ breaks"
 # The key each of the window's bindings is shown as in the bar.
 SHOWN_AS = {"left": "←→", "right": "←→", "shift+left": "⇧←→", "shift+right": "⇧←→", "enter": "enter", "t": "t",
-            "space": "space", "e": "e", "plus": "+ -", "equals_sign": "+ -", "minus": "+ -", "q": "q"}
+            "space": "space", "e": "e", "plus": "+ -", "equals_sign": "+ -", "minus": "+ -", "q": "q",
+            "up": "↑↓", "down": "↑↓", "pageup": "↑↓", "pagedown": "↑↓"}
 
 
 def drawn(line) -> list:
@@ -55,12 +56,19 @@ def test_every_key_the_window_answers_to_has_a_hint():
     """A key added to the window and not to the bar would be one nobody is told of."""
     bound = [key for keys, _, _ in main.GrangeViz.BINDINGS for key in keys.split(",")]
     assert set(bound) == set(SHOWN_AS)
-    assert {SHOWN_AS[key] for key in bound} == {key for key, _ in hints.hints(demo=True)}
+    assert {SHOWN_AS[key] for key in bound} == {key for key, _ in hints.hints(demo=True, raw=True)}
 
 
 def test_the_demos_keys_are_hinted_only_in_the_demo():
     assert hints.hint_text(hints.hints()).plain == LIVE
     assert hints.hint_text(hints.hints(demo=True)).plain == DEMO
+
+
+def test_the_keys_that_scroll_the_raw_gossip_pane_are_hinted_only_while_it_is_open():
+    assert "↑↓" not in hints.hint_text(hints.hints()).plain
+    assert hints.hint_text(hints.hints(raw=True)).plain == LIVE.replace("enter Gossip", "enter Gossip  ↑↓ Scroll it")
+    assert hints.foot(False, False, 200, raw=True).plain.startswith("←→ Column  ⇧←→ Scroll  enter Gossip  ↑↓ Scroll it  t ")
+    assert "↑↓" not in hints.foot(False, False, 200).plain
 
 
 def test_t_says_the_order_it_would_change_to():
@@ -111,10 +119,10 @@ def test_narrower_than_its_hints_the_bar_leaves_out_the_least_needed_and_keeps_t
 
 
 def test_the_hints_go_in_the_order_they_are_least_needed():
-    assert set(hints.LEFT_OUT_FIRST) == {key for key, _ in hints.hints(demo=True)} - {"q"}
+    assert set(hints.LEFT_OUT_FIRST) == {key for key, _ in hints.hints(demo=True, raw=True)} - {"q"}
     assert hints.foot(False, True, 95).plain == DEMO.replace("  + - Speed", "")
-    assert hints.foot(False, True, 84).plain == "←→ Column  ⇧←→ Scroll  enter Detail  t By address  space Pause  q Quit"
-    assert hints.foot(False, False, 56).plain == "←→ Column  enter Detail  t By address  q Quit"
+    assert hints.foot(False, True, 84).plain == "←→ Column  ⇧←→ Scroll  enter Gossip  t By address  space Pause  q Quit"
+    assert hints.foot(False, False, 56).plain == "←→ Column  enter Gossip  t By address  q Quit"
     assert hints.foot(False, False, 20).plain == "←→ Column  q Quit"
 
 

@@ -60,3 +60,27 @@ What they showed: a teammate on the older version answers and is refused in the 
 with the two numbers changed round, and a teammate that is offline says nothing, so its version
 is not known. Every peer has `id` null, `record` null and `failed` true.
 
+## The gossip route, from a real grange on `proto` 2
+
+Three more, taken on 2026-12-23 from the same developer's grange running agent-grange's
+`develop` (`0e29b0e`), about 80 seconds after it started. Before they were kept, every agent's
+`name` was replaced with a sample name, the same real name always giving the same sample, and
+`superuser_public_key_hash` with the example hash of agent-grange's requirements (4.4). `owner`
+and `state` are as they were. Nothing else was altered. Keep them in that form.
+
+| file | what it is |
+|---|---|
+| `gossip-real-own-id.json` | `GET /v1/mesh/gossip?grange=djp3`, the grange's own id: one digest entry and one body with eleven agents and `"key": null` |
+| `gossip-real-no-record-held.json` | the same route for an id it holds no record for: 200, the digest, `"records": []` |
+| `gossip-real-400.json` | the route with no `grange`: the body of the 400 |
+
+What the real grange showed: three of the eleven agents have the same `name` (three sessions
+under one name), so names are not unique within a record. The grange was alone on `proto` 2,
+its teammates being on `proto` 1, so its digest has one entry, its own. The digest's entry and
+the body agree, as R5.36 says.
+
+Not among them, because that grange could not produce them yet: an answer whose body has a key
+entry, and one for another grange's record.
+
+These three were taken before agent-grange gave a gossip message a seventh field,
+`key_entries` (its `2ce8d7c`), so they have six. `docs/openapi.yaml` describes seven.
