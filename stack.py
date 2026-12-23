@@ -47,14 +47,6 @@ LAYERS = ("tailnet", "gossip", "record", "farm")
 MAX_LINES = {"tailnet": 2, "gossip": 2, "record": 2, "farm": 2}   # rows a layer needs at most
 SOURCE = {"tailnet": "sidecar", "gossip": ":7789", "record": "", "farm": ""}   # under the row's name
 ROLE_ORDER = {"you": 0, "successor": 1, "neighbour": 2, "pool": 3, "outside": 4, "": 5}
-ROLE_TIP = {"successor": ("ring successor", "the next live address after yours in sorted order (R6.10); "
-                                             "your changes are pushed to it, and its edge keeps the ring whole"),
-            "neighbour": ("neighbor", "one of four picked by a hash of your id and its address (R6.10); "
-                                      "your changes are pushed to it at once (R6.11)"),
-            "pool": ("repair pool", "live but not a neighbor; every 3 s one of these gets a repair exchange, "
-                                    "which carries heartbeats and anything a push missed (R6.13)"),
-            "outside": ("outside the live set", "a failed mark, or no record and headscale says offline; "
-                                                "only the probe tries it, every 30 s (R6.10, R6.20)")}
 TONE = {"ok": GOOD, "warn": WARN, "bad": CRIT, "none": MUTED, "you": WAITING}
 MARK = {"ok": "●", "warn": "◐", "bad": "✗", "none": "○", "you": "✗"}
 GUTTER = 11
@@ -122,11 +114,6 @@ class View:
 
 def agents(n: int) -> tuple:
     return ("fit", f"{n} agent" + ("" if n == 1 else "s"), f"{n} agt" + ("" if n == 1 else "s"), f"{n} ag")
-
-
-def via(snap: Snapshot) -> str:
-    """How the sidecar's answers reach the viewer: through the grange, and no other way."""
-    return f"relayed by your grange ({TAILNET})"
 
 
 def _unknown() -> Cell:
@@ -538,9 +525,26 @@ def rule(grid_width: int, width: int, note: Optional[Text] = None) -> Text:
     return t
 
 
+def _greyed(c: Column, li: int) -> bool:
+    """Whether a cell is drawn greyed: its column breaks higher up, so it is a consequence and
+    no news of its own, or nothing vouches for what it would say."""
+    return (c.brk is not None and li > c.brk) or c.cells[li].ghost
+
+
+def _drawn(c: Column, layer: str) -> tuple:
+    """The mark the grid draws in a column's cell, with its colour, for the head of that cell's
+    tip: the cell's own, or a dot when the cell is greyed. The dot is in the tips' grey. The
+    grid's own grey for it is too faint to read on a tip's background."""
+    li = LAYERS.index(layer)
+    if _greyed(c, li):
+        return "· ", MUTED
+    cell = c.cells[li]
+    return (cell.glyph or MARK[cell.tone]) + " ", TONE[cell.tone]
+
+
 def _cell(c: Column, li: int, row: int, cw: int, selected: bool) -> Text:
     cell = c.cells[li]
-    below = (c.brk is not None and li > c.brk) or cell.ghost
+    below = _greyed(c, li)
     at_break = c.brk == li
     back = (YOU_BG if cell.tone == "you" else BREAK_BG) if at_break else (RAISED if selected else None)
     on = f" on {back}" if back else ""
@@ -764,8 +768,9 @@ LEGEND = {   # what the marks in each row mean, for the end of every tip in that
     "head": (("★ ", GOOD), ("you  ", INK2), ("● ", GOOD), ("online  ", INK2), ("○ ", CRIT), ("offline  ", INK2),
              ("● ", MUTED), ("last known  ", INK2), ("· ", MUTED), ("not known", INK2)),
     "tailnet": (("● ", GOOD), ("direct  ", INK2), ("○ ", GOOD), ("relayed  ", INK2), ("✗ ", CRIT), ("no path  ", INK2),
-                ("· ", MUTED), ("stale or not known  ", INK2), ("you: ", MUTED), ("★ ", GOOD), ("ok ", INK2),
-                ("◐ ", WARN), ("no control ", INK2), ("✗ ", CRIT), ("no socket", INK2)),
+                ("· ", MUTED), ("not known", INK2)),
+    "sidecar": (("★ ", GOOD), ("ok  ", INK2), ("◐ ", WARN), ("no control  ", INK2), ("✗ ", CRIT),
+                ("no socket or logged out", INK2)),
     "gossip": (("● ", GOOD), ("last exchange good  ", INK2), ("✗ ", CRIT), ("failing  ", INK2), ("○ ", MUTED),
                ("never tried  ", INK2), ("· ", MUTED), ("not known", INK2)),
     "record": (("● ", GOOD), ("seen < 20 s  ", INK2), ("◐ ", WARN), ("20–45 s  ", INK2), ("✗ ", CRIT),
@@ -775,17 +780,6 @@ LEGEND = {   # what the marks in each row mean, for the end of every tip in that
              ("farm_stale  ", INK2), ("○ ", MUTED), ("no record  ", INK2), ("· ", MUTED), ("not known", INK2)),
     "verdict": (("● ", GOOD), ("ok  ", INK2), ("◐ ", WARN), ("degraded  ", INK2), ("✗ ", CRIT), ("breaks  ", INK2),
                 ("· ", MUTED), ("not known  ", INK2), ("yellow: ", MUTED), ("yours to fix", WAITING)),
-}
-SOURCE_TIP = {   # where a cell's data comes from, when its tip does not already say
-    ("head", "me"): "Source: your grange's GET /health and /version; the top line shows the same.",
-    ("gossip", "peer"): f"Source: the grange's gossip core, per address: last exchange, status, sent and received "
-                        f"counts, its place in the live set ({MESH}).",
-    ("gossip", "me"): f"Source: GET /health (last_gossip_age_s, rejected); sent counts from {MESH}.",
-    ("record", "peer"): f"Source: the grange's Store: seen_age_s from GET /v1/agents; rev, counter and incarnation "
-                        f"from {MESH}.",
-    ("record", "me"): f"Source: GET /health (incarnation, duplicate_id); rev and counter from {MESH}.",
-    ("farm", "peer"): "Source: GET /v1/agents: farm_age_s, farm_stale and the agents list, as their grange relays them.",
-    ("farm", "me"): "Source: your own entry in GET /v1/agents (farm_age_s, agents), from your farm's pushes.",
 }
 NO_MESH_TIP = (f"Not known: this comes from {MESH}, which this grange has not answered. The viewer asks again "
                f"every minute and fills it in when it does. Run with --demo to see this row on made-up data.")
@@ -797,6 +791,112 @@ STOPPED_TIP = ("Not known: your grange is not running. Its image is out of date,
                "it up. cd docker && make update, in agent-grange, starts it again.")
 
 
+REFUSED = {"proto": "of another protocol version", "group": "from another group",
+           "identity": "failed the identity check", "overflow": "over the size limits"}
+
+
+def _versions(rev, counter, incarnation, whose: str) -> list:
+    """A record's three numbers, each with what moves it: rows of (text, style) parts. `whose` is
+    "your" or "its"."""
+    rows = []
+    if rev is not None and counter is not None:
+        rows += [(("rev ", MUTED), (str(rev), INK), (f" · changes when {whose} farm's list changes", INK2)),
+                 (("counter ", MUTED), (str(counter), INK), (" · moves with every heartbeat", INK2))]
+    else:
+        rows.append(((f"Its rev and counter come from {MESH}, which your grange has not answered.", MUTED),))
+    if incarnation:
+        rows.append((("incarnation ", MUTED), (str(incarnation), INK),
+                     (f" · set when {whose} grange started; a restart makes a new one", INK2)))
+    return rows
+
+
+RULES = re.compile(r"\s*\(R\d+\.\d+(?:, R\d+\.\d+)*\)|, R\d+\.\d+(?=\))")
+
+
+def _no_rules(text: str) -> str:
+    """A sentence of the diagnosis without the numbers of the rules it cites: "(R6.3)", and the
+    one at the end of "(1 refused, R5.13)"."""
+    return RULES.sub("", text)
+
+
+def _since(seconds: float) -> str:
+    """A farm's age: whole seconds under a minute, then as every other age is written."""
+    return f"{seconds:.0f} s" if seconds < 60 else age(seconds)
+
+
+def _reported(n: int) -> str:
+    return f"{n} agent{'' if n == 1 else 's'} reported"
+
+
+def _ago(seconds: float) -> str:
+    """How long ago, as a tip's first row says it."""
+    return "just now" if seconds < 1 else f"{age(seconds)} ago"
+
+
+def _why(g) -> str:
+    """Why the last failed request to an address failed. With a status the other grange refused
+    it. Without one it got no answer, and the grange's own word or two say how (R5.22): mostly
+    that it timed out, but a refused or reset connection is not a timeout."""
+    if g.last_status is not None:
+        return f"refused ({g.last_status})"
+    if g.last_note == "timeout":
+        return "timed out"
+    return f"no answer ({g.last_note})" if g.last_note else "no answer"
+
+
+def _refused(rejected: dict) -> str:
+    """The requests this grange refused, by reason, the reasons with none left out. A reason
+    this viewer has no words for is given by the grange's own name for it."""
+    said = [f"{n} {REFUSED.get(why, why)}" for why, n in sorted(rejected.items()) if n]
+    return " · ".join(said) or "none"
+
+
+def _listed(snap: Snapshot) -> str:
+    """The other devices headscale lists to your sidecar, and how it marks them."""
+    known = [p.tailnet for p in snap.peers if p.tailnet is not None and not p.tailnet.hint_only]
+    if not known:
+        return "no other device"
+    marks = [f"{sum(t.online is True for t in known)} online", f"{sum(t.online is False for t in known)} offline"]
+    unsaid = sum(t.online is None for t in known)
+    return (f"{len(known)} other device{'' if len(known) == 1 else 's'}: "
+            + ", ".join(marks + ([f"{unsaid} not known"] if unsaid else [])))
+
+
+def _headscale_you(snap: Snapshot) -> list:
+    """How your sidecar stands with headscale, for the tip on your own column's head: rows of
+    (text, style) parts. It is all the tip says after its first row."""
+    sc = snap.sidecar
+    since = age(sc.since) if sc.since is not None else "a while"
+    word = {"ok": "connected", "no-control": "not reachable", "logged-out": "logged out"}
+    lead = ("headscale: ", INK2)
+
+    def unknown(why: str) -> list:
+        return [(lead, ("not known", INK), (f". {why}", INK2))]
+
+    if snap.refusing:
+        return unknown("Your grange is not running.")
+    if not snap.has_tailnet:
+        return unknown(f"Your grange relays its sidecar through {TAILNET}, which it has not answered.")
+    if sc.stale:                                       # no word of it for some rounds: nothing here is "now"
+        was = f"last known {word[sc.state]}" if sc.state in word else "not known"
+        return [(lead, (was, INK), (". Nothing new of your sidecar has reached the viewer lately.", INK2))]
+    if sc.state == "ok":
+        return [(lead, ("connected", INK), (". Your sidecar is logged in and reaches it.", INK2)),
+                ((f"It lists {_listed(snap)}.", INK2),)]
+    if sc.state == "no-control":
+        return [(lead, ("not reachable", WARN), (f" for {since}.", INK2)),
+                (("The online marks in this row are from before that and no longer update. Tunnels already up "
+                  "keep working; nobody new can join.", INK2),),
+                ((f"It last listed {_listed(snap)}.", MUTED),)]
+    if sc.state == "logged-out":
+        return [(lead, ("logged out", CRIT), (f" for {since}. Your sidecar has no place on the tailnet.", INK2)),
+                (("Was the node removed on headscale? Ask the admin, then make up.", MUTED),)]
+    if sc.state == "no-socket":
+        return unknown(f"Your grange can't reach its sidecar for {since}, so nothing says how it stands with "
+                       f"headscale.")
+    return unknown("Your grange has not asked its sidecar yet, or runs with none.")
+
+
 def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
     """The tooltip for a hover target: layer:<name>, head|tailnet|gossip|record|farm|verdict:<column>,
     more:<n>,<bad>."""
@@ -805,6 +905,8 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
     p = col.peer if col is not None else None
     me, sc = snap.me, snap.sidecar
     stopped = snap.refusing
+    # The tip of a cell in the rows opens with the mark the grid draws there, greyed when the cell is.
+    drawn = _drawn(col, kind) if col is not None and kind in LAYERS else None
     t = Text()
 
     def line(*parts) -> None:
@@ -816,308 +918,344 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
     if key == "layer:headscale":
         line(("headscale", f"bold {INK}"), (" · who headscale says is on the tailnet", INK2))
         line(*LEGEND["head"])
-        line((f"Source: the online hint in your sidecar's status, {via(snap)}. The grange reads its sidecar when "
-              "the viewer asks, at most every 2 s. Headscale is slow to notice a closed lid.", MUTED))
         if not snap.has_tailnet and not stopped:
             line((NO_TAILNET_TIP, MUTED))
         line(("The name is the grange id from the last good exchange with that address (R6.19); until there is "
               "one, the sidecar's hostname grange-<id>.", MUTED))
     elif key == "layer:tailnet":
-        line(("tailnet", f"bold {INK}"), (" · the WireGuard path to each teammate, from your sidecar", INK2))
+        line(("tailnet", f"bold {INK}"), (" · the path from your sidecar to each teammate's", INK2))
         line(*LEGEND["tailnet"])
-        line(("first line   round trip of the last ping that came back, in whole ms; your grange sends one a "
-              "second for this viewer, to each device in turn", INK2))
-        line(("second line  seconds since the last WireGuard handshake (>999s past that; the exact number is in "
-              "the cell's tip): a link carrying traffic re-keys about every 120 s, so a busy one stays under "
-              "~180 s", INK2))
-        line(("Your column is your own sidecar.", MUTED))
+        line(("first line   round trip of the last ping that came back", INK2))
+        line(("second line  seconds since the last WireGuard handshake", INK2))
+        line(("Your own column shows your sidecar: ", MUTED), *LEGEND["sidecar"])
         if not snap.has_tailnet and not stopped:
             line((NO_TAILNET_TIP, MUTED))
     elif key == "layer:gossip":
-        line(("gossip", f"bold {INK}"), (" · this grange's exchanges with each address, port 7789", INK2))
+        line(("gossip", f"bold {INK}"), (" · your grange's exchanges with each teammate's", INK2))
         line(*LEGEND["gossip"])
-        line(("first line   ● how long since the last good exchange; ✗ why the last one failed and how long ago "
-              "(t/o timed out, 409 another group or protocol, 503 image out of date, 403 not a tagged grange)", INK2))
-        line(("second line  exchanges sent ↑ and received ↓, pushes, repairs and probes together", INK2))
-        line(("Each address's place in the protocol (ring successor, neighbor, repair pool, outside) is in its "
-              "cell's tip.", MUTED))
+        line(("first line   ● time since the last good exchange · ✗ why the last one failed, and how long ago", INK2))
+        line(("second line  exchanges sent ↑ and received ↓", INK2))
+        line(("Your own column: time since your last good exchange with anyone, and how many requests your grange "
+              "refused", MUTED))
         if stopped:
             line((STOPPED_TIP, MUTED))
         elif not snap.has_mesh:
             line((NO_MESH_TIP, MUTED))
     elif key == "layer:record":
-        line(("record", f"bold {INK}"), (" · what your grange holds for each teammate's id", INK2))
+        line(("record", f"bold {INK}"), (" · the record your grange holds for each teammate's grange", INK2))
         line(*LEGEND["record"])
-        line(("first line   the bar: seen age, time since a heartbeat or change for it last reached you, filling "
-              "toward the 60 s expiry (R6.4)", INK2))
-        line(("second line  r rev, the content version; c counter, the liveness version (heartbeats); ↻ when it "
-              "restarted, rejoined or joined in the last minute", INK2))
-        line(("No bar: expired or left (and how long ago), or no record tied to the address yet.", MUTED))
+        line(("first line   the bar: time since it was last refreshed, filling toward the 60 s expiry", INK2))
+        line(("second line  r its rev · c its counter · ↻ it came back in the last minute", INK2))
+        line(("Your own column: the rev and counter of the record your grange publishes", MUTED))
         if stopped:
             line((STOPPED_TIP, MUTED))
     elif key == "layer:farm":
         line(("farm", f"bold {INK}"), (" · each teammate's agent-farm, as their grange relays it", INK2))
         line(*LEGEND["farm"])
-        line(("first line   the bar: farm age, time since that farm last pushed its list, filling toward the "
-              "60 s farm_stale line (R6.3)", INK2))
-        line(("second line  how many agents that farm reports. Who they are is in the farm news under the "
-              "diagnosis: pick the column", INK2))
-        line(("A farm pushes on every change and at least every 30 s (R5.2).", MUTED))
+        line(("first line   the bar: time since that farm last pushed its list, filling toward the 60 s farm_stale "
+              "line", INK2))
+        line(("second line  how many agents that farm reports", INK2))
+        line((f"Your own column: agent-farm on {desktop.here()}, pushing to your grange", MUTED))
         if stopped:
             line((STOPPED_TIP, MUTED))
     elif key == "layer:verdict":
         line(("verdict", f"bold {INK}"), (" · one word per column: where it breaks, or that it holds", INK2))
-        line(("Worked out by this app, not reported by anything: read each column from the top; the first layer "
-              "that fails names the verdict, and the cells below it grey out as its consequence.", INK2))
-        line(("The diagnosis below says the same in plain words, with the evidence.", MUTED))
         line(*LEGEND["verdict"])
+        line(("Read a column from the top: the first row that fails names the verdict, and the cells under it are "
+              "greyed.", INK2))
     elif kind == "more":
         n, bad = (int(x) for x in which.split(","))
         line((f"{abs(n)} more column(s) off to the {'left' if n < 0 else 'right'}", INK2),
              (f" · {bad} of them break" if bad else "", INK2))
         line(("The wheel, the trackpad and shift+← → scroll; ← → moves the selection.", MUTED))
-    elif kind == "verdict" and col is not None:
-        line((col.label, f"bold {INK}"), (" · verdict ", INK2), (col.verdict, f"bold {INK}"))
-        if col.diag is not None:
+    elif kind == "verdict" and col is not None:        # the cell's mark; when the column does not hold, where and why
+        mark = ("● " if col.vtone == "ok" else "· " if col.vtone == "none" else MARK[col.vtone] + " ", TONE[col.vtone])
+        if col.diag is not None:                       # the diagnosis's own words, without its rule numbers
             tone, layer, evidence, advice = col.diag
-            line((f"{'breaks at' if tone in ('bad', 'you') else 'degraded at'} {layer}: ", INK2), (evidence, INK))
+            how = "breaks at" if tone in ("bad", "you") else "degraded at"
+            line(mark, (col.name, f"bold {INK}"), (f" = {col.verdict}: {how} {layer}", INK2))
+            line((_no_rules(evidence), INK2))
             if advice:
-                line(("— " + advice, MUTED))
+                line((_no_rules(advice), MUTED))
         elif col.vtone == "none":
-            line(("only the tailnet row is there to judge by: your grange is not running, so nothing else about "
-                  "this column is known", INK2))
+            line(mark, (col.name, f"bold {INK}"), (" = not known", INK2))
+            line(("Only the tailnet row is there to judge by: your grange is not running, so nothing else about this "
+                  "column is known.", INK2))
         else:
-            line(("every layer holds", INK2))
-        line(("Source: worked out by this app from the rows above.", MUTED))
-        line(*LEGEND["verdict"])
-    elif kind == "head" and which == "me":
-        line(("★ you", f"bold {INK}"), (f" · {me.address or 'address not known'} · grange-{me.gid}", INK2))
-        line((f"This {desktop.current().computer}'s grange; its tailnet address is the sidecar's.", INK2))
-        if me.longpolls is not None:
-            line(("frolic: ", MUTED), (f"{me.longpolls} long-poll(s) held open on /v1/agents", INK2),
-                 (f" · cursor {me.cursor}", MUTED))
-    elif kind == "head" and p is not None:
+            line(mark, (col.name, f"bold {INK}"))
+        return t
+    elif kind == "head" and which == "me":             # this row is headscale's: nothing else is said here
+        line(("★ ", GOOD), ("you", f"bold {INK}"), (" = your grange", INK2))
+        for parts in _headscale_you(snap):
+            line(*parts)
+        return t
+    elif kind == "head" and p is not None:             # headscale's row too: its word on this device, no more
         tn = p.tailnet
-        line((col.name, f"bold {INK}"), (" · " + " · ".join(x for x in (p.address, p.hostname) if x), INK2))
+        device = f", {p.address.rsplit(':', 1)[0]}," if p.address else ""
+        mark = (("· ", MUTED) if col.online is None else
+                ("● " if col.online else "○ ", MUTED if col.stale else GOOD if col.online else CRIT))
+        word = "online" if col.online else "offline"
+
+        def means(what: str) -> None:                  # the head's own mark, in its colour, and what it says
+            line(mark, (col.name, f"bold {INK}"), (f" = {what}", INK2))
+
         if tn is None:
-            line(("· ", MUTED), ("not known", INK),
-                 (" — your grange is not running, so nobody says whether it is online" if stopped else
-                  " — your sidecar lists no device for it, so nobody says whether it is online" if snap.has_tailnet
-                  else f" — {TAILNET} has not answered, so nobody has said whether it is online", INK2))
+            means("not known")
+            line(("Your grange is not running, so nobody says whether its device is online." if stopped else
+                  "Your sidecar lists no device for it, so headscale says nothing of it here." if snap.has_tailnet
+                  else f"Your grange relays its sidecar through {TAILNET}, which it has not answered.", INK2))
+        elif tn.online is None:
+            means("not known")
+            line((f"Your sidecar lists its device{device} and does not say whether it is online.", INK2))
         elif tn.hint_only:
-            line(("● " if tn.online else "○ ", MUTED), ("last known: ", INK2), ("online" if tn.online else "offline", INK),
-                 (" — the hint of your grange's last discovery (it looks every 30 s). No device is known at this "
-                  "address now, so nothing fresher says", INK2))
+            means(f"last known {word}")
+            line(("That is the hint of your grange's last discovery (it looks every 30 s). No device is known at "
+                  "this address now, so nothing fresher says.", INK2))
         elif tn.stale:
-            line(("● ", MUTED), ("last known: ", INK2), ("online" if tn.online else "offline", INK),
-                 (" — your grange can't ask its sidecar right now, so this is what it said last", INK2))
+            means(f"last known {word}")
+            line((f"Your grange can't ask its sidecar right now, so this is what headscale last said of its "
+                  f"device{device.rstrip(',')}.", INK2))
         elif tn.online:
-            line(("● ", GOOD), ("online", INK), (" — headscale says the device is up", INK2))
+            means("online")
+            line((f"Headscale says its device{device} is up.", INK2))
+            line(("A closed lid can still read as online for a long while: headscale is slow to notice one.", MUTED))
         else:
-            line(("○ ", CRIT), ("offline", INK), (" — headscale says the device is gone (laptop off, sidecar "
-                                                  "stopped, or removed)", INK2))
-        if p.bound is True:
-            line(("bound", INK2), (f": its exchanges say it is {p.name} (R6.19)", MUTED))
-        elif p.bound is False:
-            line(("not bound yet", INK2), (": no good exchange has named it; the name is its sidecar's hostname", MUTED))
-        elif stopped:
-            line(("named by its sidecar's hostname", INK2),
-                 ("; your grange is not running, so it cannot say who answers there", MUTED))
-        elif snap.has_mesh:                            # in the forget map, and bound to no address
-            line(("named by the id of a record your grange held", INK2),
-                 ("; no address is bound to that id now", MUTED))
-        else:
-            line(("named by its sidecar's hostname and its record's id", INK2),
-                 (f"; whether an exchange has named who answers there is in {MESH}, which this grange has not "
-                  f"answered", MUTED))
-        line((f"Source: your sidecar's status (Online, HostName), {via(snap)}.", MUTED))
-    elif kind == "tailnet" and which == "me":
+            means("offline")
+            line((f"Headscale says its device{device} is gone: laptop off, sidecar stopped, or removed.", INK2))
+        if p.bound is False:                           # a name no exchange gave is headscale's, or a record's
+            line(("The name is its device's hostname on headscale: no exchange has yet said who answers there.", MUTED))
+        elif p.bound is None and stopped:
+            line(("The name is its device's hostname on headscale; your grange is not running, so it cannot say "
+                  "who answers there.", MUTED))
+        elif p.bound is None and snap.has_mesh:        # in the forget map, and bound to no address
+            line(("The name is the id of a record your grange held; no address is bound to that id now.", MUTED))
+        elif p.bound is None:
+            line((f"The name is its device's hostname, or its record's id. Whether an exchange has named who "
+                  f"answers there is in {MESH}, which this grange has not answered.", MUTED))
+        return t
+    elif kind == "tailnet" and which == "me":          # your own sidecar: the cell's mark, and what it means here
         since = age(sc.since) if sc.since is not None else "a while"
-        text = {"ok": (("★ ", GOOD), ("ok", INK), (" — your sidecar answers and reports no health warnings", INK2)),
-                "no-control": (("◐ ", WARN), ("no control", INK), (f" for {since} — tailscaled can't reach headscale; "
-                                                                   "tunnels already up keep working", INK2)),
-                "no-socket": (("✗ ", CRIT), ("no socket", INK), (f" for {since} — the grange can't reach tailscaled's "
-                                                                 "LocalAPI: no discovery, no whois", INK2)),
-                "logged-out": (("✗ ", CRIT), ("logged out", INK), (f" for {since} — no tailnet at all", INK2)),
-                "unknown": (("· ", MUTED), ("not known", INK),
-                            (" — your grange has not asked its sidecar yet, or runs with none" if snap.has_tailnet
-                             else " — your grange is not running" if stopped
-                             else f" — {TAILNET} has not answered", INK2))}
-        line(("your sidecar", f"bold {INK}"),
-             (f" · home DERP '{sc.home_derp}'" + (f" (region {sc.home_region})" if sc.home_region is not None else "")
-              if sc.home_derp else "", INK2))
+
+        def you(what: str, more: str) -> None:
+            line(drawn, ("you", f"bold {INK}"), (f" = {what}", INK2))
+            line((more, INK2))
+
         if sc.stale:                                   # no word of it for some rounds: nothing below is "now"
-            line(("· ", MUTED), ("stale", INK),
-                 (f" — nothing new of your sidecar has reached the viewer lately: your grange has not answered "
-                  f"{TAILNET}, or answers it with a status it read a while ago. It last reported your sidecar as "
-                  f"{SIDECAR_WORD.get(sc.state, (sc.state,))[0]}", INK2))
+            you("stale",
+                f"Nothing new of your sidecar has reached the viewer lately: your grange has not answered {TAILNET}, "
+                f"or answers it with a status it read a while ago. It last reported your sidecar as "
+                f"{SIDECAR_WORD.get(sc.state, (sc.state,))[0]}.")
+        elif sc.state == "ok":
+            you("your sidecar is up",
+                "It answers your grange and reports no warnings." if not sc.health else "It answers your grange.")
+        elif sc.state == "no-control":
+            you(f"no control for {since}",
+                "Your sidecar can't reach headscale. Tunnels already up keep working.")
+        elif sc.state == "logged-out":
+            you(f"logged out for {since}",
+                "Your sidecar has no place on the tailnet, so there is no path to anyone.")
+        elif sc.state == "no-socket":
+            you(f"no socket for {since}",
+                "Your grange can't reach its sidecar, so nothing in this row is fresh.")
         else:
-            line(*text.get(sc.state, (("", ""), (sc.state, INK))))
-            if sc.backend:
-                line(("backend: ", MUTED), (sc.backend, INK2))
-            if sc.health:
-                line(("health: ", MUTED), (", ".join(sc.health), INK2))
-        line((f"Source: the sidecar's state as your grange works it out, with its backend state and health "
-              f"warnings, {via(snap)}.", MUTED))
-    elif kind == "tailnet" and p is not None:
+            you("not known",
+                "Your grange has not asked its sidecar yet, or runs with none." if snap.has_tailnet else
+                "Your grange is not running." if stopped else
+                f"Your grange relays its sidecar through {TAILNET}, which it has not answered.")
+        if not sc.stale:
+            if sc.health:                              # tailscaled's own words
+                line(("It warns: ", MUTED), (" · ".join(sc.health), INK2))
+            said = ([f"Home relay: '{sc.home_derp}'."] if sc.home_derp else []) + \
+                   ([f"Traffic so far: {size(sc.path_bytes.get('direct', 0))} direct, "
+                     f"{size(sc.path_bytes.get('derp', 0))} relayed."] if sc.path_bytes else [])
+            if said and sc.state in ("ok", "no-control"):
+                line((" ".join(said), MUTED))
+        return t
+    elif kind == "tailnet" and p is not None:          # the path to its sidecar: the cell's mark, then its numbers
         tn = p.tailnet
-        line((col.name, f"bold {INK}"), (f" · tailnet {p.address.rsplit(':', 1)[0]}" if p.address else "", INK2))
+
+        def means(what: str, more: str) -> None:
+            line(drawn, (col.name, f"bold {INK}"), (f" = {what}", INK2))
+            line((more, INK2))
+
         if tn is None:
-            line(("· ", MUTED), ("not known", INK) if stopped or not snap.has_tailnet else ("no device", INK),
-                 (" — your grange is not running" if stopped else
-                  " — your sidecar lists no device for it, so there is no path to show" if snap.has_tailnet
-                  else f" — {TAILNET} has not answered", INK2))
+            means("not known" if stopped or not snap.has_tailnet else "no device",
+                  "Your grange is not running." if stopped else
+                  "Your sidecar lists no device for it, so there is no path to show." if snap.has_tailnet else
+                  f"Your grange relays its sidecar through {TAILNET}, which it has not answered.")
         elif tn.hint_only:
-            line(("· ", MUTED), ("not known", INK),
-                 (f" — no device is known at this address: your sidecar lists none there now, or your grange has not "
+            means("not known",
+                  f"No device is known at this address: your sidecar lists none there now, or your grange has not "
                   f"answered {TAILNET}. So there is no path, round trip or handshake to show. Your grange found the "
-                  f"address at its last discovery; nothing here says it has lost its sidecar", INK2))
+                  f"address at its last discovery; nothing here says it has lost its sidecar.")
         else:
             if tn.stale:
-                line(("· ", MUTED), ("stale", INK), (" — your grange can't ask its sidecar right now; these are the "
-                                                     "last values it gave", INK2))
+                means("stale", "Your grange can't ask its sidecar right now; these are the last values it gave.")
             elif tn.online is False:
-                line(("✗ ", CRIT), ("no path", INK), (" — headscale says the device is offline", INK2))
+                means("no path", "Headscale says its device is offline, so there is no tunnel to it.")
             elif tn.path == "derp":
-                line(("○ ", GOOD), ("relayed", INK), (f" through DERP '{tn.relay or sc.home_derp}': no direct UDP path; "
-                                                      "it works, slower, and the relay carries every byte", INK2))
+                means("relayed",
+                      f"No direct path: everything goes through the relay '{tn.relay or sc.home_derp}'.")
             elif tn.path == "peer":
-                line(("○ ", GOOD), ("relayed", INK), (f" through another device ({tn.relay}): no direct UDP path; it "
-                                                      "works, slower, and that device carries every byte", INK2))
+                means("relayed", f"No direct path: everything goes through another device ({tn.relay}).")
             elif tn.path == "direct":
-                line(("● ", GOOD), ("direct", INK), (f": UDP straight to its sidecar at {tn.endpoint}", INK2))
+                means("direct",
+                      "Straight to its sidecar over UDP" + (f", at {tn.endpoint}." if tn.endpoint else "."))
             else:
-                line(("· ", MUTED), ("idle", INK), (" — online, and no WireGuard session to it yet", INK2))
+                means("idle", "Online, and no tunnel to it has been opened yet.")
             if tn.rtt_ms is not None:
-                line((ms_int(tn.rtt_ms), f"bold {INK}"), (" round trip of the last ping to its sidecar that came back", INK2),
-                     (f", {age(tn.rtt_age)} ago" if tn.rtt_age is not None else "", MUTED))
+                when = "" if tn.rtt_age is None else ", just now" if tn.rtt_age < 1 else f", {age(tn.rtt_age)} ago"
+                line((ms_int(tn.rtt_ms), f"bold {INK}"), ("  round trip of the last ping that came back", INK2),
+                     (when, MUTED))
             if tn.handshake_age is not None:
                 hs = tn.handshake_age
                 line((f"{int(hs)} s", f"bold {INK}"), (f" ({age(hs)})" if hs >= 60 else "", MUTED),
-                     (" since the last WireGuard handshake; a link carrying traffic re-keys about every 120 s, so "
-                      "more than ~180 s means it has been quiet or can't re-key", INK2))
+                     ("  since the last WireGuard handshake", INK2))
             else:
-                line(("no WireGuard handshake yet", INK2))
-            line((f"tx {size(tn.tx)} · rx {size(tn.rx)} over WireGuard so far", MUTED))
-        line((f"Source: your sidecar's status (CurAddr, Relay, LastHandshake, TxBytes, RxBytes), and the pings your "
-              f"grange sends when this viewer asks, {via(snap)}.", MUTED))
-    elif stopped and kind in ("gossip", "record", "farm") and col is not None:
-        line((col.label, f"bold {INK}"), (f" · {kind}", INK2))
+                line(("No WireGuard handshake yet.", INK2))
+            line((f"{size(tn.tx)} sent · {size(tn.rx)} received so far", MUTED))
+        return t
+    elif stopped and kind in ("gossip", "record", "farm") and col is not None:   # nothing it said before is drawn
         if which == "me" and kind == "gossip":
             since = f" for {age(me.stale_for)}" if me.stale_for is not None else ""
-            line(("✗ ", WAITING), ("stopped", INK), (f"{since}: built from {me.built or '?'}, the tag is at "
-                                                      f"{me.tag_commit or '?'}", INK2))
-        line((STOPPED_TIP, INK2))
-    elif kind == "gossip" and which == "me":
-        line(("you", f"bold {INK}"), (f" · gossip on {me.address or 'the tailnet'}", INK2))
-        line(("last good exchange, either direction: ", INK2),
-             (f"{age(me.last_gossip_age)} ago" if me.last_gossip_age is not None else "never", INK))
+            line(drawn, ("you", f"bold {INK}"), (f" = stopped{since}", INK2))
+            line((f"Your grange is not running: its image is out of date (built from {me.built or '?'}, the tag is at "
+                  f"{me.tag_commit or '?'}), so it answers 503 to every request and gossips with nobody.", INK2))
+        else:
+            line(drawn, (col.name, f"bold {INK}"), (" = not known", INK2))
+            line(("Your grange is not running: its image is out of date, so it answers 503 to every request and "
+                  "gossips with nobody. What it held before is not shown, because nothing keeps it up.", INK2))
+        line(("cd docker && make update, in agent-grange, starts it again.", MUTED))
+        return t
+    elif kind == "gossip" and which == "me":           # your grange's exchanges with everyone, and what it refused
+        last, alone = me.last_gossip_age, me.peers_discovered == 0 and not snap.peers
+
+        def you(what: str) -> None:
+            line(drawn, ("you", f"bold {INK}"), (f" = {what}", INK2))
+
+        if not alone and last is None:                 # the same reading as the cell's: _me
+            you("no good exchange yet")
+        elif not alone and last > 30:
+            you(f"no good exchange for {age(last)}")
+        elif last is None:
+            you("alone")
+        else:
+            you("last good exchange " + _ago(last))
+        if alone:
+            line(("No other grange has been found, so there is nobody to exchange with.", INK2))
+        elif me.peers_live is not None:
+            found = me.peers_discovered if me.peers_discovered is not None else len(snap.peers)
+            line((f"{me.peers_live} of {found} teammates' granges {'is' if me.peers_live == 1 else 'are'} live"
+                  + ("" if me.neighbours is None else
+                     f" · {me.neighbours} neighbor{'' if me.neighbours == 1 else 's'}"), INK2))
         if me.sent is not None:
-            line(("sent: ", INK2), (counts(me.sent), INK))
-        line(("refused here: ", INK2), (counts(me.rejected), INK), ("  (/health rejected)", MUTED))
-        found = f" of {me.peers_discovered} found" if me.peers_discovered is not None else ""
-        if me.peers_live is not None:
-            line(((f"{me.neighbours} neighbors · " if me.neighbours is not None else "")
-                  + f"{me.peers_live} live{found}", MUTED))
-    elif kind == "gossip" and p is not None:
+            line(("Sent: ", MUTED), (counts(me.sent), INK2))
+        line(("Refused here: ", MUTED), (_refused(me.rejected), INK2))
+        return t
+    elif kind == "gossip" and p is not None:           # the cell's mark and what it says, then the ledger
         g = p.gossip
-        line((col.name, f"bold {INK}"), (f" · {p.address}" if p.address else "", INK2))
+
+        def means(what: str, more: str = "") -> None:
+            line(drawn, (col.name, f"bold {INK}"), (f" = {what}", INK2))
+            if more:
+                line((more, INK2))
+
         if g is None and not snap.has_mesh:
-            line((NO_MESH_TIP, INK2))
+            means("not known", f"This comes from {MESH}, which your grange has not answered. The viewer asks "
+                                    f"again every minute.")
         elif g is None and not p.address:              # the grange answered: it is in the forget map only
-            line(("· ", MUTED), ("none", INK),
-                 (" — no address is known for this grange now, so yours has nobody to exchange with under this "
-                  "name. Its record is gone: the record row says how", INK2))
+            means("none", "No address is known for this grange now, so yours has nobody to exchange with under "
+                               "this name.")
         elif g is None:                                # the sidecar lists the device; discovery has yet to
-            line(("· ", MUTED), ("none yet", INK),
-                 (" — your grange has not discovered this address. It looks at its sidecar's list every 30 s, "
-                  "and exchanges begin after that", INK2))
+            means("none yet", "Your grange has not discovered this address. It looks at its sidecar's list "
+                                   "every 30 s, and exchanges begin after that.")
         else:
-            role, why = ROLE_TIP.get(g.role, (g.role, ""))
-            line((role, f"bold {INK}"), (f" — {why}", INK2))
-            if g.last_ok_age is not None:
-                line(("last good  ", MUTED), (f"{age(g.last_ok_age)} ago", INK))
-            if g.last_fail_age is not None:
-                code = "timed out" if g.last_status is None else str(g.last_status)
-                line(("last fail  ", MUTED), (f"{age(g.last_fail_age)} ago", INK),
-                     (f" ({code}{': ' + g.last_note if g.last_note else ''}) · {g.fails} failure(s) in all", MUTED))
-            if g.failed:
-                line(("marked failed", f"bold {INK}"), (": out of the live set until an exchange succeeds or "
-                                                        "discovery says it is online (R6.20)", INK2))
-            line(("sent ↑     ", MUTED), (counts(g.sent), INK))
-            line(("received ↓ ", MUTED), (counts(g.recv), INK))
-            line(("bytes      ", MUTED), (f"out {size(g.bytes_out)} · in {size(g.bytes_in)}", INK))
-    elif kind == "record" and which == "me":
-        line(("your record", f"bold {INK}"), (" · what your grange publishes about itself", INK2))
-        if me.rev is not None:
-            line(("rev ", MUTED), (str(me.rev), INK), ("  content version: moves when your farm's list changes", INK2))
-            line(("counter ", MUTED), (str(me.counter), INK), ("  liveness version: moves every 10 s heartbeat too", INK2))
-        else:
-            line(("on the board", INK2),
-                 (f"; rev and counter come from {MESH}, which this grange has not answered", MUTED))
-        line(("incarnation ", MUTED), (str(me.incarnation), INK), ("  chosen at start", INK2))
+            why = _why(g)
+            fails = f"{g.fails} failure{'' if g.fails == 1 else 's'} in all"
+            if g.failing:
+                when = f", {_ago(g.last_fail_age)}" if g.last_fail_age is not None else ""
+                means(f"failing: {why}{when}",
+                      f"It said: {g.last_note}" if g.last_status is not None and g.last_note else "")
+                line(((f"Last good exchange {age(g.last_ok_age)} ago" if g.last_ok_age is not None else
+                       "No good exchange yet") + f" · {fails}", INK2))
+            elif g.last_ok_age is not None:
+                means(f"last exchange good, {_ago(g.last_ok_age)}")
+                if g.last_fail_age is not None:    # a refusal's own words; a request with no answer has
+                    said = f" ({g.last_note})" if g.last_status is not None and g.last_note else ""    # them in `why`
+                    line((f"Last failure {age(g.last_fail_age)} ago: {why}{said} · {fails}", INK2))
+            elif sum(g.sent.values()):                 # sent, and neither an answer nor a failure is on record
+                means("no result yet", "Your grange has sent to it, and nothing has come of it yet: "
+                                                      "no answer, and no failure.")
+            else:
+                means("never tried", "Your grange has sent it nothing yet.")
+            if p.bound is False:
+                line(("No exchange has yet named who answers at this address.", MUTED))
+            line(("Sent ↑      ", MUTED), (counts(g.sent), INK2))
+            line(("Received ↓  ", MUTED), (counts(g.recv), INK2))
+            line(("Bytes       ", MUTED), (f"{size(g.bytes_out)} out · {size(g.bytes_in)} in", INK2))
+        return t
+    elif kind == "record" and which == "me":           # the record your grange publishes about itself
         if me.duplicate_id:
-            line(("✗ ", WAITING), ("another grange runs with your GRANGE_ID (R4.8)", INK))
-    elif kind == "record" and p is not None:
+            line(drawn, ("you", f"bold {INK}"), (" = duplicate id", INK2))
+            line(("Another grange runs with your GRANGE_ID. Pick another.", INK2))
+        else:
+            line(drawn, ("you", f"bold {INK}"))
+        for parts in _versions(me.rev, me.counter, me.incarnation, "your"):
+            line(*parts)
+        return t
+    elif kind == "record" and p is not None:           # the cell's mark and what it says, then its versions
         rec = p.record
-        line((col.name, f"bold {INK}"), (f" · the record held for id {p.name}" if p.bound is not False else
-                                         " · no id bound to this address yet", INK2))
+
+        def means(what: str, more: str = "") -> None:
+            line(drawn, (col.name, f"bold {INK}"), (f" = {what}", INK2))
+            if more:
+                line((more, INK2))
+
         if rec is not None:
-            line((f"seen {rec.seen_age:.0f} s ago", f"bold {INK}"),
-                 (f" — expires at 60 s, in {max(0, EXPIRE_S - rec.seen_age):.0f} s unless a heartbeat arrives (R6.4)", INK2))
-            if rec.rev is not None:
-                line(("rev ", MUTED), (str(rec.rev), INK), ("  counter ", MUTED), (str(rec.counter), INK),
-                     ("  incarnation ", MUTED), (str(rec.incarnation), INK))
-            else:
-                line((f"rev, counter and incarnation come from {MESH}, which this grange has not answered", MUTED))
-            if rec.held_for is not None:
-                line((f"on the board here for {age(rec.held_for)}", MUTED))
+            means(f"refreshed {rec.seen_age:.0f} s ago")
+            for parts in _versions(rec.rev, rec.counter, rec.incarnation, "its"):
+                line(*parts)
             if p.back_age is not None and p.back_age < 60:
-                line((f"↻ {p.back_kind or 'back'} {age(p.back_age)} ago", INK2))
+                came = {"restart": "restarted", "readmit": "rejoined", "join": "joined"}.get(p.back_kind, "came back")
+                line((f"↻ It {came} {age(p.back_age)} ago.", INK2))
         elif p.gone is not None:
-            more = (f" — remembered for {age(p.gone.forget_left)} more, so a lagging copy can't bring it back (R6.6)"
-                    if p.gone.forget_left is not None else " — remembered for 10 minutes (R6.6)")
-            line((f"{p.gone.kind} {age(p.gone.age)} ago", f"bold {INK}"), (more, INK2))
+            means(f"{p.gone.kind} {age(p.gone.age)} ago",
+                  "Your grange remembers it for "
+                  + (f"{age(p.gone.forget_left)} more" if p.gone.forget_left is not None else "10 minutes")
+                  + ", so an old copy can't bring it back.")
         elif p.bound is False:
-            line(("Records are kept by id; until an exchange names who answers at this address, its record (if any) "
-                  "can't be tied to this column.", INK2))
+            means("not tied to an id yet",
+                  "Records are kept by id. Until an exchange names who answers at this address, none can be shown here.")
         else:
-            line(("no record held for this id", INK2))
-    elif kind == "farm" and which == "me":
-        line(("your farm", f"bold {INK}"), (f" · agent-farm on {desktop.here()}, pushing to your grange", INK2))
-        if me.farm_age is None:
-            line(("never pushed", f"bold {INK}"), (" since this grange started; farm_stale after 60 s (R6.3)", INK2))
-        else:
-            line((f"last push {me.farm_age:.0f} s ago", f"bold {INK}"),
-                 ((f" · {me.farm_pushes} pushes so far" if me.farm_pushes is not None else "")
-                  + "; farm_stale at 60 s (R6.3)", INK2))
-        line((f"{me.agents} agent(s) reported", INK2))
-    elif kind == "farm" and p is not None:
+            means("no record held")
+        return t
+    elif kind == "farm" and which == "me":             # the cell's mark, as _me reads it, and what was pushed
+        fa = me.farm_age
+        stale = me.farm_stale or (fa is not None and fa > FARM_STALE_S)
+        what = (("farm_stale: no push " + ("since your grange started" if fa is None else f"for {age(fa)}")) if stale
+                else "no push yet" if fa is None else f"pushed {_since(fa)} ago")
+        line(drawn, ("you", f"bold {INK}"), (f" = {what}", INK2))
+        if stale:
+            line(("Is agent-farm running?", INK2))
+        line((_reported(me.agents), INK2))
+        return t
+    elif kind == "farm" and p is not None:             # the cell's mark, and what their grange relays of their farm
         rec = p.record
-        line((col.name, f"bold {INK}"), (" · their agent-farm, as their grange relays it", INK2))
         if rec is None:
-            line(("no record held, so nothing to say about their farm", INK2))
+            what = "no record"
+        elif rec.farm_stale:
+            what = "farm_stale: " + ("never pushed" if rec.farm_age is None else
+                                    f"last push {_since(rec.farm_age)} ago")
+        elif rec.farm_age is None:
+            what = "no push yet"
         else:
-            if rec.farm_age is None:
-                line(("their farm has never pushed since their grange started", INK2))
-            else:
-                line((f"last push {rec.farm_age:.0f} s ago", f"bold {INK}"),
-                     ("  (relayed: their grange's age plus how long the record has travelled)", MUTED))
-            if rec.farm_stale:
-                line(("✗ ", CRIT), ("farm_stale", INK), (": their grange flagged the farm as quiet; its last agents "
-                                                         "stay on boards, flagged (R6.3)", INK2))
-            line((f"{rec.agents} agent(s) reported", INK2))
+            what = f"pushed {_since(rec.farm_age)} ago"
+        line(drawn, (col.name, f"bold {INK}"), (f" = {what}", INK2))
+        if rec is not None:
+            line((_reported(rec.agents), INK2))
+        return t
     else:
         return None
-
-    if kind in ("head", "tailnet", "gossip", "record", "farm"):
-        line(*LEGEND[kind])
-        src = SOURCE_TIP.get((kind, "me" if which == "me" else "peer"))
-        if src and not (stopped and kind in ("gossip", "record", "farm")):
-            line((src, MUTED))
-        if col is not None and col.brk is not None and kind in LAYERS and LAYERS.index(kind) > col.brk:
-            line(("Greyed: this column already breaks at ", MUTED), (LAYERS[col.brk], INK2),
-                 ("; this cell is its consequence, not a separate problem.", MUTED))
     return t
 
 

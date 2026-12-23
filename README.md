@@ -52,8 +52,8 @@ The Dock, Mission Control and the window switcher show it too.
 
 ### Every cell explains itself
 
-Hover any cell: the exact numbers, what its mark means, and where the data comes from. Hover a
-row's name for the key to that row.
+Hover any cell: its mark and what the mark says, then the exact numbers. Hover a row's name
+for the key to that row.
 
 ### What the farms are saying, as it arrives
 
@@ -231,7 +231,7 @@ In a narrow column a verdict is cut to fit: `t/o`, `refuse`, `503`, `gone`, `far
 | shift+← shift+→, the wheel, the trackpad | scroll the columns when they do not all fit (yours stays pinned) |
 | enter | open or close the selected column's full values, beside the diagnosis |
 | t | order the columns by role, or by address (the order the gossip ring walks) |
-| hover | what a cell shows, what its mark means, where it comes from |
+| hover | a cell's mark, what it says, and the exact numbers; on a row's name, the key to the row |
 | q | quit |
 
 In the demo also: space pauses, `e` jumps to the next scripted moment, `+` and `-` change the

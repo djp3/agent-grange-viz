@@ -380,6 +380,485 @@ def test_every_cell_of_the_grid_has_a_tip():
         assert f"layer:{layer}" in keys and stack.tip_for(snap, cols, f"layer:{layer}") is not None
 
 
+def test_the_tip_on_the_headscale_rows_name_does_not_say_where_the_row_comes_from():
+    """It says what the row is, what its marks mean and how a column gets its name. Where the
+    row comes from is said only while it is missing: the row then reads as not known, and the
+    tip names the route that has not answered."""
+    snap = demo_at(165)
+    tip = stack.tip_for(snap, stack.build(snap), "layer:headscale").plain
+    assert "who headscale says is on the tailnet" in tip and "● online" in tip and "R6.19" in tip
+    assert "Source:" not in tip
+    quiet = today([healthy("alice")], has_tailnet=False)
+    assert "GET /v1/tailnet has not answered" not in tip
+    assert "GET /v1/tailnet" in stack.tip_for(quiet, stack.build(quiet), "layer:headscale").plain
+
+
+def test_every_cells_tip_opens_with_the_mark_the_grid_draws_in_that_cell():
+    """Not the mark the cell would have had: the one that is drawn. A cell is greyed when its
+    column breaks higher up or nothing vouches for it, and the grid then draws a dot; so does
+    its tip, in the tips' own grey (the grid's is too faint on a tip's background). Checked for
+    every cell of the rows through the demo's loop, and with the grange stopped."""
+    def as_drawn(column, li: int) -> tuple:
+        cell = stack._cell(column, li, 0, 12, False)
+        colour = next(str(span.style) for span in cell.spans if span.start <= 1 < span.end)
+        return cell.plain[1], colour.split(" on ")[0]    # the mark's own colour: a break also has a background
+
+    seen = set()
+    snaps = [demo_at(t) for t in (0, 40, 70, 95, 120, 133, 165, 203, 216, 240, 285, 480)]
+    snaps.append(not_running([healthy("alice"), device("lightsail-test")]))
+    lost = demo_at(165)                                # your own column breaks at the top: all under it is greyed
+    lost.sidecar = Sidecar(state="no-socket", since=40.0)
+    for snap in snaps + [lost]:
+        cols = stack.build(snap)
+        for column in cols:
+            for li, layer in enumerate(stack.LAYERS):
+                mark, colour = as_drawn(column, li)
+                tip = stack.tip_for(snap, cols, f"{layer}:{column.key}")
+                greyed = colour == theme.AXIS
+                where = (snap.loop, column.name, layer, tip.plain.splitlines()[0])
+                assert tip.plain[:2] == mark + " ", where
+                assert str(tip.spans[0].style) == (theme.MUTED if greyed else colour), where
+                assert greyed == (mark == "·" and (column.brk is not None and li > column.brk or column.cells[li].ghost)) \
+                    or not greyed, where
+                seen.add((mark, greyed))
+    assert {mark for mark, _ in seen} >= {"●", "○", "◐", "✗", "★", "·"}, "every mark the rows have was met"
+    assert ("·", True) in seen and any(not greyed for _, greyed in seen)
+
+
+def test_the_verdict_rows_tips_give_the_cells_mark_and_only_say_more_when_a_column_does_not_hold():
+    """A column that holds has its mark and its name, and nothing after them. One that breaks or
+    is degraded has the verdict's word and the row it happens at, then the diagnosis's own
+    evidence and advice without their rule numbers. No legend in a cell's tip, and no line
+    saying that the app worked it out."""
+    def held(name: str, **kw) -> Peer:
+        kw.setdefault("record", Record(seen_age=2.0, farm_age=8.0, farm_stale=False, agents=2, rev=2, counter=9))
+        return Peer(key=name, name=name, address=f"100.64.0.{len(name)}:7789", bound=True,
+                    tailnet=Tailnet(online=True, path="direct"), gossip=Gossip(role="pool", last_ok_age=1.0), **kw)
+
+    quiet_farm = held("kenji", record=Record(seen_age=2.0, farm_age=84.0, farm_stale=True, agents=2, rev=2, counter=9))
+    late = held("bobby", record=Record(seen_age=31.0, farm_age=8.0, farm_stale=False, agents=2, rev=2, counter=9))
+    off = Peer(key="hal", name="hal", address="100.64.0.21:7789", bound=True, tailnet=Tailnet(online=False))
+    snap = today([held("alice"), quiet_farm, late, off], has_mesh=True)
+    cols = stack.build(snap)
+
+    def tip(name: str):
+        c = cols[0] if name == "me" else col(cols, name)
+        t = stack.tip_for(snap, cols, f"verdict:{c.key}")
+        for gone in ("Source:", "worked out", "● ok  ◐", "every row holds", "every layer holds", "(R", ", R"):
+            assert gone not in t.plain, (name, gone)
+        assert t.spans[0].style == stack.TONE[c.vtone], "the mark has the colour the grid gives it"
+        return t.plain.splitlines()
+
+    assert tip("me") == ["● you"] and tip("alice") == ["● alice"]
+    rows = tip("kenji")
+    assert rows[0] == "✗ kenji = no farm: breaks at farm" and rows[1] == "farm silent 1m24 · farm_stale" and len(rows) == 3
+    assert rows[2] == col(cols, "kenji").diag[3], "the advice as the diagnosis gives it"
+    rows = tip("bobby")
+    assert rows[0] == "◐ bobby = quiet: degraded at record" and "expires at 60s" in rows[1]
+    assert tip("hal")[0] == "✗ hal = offline: breaks at tailnet"
+
+    snap.sidecar = Sidecar(state="no-socket", since=40.0)             # your own column, with a rule number inside brackets
+    snap.me.rejected = {"identity": 3}
+    cols = stack.build(snap)
+    rows = tip("me")
+    assert rows[0] == "✗ you = sock?: breaks at tailnet" and "(3 refused)" in rows[1]
+
+    down = not_running([device("lightsail-test")])
+    cols = stack.build(down)
+    said = stack.tip_for(down, cols, f"verdict:{col(cols, 'lightsail-test').key}").plain.splitlines()
+    assert said[0] == "· lightsail-test = not known" and "your grange is not running" in said[1]
+    mine = stack.tip_for(down, cols, "verdict:me").plain.splitlines()
+    assert mine[0] == "✗ you = stopped: breaks at gossip" and "503" in mine[1] and mine[2] == "make update"
+
+    name = stack.tip_for(snap, cols, "layer:verdict").plain.splitlines()
+    assert name == ["verdict · one word per column: where it breaks, or that it holds",
+                    "● ok  ◐ degraded  ✗ breaks  · not known  yellow: yours to fix",
+                    "Read a column from the top: the first row that fails names the verdict, and the cells under it "
+                    "are greyed."]
+
+
+def test_the_farm_rows_tips_give_the_cells_mark_then_the_agents_reported():
+    """The cell's own mark in its colour and when the farm last pushed, then how many agents it
+    reports. No legend in a cell's tip, no line of where the data comes from, no rule numbers,
+    no count of pushes, and nothing of how an age is relayed."""
+    def farm(name: str, age_s, stale: bool = False, agents: int = 5) -> Peer:
+        return Peer(key=name, name=name, address=f"100.64.0.{len(name)}:7789", bound=True,
+                    tailnet=Tailnet(online=True, path="direct"), gossip=Gossip(role="pool", last_ok_age=1.0),
+                    record=Record(seen_age=2.0, farm_age=age_s, farm_stale=stale, agents=agents))
+
+    none = Peer(key="hal", name="hal", address="100.64.0.21:7789", bound=True, tailnet=Tailnet(online=False))
+    snap = today([farm("alice", 12.4), farm("bobby", 52.0), farm("kenji", 84.0, True), farm("carole", None, True, 0),
+                  farm("davina", None, agents=1), none], has_mesh=True)
+    snap.me.farm_age, snap.me.agents, snap.me.farm_pushes = 7.2, 11, 55008
+    cols = stack.build(snap)
+
+    def tip(name: str):
+        cols = stack.build(snap)
+        t = stack.tip_for(snap, cols, f"farm:{name if name == 'me' else col(cols, name).key}")
+        for gone in ("Source:", "pushed < 45 s", "R6.", "R5.", "pushes", "relayed", "breaks at", "(s)", "on this"):
+            assert gone not in t.plain, (name, gone)
+        return t.plain.splitlines(), t.spans[0].style
+
+    assert tip("alice") == (["● alice = pushed 12 s ago", "5 agents reported"], theme.GOOD)
+    assert tip("bobby") == (["◐ bobby = pushed 52 s ago", "5 agents reported"], theme.WARN)
+    assert tip("kenji") == (["✗ kenji = farm_stale: last push 1m24 ago", "5 agents reported"], theme.CRIT)
+    assert tip("carole") == (["✗ carole = farm_stale: never pushed", "0 agents reported"], theme.CRIT)
+    assert tip("davina") == (["● davina = no push yet", "1 agent reported"], theme.GOOD)
+    assert tip("hal") == (["· hal = no record"], theme.MUTED), "greyed: its column breaks at the tailnet row"
+
+    assert tip("me") == (["● you = pushed 7 s ago", "11 agents reported"], theme.GOOD)
+    snap.me.farm_age = 41.0
+    assert tip("me") == (["◐ you = pushed 41 s ago", "11 agents reported"], theme.WARN)
+    snap.me.farm_age = 84.0
+    assert tip("me") == (["✗ you = farm_stale: no push for 1m24", "Is agent-farm running?", "11 agents reported"],
+                         theme.WAITING)
+    snap.me.farm_age, snap.me.agents = None, 0
+    assert tip("me") == (["◐ you = no push yet", "0 agents reported"], theme.WARN)
+    snap.me.farm_stale = True
+    assert tip("me")[0][:2] == ["✗ you = farm_stale: no push since your grange started", "Is agent-farm running?"]
+
+    down = not_running([device("lightsail-test")])
+    cols_down = stack.build(down)
+    for which, name in (("me", "you"), (col(cols_down, "lightsail-test").key, "lightsail-test")):
+        said = stack.tip_for(down, cols_down, f"farm:{which}").plain.splitlines()
+        assert said[0] == f"· {name} = not known" and "not running" in said[1] and "503" in said[1]
+        assert said[-1] == "cd docker && make update, in agent-grange, starts it again."
+
+    name = stack.tip_for(snap, cols, "layer:farm").plain.splitlines()
+    assert name == ["farm · each teammate's agent-farm, as their grange relays it",
+                    "● pushed < 45 s ago  ◐ 45–60 s  ✗ farm_stale  ○ no record  · not known",
+                    "first line   the bar: time since that farm last pushed its list, filling toward the 60 s "
+                    "farm_stale line",
+                    "second line  how many agents that farm reports",
+                    f"Your own column: agent-farm on {stack.desktop.here()}, pushing to your grange"]
+
+
+def test_the_record_rows_tips_give_the_cells_mark_then_the_records_three_numbers():
+    """The cell's own mark in its colour and what it says. Then rev, counter and incarnation, each
+    with what moves it: yours and a teammate's read alike. No legend in a cell's tip, no line of
+    where the data comes from, no rule numbers, nothing of when it expires or how long it has
+    been held, and no word that the column breaks higher up."""
+    def held(name: str, seen: float, **kw) -> Peer:
+        return Peer(key=name, name=name, address=f"100.64.0.{len(name)}:7789", bound=True,
+                    tailnet=Tailnet(online=True, path="direct"), gossip=Gossip(role="pool", last_ok_age=1.0),
+                    record=Record(seen_age=seen, farm_age=8.0, farm_stale=False, agents=2, rev=2, counter=64258,
+                                  incarnation=1796384630296, held_for=2130.0), **kw)
+
+    late = held("bobby", 31.0)
+    later = held("carole", 50.0)
+    back = held("davina", 2.0, back_kind="restart", back_age=12.0)
+    plain = healthy("erin")                              # as GET /v1/agents alone gives it: no rev
+    frank = Peer(key="frank", name="frank", gone=Gone("expired", 19.0, 581.0))
+    left = Peer(key="gus", name="gus", gone=Gone("left", 200.0))
+    zoe = Peer(key="zoe", name="zoe", address="100.64.0.20:7789", bound=False, tailnet=Tailnet(online=True, path="direct"))
+    none = Peer(key="hal", name="hal", address="100.64.0.21:7789", bound=True, tailnet=Tailnet(online=False))
+    snap = today([held("alice", 1.4), late, later, back, plain, frank, left, zoe, none], has_mesh=True)
+    snap.me.rev, snap.me.counter, snap.me.incarnation = 1249, 113706, 1796781196036
+    cols = stack.build(snap)
+
+    def tip(name: str):
+        cols = stack.build(snap)
+        t = stack.tip_for(snap, cols, f"record:{name if name == 'me' else col(cols, name).key}")
+        for gone in ("Source:", "seen < 20 s", "R6.", "R4.", "expires", "Held", "= held", "publishes", "on the board",
+                     "breaks at", "top line"):
+            assert gone not in t.plain, (name, gone)
+        return t.plain.splitlines(), t.spans[0].style
+
+    three = ["rev 2 · changes when its farm's list changes", "counter 64258 · moves with every heartbeat",
+             "incarnation 1796384630296 · set when its grange started; a restart makes a new one"]
+    assert tip("alice") == (["● alice = refreshed 1 s ago"] + three, theme.GOOD)
+    assert tip("bobby") == (["◐ bobby = refreshed 31 s ago"] + three, theme.WARN)
+    assert tip("carole") == (["✗ carole = refreshed 50 s ago"] + three, theme.CRIT)
+    assert tip("davina")[0] == ["● davina = refreshed 2 s ago"] + three + ["↻ It restarted 12s ago."]
+    assert tip("erin")[0] == ["● erin = refreshed 3 s ago",
+                              "Its rev and counter come from GET /v1/mesh, which your grange has not answered."]
+    assert tip("frank") == (["✗ frank = expired 19s ago",
+                             "Your grange remembers it for 9m41 more, so an old copy can't bring it back."], theme.CRIT)
+    assert tip("gus")[0][1] == "Your grange remembers it for 10 minutes, so an old copy can't bring it back."
+    assert tip("zoe") == (["○ zoe = not tied to an id yet", "Records are kept by id. Until an exchange names who "
+                                                           "answers at this address, none can be shown here."], theme.MUTED)
+    assert tip("hal") == (["· hal = no record held"], theme.MUTED), "greyed: its column breaks at the tailnet row"
+
+    mine = ["rev 1249 · changes when your farm's list changes", "counter 113706 · moves with every heartbeat",
+            "incarnation 1796781196036 · set when your grange started; a restart makes a new one"]
+    assert tip("me") == (["● you"] + mine, theme.GOOD)
+    snap.me.duplicate_id = True
+    assert tip("me") == (["✗ you = duplicate id", "Another grange runs with your GRANGE_ID. Pick another."] + mine,
+                         theme.WAITING)
+    snap.me.duplicate_id, snap.me.rev, snap.me.counter = False, None, None
+    assert tip("me")[0][1:] == ["Its rev and counter come from GET /v1/mesh, which your grange has not answered.", mine[2]]
+
+    down = not_running([device("lightsail-test")])
+    cols_down = stack.build(down)
+    for which, name in (("me", "you"), (col(cols_down, "lightsail-test").key, "lightsail-test")):
+        said = stack.tip_for(down, cols_down, f"record:{which}").plain.splitlines()
+        assert said[0] == f"· {name} = not known" and "not running" in said[1] and "503" in said[1]
+        assert said[-1] == "cd docker && make update, in agent-grange, starts it again."
+
+    name = stack.tip_for(snap, cols, "layer:record").plain.splitlines()
+    assert name == ["record · the record your grange holds for each teammate's grange",
+                    "● seen < 20 s  ◐ 20–45 s  ✗ > 45 s, gone, or none  ○ not tied to an id yet  · not known",
+                    "first line   the bar: time since it was last refreshed, filling toward the 60 s expiry",
+                    "second line  r its rev · c its counter · ↻ it came back in the last minute",
+                    "Your own column: the rev and counter of the record your grange publishes"]
+
+
+def test_the_gossip_rows_tips_give_the_cells_mark_then_the_ledger():
+    """The cell's own mark in its colour and what it says, then the exchanges with that address.
+    No legend in a cell's tip, no line of where the data comes from, no place in the protocol,
+    no rule numbers, and no word that the column breaks higher up."""
+    good = healthy("alice", bound=True, gossip=Gossip(
+        role="successor", last_ok_age=0.3, last_fail_age=1588.0, last_note="timeout", fails=33140,
+        sent={"push": 3044, "repair": 90428, "probe": 26807}, recv={"push": 2357, "repair": 84201},
+        bytes_out=32_000_000, bytes_in=32_400_000))
+    down = Peer(key="bob", name="bob", address="100.64.0.8:7789", bound=True, tailnet=Tailnet(online=False),
+                record=Record(seen_age=3.0, farm_age=8.0, farm_stale=False, agents=2),
+                gossip=Gossip(role="outside", failed=True, last_ok_age=529500.0, last_fail_age=136.0, fails=1,
+                              last_note="timeout", sent={"probe": 5}, recv={}))
+    refused = Peer(key="judy", name="judy", address="100.64.0.14:7789", bound=False, tailnet=Tailnet(online=True, path="direct"),
+                   gossip=Gossip(role="outside", last_fail_age=120.0, last_status=409,
+                                 last_note="group 'default' is not 'proto-judy'", fails=9, sent={"probe": 9}))
+    untried = Peer(key="dave", name="dave", address="100.64.0.4:7789", bound=False, tailnet=Tailnet(online=True),
+                   gossip=Gossip(role="pool"))
+    zoe = Peer(key="zoe", name="zoe", address="100.64.0.20:7789", bound=False, tailnet=Tailnet(online=True, path="direct"))
+    frank = Peer(key="frank", name="frank", gone=Gone("expired", 19.0, 581.0))
+    snap = today([good, down, refused, untried, zoe, frank], has_mesh=True)
+    snap.me.sent, snap.me.neighbours, snap.me.last_gossip_age = {"push": 6271, "repair": 264134, "probe": 148009}, 1, 0.2
+    snap.me.peers_live, snap.me.peers_discovered = 1, 5
+    cols = stack.build(snap)
+
+    def tip(name: str, of=None):
+        t = stack.tip_for(of or snap, stack.build(of or snap),
+                          f"gossip:{name if name == 'me' else col(cols, name).key}")
+        for gone in ("Source:", "last exchange good  ✗", "R6.", "R5.", "successor", "live set", "repair pool",
+                     "consequence", "breaks at", "100.64."):
+            assert gone not in t.plain, (name, gone)
+        return t.plain.splitlines(), t.spans[0].style
+
+    assert tip("alice") == (["● alice = last exchange good, just now",
+                             "Last failure 26m28 ago: timed out · 33140 failures in all",
+                             "Sent ↑      probe 26807 · push 3044 · repair 90428",
+                             "Received ↓  push 2357 · repair 84201", "Bytes       32.0M out · 32.4M in"], theme.GOOD)
+    rows, colour = tip("bob")
+    assert rows[:2] == ["· bob = failing: timed out, 2m16 ago", "Last good exchange 147h05 ago · 1 failure in all"]
+    assert colour == theme.MUTED and rows[-1].startswith("Bytes") and len(rows) == 5, "greyed: the dot says so, no words"
+    assert col(cols, "bob").brk is not None and stack.LAYERS[col(cols, "bob").brk] == "tailnet"
+    assert tip("judy")[0][:4] == ["✗ judy = failing: refused (409), 2m00 ago", "It said: group 'default' is not 'proto-judy'",
+                                  "No good exchange yet · 9 failures in all",
+                                  "No exchange has yet named who answers at this address."]
+    # A request with no answer is not always one that timed out: the grange's own words say how (R5.22).
+    for note, said in (("connection refused", "no answer (connection refused)"), ("", "no answer"), ("timeout", "timed out")):
+        down.gossip.last_note = good.gossip.last_note = note
+        assert tip("bob")[0][0] == f"· bob = failing: {said}, 2m16 ago", note
+        assert tip("alice")[0][1] == f"Last failure 26m28 ago: {said} · 33140 failures in all", note
+    untried.gossip.sent = {"push": 3, "repair": 0, "probe": 0}       # sent, and no result on record: not "nothing"
+    rows = tip("dave")[0]
+    assert rows[:2] == ["○ dave = no result yet", "Your grange has sent to it, and nothing has come of it yet: no answer, "
+                                                  "and no failure."] and "Sent ↑      probe 0 · push 3 · repair 0" in rows
+    untried.gossip.sent = {}
+    assert tip("dave")[0][:3] == ["○ dave = never tried", "Your grange has sent it nothing yet.",
+                                  "No exchange has yet named who answers at this address."]
+    assert tip("zoe") == (["· zoe = none yet", "Your grange has not discovered this address. It looks at its sidecar's "
+                                               "list every 30 s, and exchanges begin after that."], theme.MUTED)
+    assert tip("frank")[0][0] == "· frank = none"
+
+    assert tip("me") == (["● you = last good exchange just now", "1 of 5 teammates' granges is live · 1 neighbor",
+                          "Sent: probe 148009 · push 6271 · repair 264134", "Refused here: none"], theme.GOOD)
+    snap.me.rejected = {"proto": 0, "group": 9, "identity": 1, "overflow": 0, "key": 2}
+    snap.me.last_gossip_age, snap.me.peers_live, snap.me.neighbours = 45.0, 3, 2
+    rows, colour = tip("me")
+    assert rows[:2] == ["✗ you = no good exchange for 45s", "3 of 5 teammates' granges are live · 2 neighbors"]
+    assert colour == theme.WAITING and rows[-1] == "Refused here: 9 from another group · 1 failed the identity check · 2 key"
+    snap.me.last_gossip_age = None
+    assert tip("me")[0][0] == "✗ you = no good exchange yet"
+    alone = today([], has_mesh=True)
+    alone.me.last_gossip_age, alone.me.peers_discovered = None, 0
+    said = stack.tip_for(alone, stack.build(alone), "gossip:me")
+    assert said.plain.splitlines()[:2] == ["○ you = alone", "No other grange has been found, so there is nobody to exchange with."]
+    assert said.spans[0].style == theme.MUTED
+
+    quiet = today([healthy("alice")])                                     # a grange older than the mesh route
+    said = stack.tip_for(quiet, stack.build(quiet), f"gossip:{col(stack.build(quiet), 'alice').key}").plain
+    assert said == ("· alice = not known\nThis comes from GET /v1/mesh, which your grange has not answered. The viewer "
+                    "asks again every minute.")
+    down = not_running([device("lightsail-test")])
+    cols_down = stack.build(down)
+    mine = stack.tip_for(down, cols_down, "gossip:me").plain.splitlines()
+    assert mine[0] == "✗ you = stopped for 2h13" and "built from 3f4d4a6, the tag is at 4fc66bd" in mine[1]
+    assert mine[-1] == "cd docker && make update, in agent-grange, starts it again."
+    theirs = stack.tip_for(down, cols_down, f"gossip:{col(cols_down, 'lightsail-test').key}").plain
+    assert theirs.startswith("· lightsail-test = not known\nYour grange is not running") and "503" in theirs
+
+    name = stack.tip_for(snap, cols, "layer:gossip").plain.splitlines()
+    assert name == ["gossip · your grange's exchanges with each teammate's",
+                    "● last exchange good  ✗ failing  ○ never tried  · not known",
+                    "first line   ● time since the last good exchange · ✗ why the last one failed, and how long ago",
+                    "second line  exchanges sent ↑ and received ↓",
+                    "Your own column: time since your last good exchange with anyone, and how many requests your "
+                    "grange refused"]
+
+
+def test_the_tailnet_rows_tips_give_the_cells_mark_then_the_path_and_its_numbers():
+    """As in the row above: the cell's own mark in its colour and what it says, then what is known
+    of the path. No legend in a cell's tip, no line of where the data comes from, and nothing of
+    how fast a relay is or how often a link re-keys."""
+    alice = healthy("alice", bound=True)
+    alice.tailnet.rtt_age, alice.tailnet.tx, alice.tailnet.rx = 0.4, 86010, 81233
+    relayed = Peer(key="bob", name="bob", address="100.64.0.8:7789", bound=True,
+                   tailnet=Tailnet(online=True, path="derp", relay="xyz", rtt_ms=214.0, rtt_age=3.0, handshake_age=75.0))
+    off = Peer(key="carol", name="carol", address="100.64.0.7:7789", bound=True, tailnet=Tailnet(online=False, tx=7600))
+    idle = Peer(key="dave", name="dave", address="100.64.0.4:7789", bound=True, tailnet=Tailnet(online=True))
+    old = Peer(key="erin", name="erin", address="100.64.0.3:7789", bound=True,
+               tailnet=Tailnet(online=True, path="direct", rtt_ms=9.0, handshake_age=30.0, stale=True))
+    frank = Peer(key="frank", name="frank", gone=Gone("expired", 19.0, 581.0))
+    snap = today([alice, relayed, off, idle, old, frank], has_mesh=True)
+    snap.sidecar = Sidecar(state="ok", home_derp="xyz", path_bytes={"direct": 1882113, "derp": 20211})
+    cols = stack.build(snap)
+
+    def tip(name: str):
+        cols = stack.build(snap)
+        t = stack.tip_for(snap, cols, f"tailnet:{name if name == 'me' else col(cols, name).key}")
+        for gone in ("Source:", "direct  ○", "It works, slower", "re-key", "backend", "tailnet 100."):
+            assert gone not in t.plain, (name, gone)
+        return t.plain.splitlines(), t.spans[0].style
+
+    assert tip("alice") == (["● alice = direct", "Straight to its sidecar over UDP, at 192.168.1.9:41641.",
+                             "4ms  round trip of the last ping that came back, just now",
+                             "40 s  since the last WireGuard handshake", "86.0k sent · 81.2k received so far"], theme.GOOD)
+    assert tip("bob") == (["○ bob = relayed", "No direct path: everything goes through the relay 'xyz'.",
+                           "214ms  round trip of the last ping that came back, 3s ago",
+                           "75 s (1m15)  since the last WireGuard handshake", "0B sent · 0B received so far"], theme.GOOD)
+    assert tip("carol") == (["✗ carol = no path", "Headscale says its device is offline, so there is no tunnel to it.",
+                             "No WireGuard handshake yet.", "7.6k sent · 0B received so far"], theme.CRIT)
+    assert tip("dave")[0][:2] == ["· dave = idle", "Online, and no tunnel to it has been opened yet."]
+    rows, colour = tip("erin")
+    assert rows[:2] == ["· erin = stale", "Your grange can't ask its sidecar right now; these are the last values it gave."]
+    assert colour == theme.MUTED and rows[2].startswith("9ms")
+    assert tip("frank") == (["· frank = no device", "Your sidecar lists no device for it, so there is no path to show."],
+                            theme.MUTED)
+
+    assert tip("me") == (["★ you = your sidecar is up", "It answers your grange and reports no warnings.",
+                          "Home relay: 'xyz'. Traffic so far: 1.9M direct, 20.2k relayed."], theme.GOOD)
+    snap.sidecar = Sidecar(state="no-control", since=192.0, health=("not in map poll",), home_derp="xyz")
+    assert tip("me") == (["◐ you = no control for 3m12", "Your sidecar can't reach headscale. Tunnels already up keep working.",
+                          "It warns: not in map poll", "Home relay: 'xyz'."], theme.WARN)
+    snap.sidecar = Sidecar(state="logged-out", since=120.0, home_derp="xyz")
+    assert tip("me") == (["✗ you = logged out for 2m00",
+                          "Your sidecar has no place on the tailnet, so there is no path to anyone."], theme.CRIT)
+    snap.sidecar = Sidecar(state="no-socket", since=40.0)
+    assert tip("me") == (["✗ you = no socket for 40s",
+                          "Your grange can't reach its sidecar, so nothing in this row is fresh."], theme.CRIT)
+    snap.sidecar = Sidecar()
+    assert tip("me") == (["· you = not known", "Your grange has not asked its sidecar yet, or runs with none."], theme.MUTED)
+
+    name = stack.tip_for(snap, cols, "layer:tailnet").plain.splitlines()
+    assert name == ["tailnet · the path from your sidecar to each teammate's",
+                    "● direct  ○ relayed  ✗ no path  · not known",
+                    "first line   round trip of the last ping that came back",
+                    "second line  seconds since the last WireGuard handshake",
+                    "Your own column shows your sidecar: ★ ok  ◐ no control  ✗ no socket or logged out"]
+
+
+def test_the_tip_on_a_teammates_head_gives_its_mark_and_what_headscale_says_of_its_device():
+    """Its first row is the head's own mark, in the colour the grid draws it, and what that mark
+    says. Then headscale's word on the device. A name that no exchange gave is explained, since
+    it is then headscale's hostname or a record's id. No legend, no source, and nothing of the
+    binding of a name an exchange did give: that is gossip's row to tell."""
+    alice = healthy("alice", bound=True, gossip=Gossip(role="successor", last_ok_age=1.0))
+    bob = Peer(key="bob", name="bob", address="100.64.0.8:7789", hostname="grange-bob", bound=True,
+               tailnet=Tailnet(online=False))
+    zoe = Peer(key="zoe", name="zoe", address="100.64.0.20:7789", hostname="grange-zoe", bound=False,
+               tailnet=Tailnet(online=True, path="direct"))
+    judy = Peer(key="judy", name="judy", address="100.64.0.14:7789", bound=False, tailnet=Tailnet(online=True, hint_only=True))
+    carol = Peer(key="carol", name="carol", address="100.64.0.7:7789", bound=True, tailnet=Tailnet(online=True, stale=True))
+    dave = Peer(key="dave", name="dave", address="100.64.0.4:7789", bound=True, tailnet=Tailnet(online=False, stale=True))
+    frank = Peer(key="frank", name="frank", gone=Gone("expired", 19.0, 581.0))
+    snap = today([alice, bob, zoe, judy, carol, dave, frank], has_mesh=True)
+    cols = stack.build(snap)
+
+    def tip(name: str):
+        t = stack.tip_for(snap, cols, f"head:{col(cols, name).key}")
+        for gone in ("Source:", "last known  ·", "R6.19", "grange-"):
+            assert gone not in t.plain, (name, gone)
+        return t.plain.splitlines(), t.spans[0].style
+
+    assert tip("alice") == (["● alice = online", "Headscale says its device, 100.64.0.9, is up.",
+                             "A closed lid can still read as online for a long while: headscale is slow to notice one."],
+                            theme.GOOD)
+    assert tip("bob") == (["○ bob = offline",
+                           "Headscale says its device, 100.64.0.8, is gone: laptop off, sidecar stopped, or removed."],
+                          theme.CRIT)
+    rows, colour = tip("zoe")
+    assert rows[0] == "● zoe = online" and colour == theme.GOOD
+    assert rows[-1] == "The name is its device's hostname on headscale: no exchange has yet said who answers there."
+    rows, colour = tip("judy")
+    assert rows[0] == "● judy = last known online" and colour == theme.MUTED and "last discovery" in rows[1]
+    rows, colour = tip("carol")
+    assert rows[0] == "● carol = last known online" and colour == theme.MUTED
+    assert rows[1] == ("Your grange can't ask its sidecar right now, so this is what headscale last said of its "
+                       "device, 100.64.0.7.") and len(rows) == 2
+    rows, colour = tip("dave")
+    assert rows[0] == "○ dave = last known offline" and colour == theme.MUTED
+    rows, colour = tip("frank")
+    assert rows[0] == "· frank = not known" and colour == theme.MUTED and "lists no device for it" in rows[1]
+    assert rows[2] == "The name is the id of a record your grange held; no address is bound to that id now."
+
+    silent = today([Peer(key="alice", name="alice", record=Record(seen_age=3.0, farm_age=8.0, farm_stale=False, agents=2))],
+                   has_tailnet=False)
+    said = stack.tip_for(silent, stack.build(silent), "head:alice").plain.splitlines()
+    assert said[:2] == ["· alice = not known",
+                        "Your grange relays its sidecar through GET /v1/tailnet, which it has not answered."]
+    down = not_running([Peer(key="alice", name="alice")])
+    said = stack.tip_for(down, stack.build(down), "head:alice").plain
+    assert said.startswith("· alice = not known\nYour grange is not running, so nobody says")
+
+
+def test_the_tip_on_your_own_column_head_says_how_you_stand_with_headscale_and_no_more():
+    """It is a tip of the headscale row, so it speaks of headscale only: that this column is your
+    grange, how your sidecar stands with headscale, and what headscale lists to it. Your address
+    and id are on the window's top line; the legend, the source and frolic's long-polls are not
+    this row's to tell."""
+    lid_closed = Peer(key="bob", name="bob", address="100.64.0.8:7789", tailnet=Tailnet(online=False))
+    snap = today([healthy("alice"), lid_closed])
+    snap.me.address, snap.me.longpolls = "100.64.0.5:7789", 2
+    tip = stack.tip_for(snap, stack.build(snap), "head:me")
+    assert tip.plain.splitlines() == ["★ you = your grange",
+                                      "headscale: connected. Your sidecar is logged in and reaches it.",
+                                      "It lists 2 other devices: 1 online, 1 offline."]
+    star = tip.spans[0]
+    assert tip.plain[star.start:star.end] == "★ " and star.style == theme.GOOD, "the star is green"
+
+    def said(snap) -> str:
+        tip = stack.tip_for(snap, stack.build(snap), "head:me").plain
+        assert tip.startswith("★ you = your grange\nheadscale: ")
+        for gone in ("100.64.0.5", "grange-djp3", "Source:", "long-poll", "cursor", "last known  ·"):
+            assert gone not in tip, gone
+        return tip
+
+    snap.sidecar = Sidecar(state="no-control", since=192.0)
+    tip = said(snap)
+    assert "not reachable for 3m12" in tip and "no longer update" in tip and "It last listed 2 other devices" in tip
+    snap.sidecar = Sidecar(state="logged-out", since=120.0)
+    tip = said(snap)
+    assert "logged out for 2m" in tip and "removed on headscale" in tip and "other device" not in tip
+    snap.sidecar = Sidecar(state="no-socket", since=40.0)
+    tip = said(snap)
+    assert "not known. Your grange can't reach its sidecar for 40s" in tip and "other device" not in tip
+    snap.sidecar = Sidecar(state="ok", since=900.0, stale=True)
+    assert "last known connected. Nothing new of your sidecar" in said(snap)
+    snap.sidecar = Sidecar()
+    assert "has not asked its sidecar yet, or runs with none" in said(snap)
+
+    alone = today([])
+    assert "It lists no other device." in said(alone)
+    one = today([healthy("alice")])
+    assert "It lists 1 other device: 1 online, 0 offline." in said(one)
+    silent = today([healthy("alice")], has_tailnet=False)
+    silent.sidecar = Sidecar()
+    assert "not known. Your grange relays its sidecar through GET /v1/tailnet, which it has not answered." in said(silent)
+    assert said(not_running([])).endswith("headscale: not known. Your grange is not running.")
+
+
 def test_without_the_tailnet_route_the_sidecars_rows_are_not_known_and_break_nothing():
     """A grange older than GET /v1/tailnet says nothing of its sidecar, and nobody else is
     asked. The headscale and tailnet rows read as not known; they are never drawn as down."""
@@ -466,7 +945,7 @@ def test_a_discovered_address_with_no_device_is_not_drawn_as_a_sidecar_that_cann
     assert c.online is True and c.stale, "the head keeps the hint, greyed: it is no word of now"
     head, cell = stack.tip_for(snap, cols, f"head:{c.key}").plain, stack.tip_for(snap, cols, f"tailnet:{c.key}").plain
     assert "the hint of your grange's last discovery" in head and "No device is known at this address now" in head
-    assert "no device is known at this address" in cell and "handshake to show" in cell
+    assert "No device is known at this address" in cell and "handshake to show" in cell
     for said in (head, cell, stack.detail(c).plain):
         assert "can't ask its sidecar" not in said and "the last values it gave" not in said, said
     assert "no device is known at this address" in stack.detail(c).plain
@@ -486,9 +965,9 @@ def test_your_own_sidecar_is_last_known_once_its_route_has_gone_quiet():
     assert me.at("tailnet").ghost and me.at("tailnet").lines[0] == "stale" and me.at("tailnet").glyph == "·"
     assert me.brk is None and me.verdict == "you"
     tip = stack.tip_for(snap, cols, "tailnet:me").plain
-    assert "stale" in tip and "nothing new of your sidecar has reached the viewer lately" in tip
+    assert tip.startswith("· you = stale\nNothing new of your sidecar has reached the viewer lately")
     assert "GET /v1/tailnet" in tip and "last reported your sidecar as ok" in tip
-    assert "your sidecar answers" not in tip
+    assert "your sidecar is up" not in tip and "answers your grange" not in tip and "Home relay" not in tip
     panel = "\n".join(t.plain for t in panels.tailnet(snap, 100, 14))
     assert "last known" in panel.splitlines()[0] and "not read lately" in panel and "no warnings" not in panel
 
@@ -528,7 +1007,8 @@ def test_a_path_through_another_device_is_drawn_as_relayed():
     assert c.at("tailnet").glyph == "○" and c.at("tailnet").tone == "ok" and c.brk is None
     assert col(cols, "alice").at("tailnet").glyph == "●"
     tip = stack.tip_for(snap, cols, f"tailnet:{c.key}").plain
-    assert "relayed through another device (100.64.0.7:41641:vni:5)" in tip and "DERP" not in tip
+    assert tip.startswith("○ tobias = relayed\nNo direct path: everything goes through another device "
+                          "(100.64.0.7:41641:vni:5).") and "DERP" not in tip and "the relay '" not in tip
     assert "peer relay · via the device at 100.64.0.7:41641:vni:5" in stack.detail(c).plain
     panel = "\n".join(t.plain for t in panels.tailnet(snap, 100, 12))
     assert "1 direct · 1 relayed" in panel and "tobias 31 ms" in panel
@@ -562,8 +1042,8 @@ def test_what_a_grange_that_answered_does_not_have_is_not_blamed_on_a_route():
     assert detail["tailnet"] == "no device: your sidecar lists none for it"
     assert frank.at("gossip").lines[0] == ("fit", "none", "—") and frank.at("gossip").ghost
     assert frank.at("tailnet").lines[0][1] == "no device" and frank.at("tailnet").ghost
-    assert "named by the id of a record your grange held" in said[1] and "lists no device for it" in said[1]
-    assert "no address is known for this grange now" in said[3]
+    assert "The name is the id of a record your grange held" in said[1] and "lists no device for it" in said[1]
+    assert said[3].startswith("· frank = none\nNo address is known for this grange now")
     assert stack.LAYERS[frank.brk] == "record" and frank.verdict == "expired", "what it breaks at is unchanged"
 
     zoe = col(cols, "zoe")                               # a device the grange's next discovery has yet to find
@@ -586,16 +1066,21 @@ def test_tips_say_what_is_not_known_without_the_mesh():
     cols = stack.build(snap)
     key = col(cols, "alice").key
     assert "/v1/mesh" in stack.tip_for(snap, cols, f"gossip:{key}").plain
-    assert "relayed by your grange (GET /v1/tailnet)" in stack.tip_for(snap, cols, f"tailnet:{key}").plain
+    assert "GET /v1/tailnet" not in stack.tip_for(snap, cols, f"tailnet:{key}").plain, "it answered: nothing to say of it"
     assert "4ms" in stack.tip_for(snap, cols, f"tailnet:{key}").plain and "40 s" in stack.tip_for(snap, cols, f"tailnet:{key}").plain
 
 
-def test_a_cell_below_a_break_says_it_is_a_consequence():
+def test_a_cell_below_a_break_does_not_say_so_in_its_tip():
+    """It is drawn greyed, which is the grid's to show. Where the column breaks is said by the
+    verdict's tip, and by the diagnosis."""
     snap = demo_at(165)
     cols = stack.build(snap)
     frank = col(cols, "frank")
-    assert "consequence" in stack.tip_for(snap, cols, f"farm:{frank.key}").plain
-    assert "consequence" not in stack.tip_for(snap, cols, f"tailnet:{frank.key}").plain
+    assert frank.brk is not None and stack.LAYERS[frank.brk] != "farm"
+    for kind in ("tailnet", "gossip", "record", "farm"):
+        tip = stack.tip_for(snap, cols, f"{kind}:{frank.key}").plain
+        assert "consequence" not in tip and "breaks at" not in tip and "Greyed" not in tip, kind
+    assert f"breaks at {stack.LAYERS[frank.brk]}" in stack.tip_for(snap, cols, f"verdict:{frank.key}").plain
 
 
 def test_the_diagnosis_lists_breaks_yours_first_and_strangers_last():
