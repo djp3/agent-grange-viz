@@ -1343,6 +1343,12 @@ def test_a_grange_without_the_gossip_route_is_asked_again_in_a_minute_and_at_onc
     assert not src.poll_gossip() and len(grange.asked_gossip()) == 1, "its minute is not up"
     src.watch("bob")
     assert not src.poll_gossip() and len(grange.asked_gossip()) == 1, "nor for another grange: it is the route that is missing"
+    raw = src.snapshot().raw
+    assert (raw.gid, raw.state) == ("bob", "no-route"), "and the pane says so, not that it is asking: nobody is being asked"
+    src.watch(None)
+    src.watch("alice")                                                    # the pane closed and opened again
+    assert src.snapshot().raw.state == "no-route" and not src.poll_gossip()
+    src.watch("bob")
     clock.t += 31.0
     grange.gossip = {}
     assert src.poll_gossip() and src.snapshot().raw.state == "ok" and grange.asked_gossip() == ["alice", "bob"]

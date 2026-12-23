@@ -563,8 +563,12 @@ class LiveSource:
                                   if isinstance(r, dict) and not r.get("address")]
             if self._watched and not stale:
                 held = self._raw if self._raw is not None and self._raw[0] == self._watched else None
-                snap.raw = (Raw(gid=self._watched) if held is None else
-                            Raw(held[0], held[1], held[2], now - held[3], held[4]))
+                if held is not None:
+                    snap.raw = Raw(held[0], held[1], held[2], now - held[3], held[4])
+                elif self._gossip_epoch == self._epoch and now < self._gossip_due:
+                    snap.raw = Raw(self._watched, "no-route")    # it is the route that is missing, whoever is
+                else:                                            # watched: nobody is asked until its minute is up
+                    snap.raw = Raw(gid=self._watched)
             snap.note = self._api_note
             return snap
 
