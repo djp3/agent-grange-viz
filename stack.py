@@ -775,7 +775,7 @@ STOPPED_TIP = ("Not known: your grange is not running. Its image is out of date,
 
 
 REFUSED = {"proto": "of another protocol version", "group": "from another group",
-           "identity": "not tagged as a grange", "overflow": "over the size limits"}
+           "identity": "failed the identity check", "overflow": "over the size limits"}
 
 
 def _versions(rev, counter, incarnation, whose: str) -> list:

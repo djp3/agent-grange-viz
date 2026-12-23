@@ -611,7 +611,7 @@ def test_the_gossip_rows_tips_give_the_cells_mark_then_the_ledger():
     snap.me.last_gossip_age, snap.me.peers_live, snap.me.neighbours = 45.0, 3, 2
     rows, colour = tip("me")
     assert rows[:2] == ["✗ you = no good exchange for 45s", "3 of 5 teammates' granges are live · 2 neighbors"]
-    assert colour == theme.WAITING and rows[-1] == "Refused here: 9 from another group · 1 not tagged as a grange · 2 key"
+    assert colour == theme.WAITING and rows[-1] == "Refused here: 9 from another group · 1 failed the identity check · 2 key"
     snap.me.last_gossip_age = None
     assert tip("me")[0][0] == "✗ you = no good exchange yet"
     alone = today([], has_mesh=True)
