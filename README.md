@@ -52,8 +52,8 @@ The Dock, Mission Control and the window switcher show it too.
 
 ### Every cell explains itself
 
-Hover any cell: the exact numbers, what its mark means, and where the data comes from. Hover a
-row's name for the key to that row.
+Hover any cell: its mark and what the mark says, then the exact numbers. Hover a row's name
+for the key to that row.
 
 ### What the farms are saying, as it arrives
 
@@ -124,8 +124,8 @@ On another Linux, run the viewer from source in a terminal, as above for an earl
 
 Under the title bar, from top to bottom:
 
-- **The top line**: this Mac's grange (its id, tailnet address, group, incarnation and
-  cursor), and how many granges were found and how many are live. When the grange cannot be
+- **The top line**: this Mac's grange (its id, tailnet address, group and cursor), and how
+  many granges were found and how many are live. When the grange cannot be
   reached, or is not running, this line says that instead.
 - **Two panels.** On the left, **liveness**: every record's seen age as a dot on an axis from
   0 to 60 seconds, the expiry wall at its end, with the slow ones named, what has no record
@@ -144,6 +144,12 @@ Under the title bar, from top to bottom:
   tag, refused by the identity check) are listed here too.
 - **The farm news**, in the rows left under the diagnosis: what each grange's farm reported,
   newest first. [Below](#the-farm-news).
+- **The raw gossip pane**, which enter opens beside the diagnosis and the farm news: what your
+  grange holds of the selected column's grange, as the gossip message it would send, in JSON.
+  First the header it puts on every message, then its digest (one entry for each grange it
+  holds a record for, the selected one's lit), then that grange's record with its agents. It
+  is the grange's answer, not something the app worked out, so it can be held against what the
+  rows above say. A key or a signature is shown by its two ends, with its length.
 - **The bar at the foot**: the [keys](#keys), each one lit beside what it does, and at the
   far end what a column's three marks mean.
 
@@ -208,7 +214,9 @@ cannot say that there was no news. A long diagnosis takes the rows it needs firs
 | `ok` | nowhere | every layer holds |
 | `offline` | tailnet | headscale says the device is gone: laptop off, sidecar stopped, or removed |
 | `timeout` | gossip | no exchange is answered; with headscale still saying online, a lid is probably shut |
-| `refused` | gossip | it answers 409 or 403: another group or protocol, or not a tagged grange |
+| `refused` | gossip | it answers 409 or 403: another group, or not a tagged grange |
+| `old proto` | gossip | its grange speaks an older version of the gossip protocol than yours, so the two refuse each other and no record passes; its owner needs `make update` |
+| `new proto` | gossip | its grange speaks a newer version than yours: yours is the old one, and yours to update (yellow) |
 | `outdated` | gossip | it answers 503: its image is out of date, and they need `make update` |
 | `silent` | record | its record is still held and has not been refreshed for 45 seconds; it expires at 60 |
 | `expired`, `left`, `gone` | record | the record went: it timed out, their grange said goodbye, or (where only `GET /v1/mesh` could tell) one of the two |
@@ -229,9 +237,10 @@ In a narrow column a verdict is cut to fit: `t/o`, `refuse`, `503`, `gone`, `far
 |-----|--------|
 | ← → | pick a column; the farm news follows it |
 | shift+← shift+→, the wheel, the trackpad | scroll the columns when they do not all fit (yours stays pinned) |
-| enter | open or close the selected column's full values, beside the diagnosis |
+| enter | open or close the raw gossip pane for the selected column, beside the diagnosis |
+| ↑ ↓, page up, page down, the wheel over it | scroll the raw gossip pane while it is open |
 | t | order the columns by role, or by address (the order the gossip ring walks) |
-| hover | what a cell shows, what its mark means, where it comes from |
+| hover | a cell's mark, what it says, and the exact numbers; on a row's name, the key to the row |
 | q | quit |
 
 In the demo also: space pauses, `e` jumps to the next scripted moment, `+` and `-` change the
@@ -277,8 +286,9 @@ The app reads the grange's local port and nothing else.
 | `GET /v1/mesh` | each peer's **gossip** cell (last exchange, failure code, counts, its place in the ring), rev and counter, which address is bound to which id, and whether a record that went away expired or left |
 | `GET /v1/tailnet` | the **headscale** row and the **tailnet** row: what your sidecar says of itself and of each teammate's device, relayed by the grange |
 | `POST /v1/tailnet/ping` | the round trip in the tailnet row: the grange asks its sidecar for one ping when the app asks for one |
+| `GET /v1/mesh/gossip` | the **raw gossip pane**: one grange's gossip message, asked for only while the pane is open, for the selected column, once a second |
 
-The last three are newer than the others, and an agent-grange from before them answers 404.
+The last four are newer than the others, and an agent-grange from before them answers 404.
 The app then asks again once a minute, and at once when the grange restarts. Until a grange
 answers, the rows a route would fill read *not known*, and their tips say that this is why;
 they fill in the moment it answers. With such a grange the record and farm rows and the farm

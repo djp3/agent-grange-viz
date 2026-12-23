@@ -37,7 +37,8 @@ from typing import Callable, Optional
 
 from demosim import DISCOVERY_S, FORGET_S, LOOP, ME, START, Ev, Link, Sim
 from farms import Watch
-from model import (DEFAULT_PORT, Agent, Event, Gone, Gossip, Me, Peer, Record, Sidecar,
+from fmt import json_text
+from model import (DEFAULT_PORT, Agent, Event, Gone, Gossip, Me, Peer, Raw, Record, Sidecar,
                    Snapshot, Tailnet)
 
 KEPT = ("join", "restart", "readmit", "expire", "leave", "path", "refused", "sidecar", "mark")
@@ -59,6 +60,28 @@ def _age(seconds: float) -> str:
     return f"{s // 60}m{s % 60:02d}" if s < 3600 else f"{s // 3600}h{(s % 3600) // 60:02d}"
 
 
+def message(snap: Snapshot, gid: str) -> dict:
+    """The gossip message a grange holding this picture would answer for one grange (GET
+    /v1/mesh/gossip): its header, a digest entry for itself and for each grange whose record it
+    holds, and that one grange's record with its agents, or none when it holds no record for
+    it. Made up like the rest: the same numbers the Stack draws, and nobody's key."""
+    me = snap.me
+    held = {me.gid: (me.incarnation, me.counter, me.rev, me.farm_age, me.farm_stale)}
+    for p in snap.peers:
+        if p.bound and p.record is not None and p.record.rev is not None:
+            held[p.name] = (p.record.incarnation, p.record.counter, p.record.rev, p.record.farm_age, p.record.farm_stale)
+    digest = {g: [inc, counter, rev, None if farm is None else round(farm, 1)]
+              for g, (inc, counter, rev, farm, _stale) in held.items()}
+    head = {"proto": 2, "group": me.group or "default"}
+    records = []
+    if gid in held:
+        inc, counter, rev, _farm, stale = held[gid]
+        records.append({**head, "grange": gid, "incarnation": inc, "counter": counter, "rev": rev,
+                        "farm_age_s": digest[gid][3], "farm_stale": stale, "leaving": False, "key": None,
+                        "agents": [{"owner": gid, "name": a.name, "state": a.state} for a in snap.farms.get(gid) or ()]})
+    return {**head, "superuser_public_key_hash": None, "from": me.gid, "digest": digest, "records": records}
+
+
 class DemoSource:
     def __init__(self, start: float = START, seed: int = 7, clock: Callable[[], float] = time.monotonic):
         self.sim = Sim(seed)
@@ -78,6 +101,7 @@ class DemoSource:
         self._farms = Watch()                    # what the farms say, one board against the next
         self._looked: Optional[tuple] = None     # (incarnation, cursor) of the board last compared
         self._quiet_until = -1.0                 # the board is refilling until then
+        self._watched: Optional[str] = None      # whose gossip message a pane is showing
         self.sim.listeners.append(self._heard)
         self.sim.advance(float(start))
 
@@ -90,6 +114,10 @@ class DemoSource:
     def stop(self) -> None:
         with self._lock:
             self._running = False
+
+    def watch(self, gid: Optional[str]) -> None:
+        with self._lock:
+            self._watched = gid
 
     def snapshot(self) -> Snapshot:
         with self._lock:
@@ -183,7 +211,7 @@ class DemoSource:
                 strangers.pop(ev.peer, None)     # the latest from each source, oldest source first
                 strangers[ev.peer] = event
 
-        return Snapshot(
+        snap = Snapshot(
             me=self._me(), sidecar=self._sidecar(since),
             peers=[self._peer(link) for link in sim.links.values()],
             events=events, strangers=list(strangers.values()),
@@ -192,6 +220,9 @@ class DemoSource:
             reachable=not down, unreachable_for=since if down else None, ever_reached=True,
             has_mesh=True, has_tailnet=True, demo=True, port=DEFAULT_PORT,
             loop=f"{_age(now % LOOP)} into the loop")
+        if self._watched and not down and not snap.refusing:
+            snap.raw = Raw(self._watched, "ok", json_text(message(snap, self._watched)), 0.0)
+        return snap
 
     def _me(self) -> Me:
         sim, me, now = self.sim, self.sim.me, self.sim.now

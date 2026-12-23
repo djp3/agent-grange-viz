@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import main
+import stack
 from demo import DemoSource
 from model import Snapshot
 from live import LiveSource
@@ -34,7 +35,7 @@ async def test_it_draws_the_whole_demo_loop(size):
 
 
 @drive
-async def test_keys_move_the_selection_scroll_and_open_the_detail():
+async def test_keys_move_the_selection_scroll_and_open_the_raw_gossip_pane():
     app = main.GrangeViz(DemoSource(start=165.0), live=False)
     async with app.run_test(size=(100, 34)) as pilot:
         await pilot.pause()
@@ -44,7 +45,7 @@ async def test_keys_move_the_selection_scroll_and_open_the_detail():
         await pilot.press("shift+right", "shift+right")
         assert app.view.view_start == 2 and app.view.sel_key == app.columns[1].key
         await pilot.press("enter")
-        assert app.query_one("#detail").display and app.columns[1].name in text_of(app, "#detail")
+        assert app.query_one("#detail").display and app.columns[1].name in text_of(app, "#raw")
         await pilot.press("t")
         assert app.view.by_address
         await pilot.press("left")
@@ -153,17 +154,86 @@ async def test_picking_a_column_shows_that_granges_agents_and_its_own_news():
 
 
 @drive
-async def test_the_detail_pane_opens_beside_the_farm_news():
+async def test_the_raw_gossip_pane_opens_beside_the_farm_news():
     app = main.GrangeViz(DemoSource(start=165.0), live=False)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
         wide = app.query_one("#news").size.width
         await pilot.press("enter")
+        app.tick()                                    # the next picture has the message that was asked for
         await pilot.pause()
         assert app.query_one("#detail").display and app.query_one("#news").size.width == wide - 58
         title = next(line for line in screen_of(app) if line.startswith(" farm news"))
-        assert "long-poll" in title, "the detail's rows run on beside it, to the right"
+        assert '"' in title[wide - 58:], "the pane's rows run on beside it, to the right"
         assert all(t.cell_len <= wide - 58 for t in app.farm_news(wide - 58, 9)), "and the news keeps to its side"
+        assert "↑↓ Scroll it" in text_of(app, "#foot"), "its keys are hinted while it is open"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert not app.query_one("#detail").display and "↑↓" not in text_of(app, "#foot")
+
+
+@drive
+async def test_the_raw_gossip_pane_shows_the_selected_columns_message_and_asks_for_no_other():
+    """Enter opens it on the selected column's grange: the source is told whom to watch, and the
+    pane draws that grange's message as JSON. Another column, another grange. Closed, nobody is
+    watched. An address that no exchange has named has no id to ask with, and is not asked about."""
+    source = DemoSource(start=165.0)
+    app = main.GrangeViz(source, live=False)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        assert source._watched is None, "closed: nobody is asked about"
+        await pilot.press("enter")
+        assert source._watched == app.shown.me.gid and "Asking your grange" in text_of(app, "#raw")
+        app.tick()
+        await pilot.pause()
+        mine = text_of(app, "#raw")
+        assert mine.startswith("you  raw gossip data\n{\n \"proto\": 2,") and f'"from": "{app.shown.me.gid}"' in mine
+        assert f'"grange": "{app.shown.me.gid}"' in mine and '"owner"' in mine and '"digest": {' in mine
+
+        await pilot.press("right")
+        alice = app.columns[1]
+        assert source._watched == alice.name == "alice" and "Asking your grange" in text_of(app, "#raw")
+        app.tick()
+        await pilot.pause()
+        theirs = text_of(app, "#raw")
+        assert theirs.startswith("alice  raw gossip data") and '"grange": "alice"' in theirs
+        assert f'"grange": "{app.shown.me.gid}"' not in theirs, "one record: the selected grange's"
+
+        judy = next(c for c in app.columns if c.name == "judy")
+        assert judy.bound is False
+        app.view.sel_key = judy.key
+        app.redraw()
+        assert source._watched is None and "No grange id is bound to this address yet" in text_of(app, "#raw")
+
+        await pilot.press("enter")
+        assert source._watched is None and not app.query_one("#detail").display
+
+
+@drive
+async def test_the_raw_gossip_pane_scrolls_by_its_keys_and_starts_at_the_top_for_another_column():
+    app = main.GrangeViz(DemoSource(start=165.0), live=False)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        pane = app.query_one("#detail")
+        await pilot.press("down")
+        assert pane.scroll_y == 0, "closed: the keys do nothing"
+        await pilot.press("enter")
+        app.tick()
+        await pilot.pause()
+        assert app.query_one("#raw").size.height > pane.size.height, "the message is longer than the pane"
+        assert not pane.can_focus and app.focused is not pane
+        await pilot.press("down", "down", "down")
+        await pilot.pause()
+        assert pane.scroll_y == 3
+        await pilot.press("pagedown")
+        await pilot.pause()
+        assert pane.scroll_y == 3 + pane.size.height - 1
+        await pilot.press("pageup", "up")
+        await pilot.pause()
+        assert pane.scroll_y == 2
+        await pilot.press("right")                    # ← → still pick columns: the pane has no key of its own
+        await pilot.pause()
+        assert app.view.sel_key == app.columns[1].key and pane.scroll_y == 0
 
 
 @drive
@@ -278,6 +348,31 @@ async def test_the_top_line_shows_no_clock():
             assert not TIME_OF_DAY.search(head), head
             assert head == head.rstrip(), "and no gap is left where it was"
     assert not hasattr(Snapshot(), "clock"), "a source has nowhere to put one"
+
+
+@drive
+async def test_the_top_line_names_the_app_and_no_view():
+    """There is one view, so the top line does not name it: after the app's name comes the
+    grange, and before that the word demo when it is one."""
+    app = main.GrangeViz(DemoSource(start=100.0), live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        head = text_of(app, "#head")
+        assert head.startswith("agent-grange-viz   demo   ") and "stack" not in head
+
+
+@drive
+async def test_the_top_line_does_not_give_the_incarnation():
+    """It gave the last six digits of a thirteen-digit number, which told nobody much. The whole
+    number is in the tip on your own record, where it is said what it is."""
+    app = main.GrangeViz(DemoSource(start=100.0), live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        head, me = text_of(app, "#head"), app.shown.me
+        assert me.incarnation and str(me.incarnation)[-6:] not in head and "inc " not in head
+        assert f"group {me.group} · cursor {me.cursor}" in head, "what stood either side of it now meets"
+        tip = stack.tip_for(app.shown, app.columns, "record:me").plain
+        assert str(me.incarnation) in tip and "top line" not in tip
 
 
 @drive

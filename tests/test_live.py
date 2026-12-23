@@ -13,7 +13,7 @@ import pytest
 from grangeapi import Unreachable
 from live import LiveSource, path_of
 from model import FORGET_S
-from standins import STALE_BODY, FakeClock, FakeGrange, closed_port, device, entry, no_pong, pong, tailnet
+from standins import STALE_BODY, FakeClock, FakeGrange, closed_port, device, entry, message, no_pong, pong, tailnet
 
 ANSWERS = pathlib.Path(__file__).parent / "answers"      # what a real grange's handler served
 
@@ -1241,3 +1241,206 @@ def test_start_reads_and_stop_stops(grange):
     time.sleep(0.6)
     assert len(grange.requests) <= asked + 1             # a request in flight may land; no more follow
     assert grange.wrote() == []
+
+
+# ---- a grange on another version of the protocol -----------------------------------------------------
+def test_the_version_a_teammates_grange_speaks_is_read_from_the_refusals(grange):
+    """A real grange alone on proto 2 (tests/answers). The teammate that answers refuses it with
+    "proto 2, this grange speaks 1", and is refused by it in the same words turned round. One
+    that is offline says nothing, so nothing is known of its version."""
+    grange.mesh, grange.tailnet = answer("mesh-real-alone-on-proto-2.json"), answer("tailnet-real-online-tagged.json")
+    src, _clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    snap = src.snapshot()
+    assert snap.me.proto == 2
+    by = {p.address: p for p in snap.peers}
+    answers, silent = by["100.64.0.3:7789"], by["100.64.0.2:7789"]
+    assert (answers.gossip.last_status, answers.gossip.proto, answers.gossip.failing) == (409, 1, True)
+    assert (silent.gossip.last_status, silent.gossip.proto) == (None, None)
+    assert [p.gossip.proto for p in snap.peers].count(1) == 1 and all(p.bound is False for p in snap.peers)
+
+
+def test_this_granges_own_refusal_says_the_version_too_while_it_is_fresh(grange):
+    """Their request reached this grange and was refused for its version, while this grange's
+    own requests to them time out. A refusal from long ago says nothing of now: they may have
+    updated since. Nor does a refusal for another reason, or one from another address."""
+    mesh = answer("mesh-real-alone-on-proto-2.json")
+    peer = next(p for p in mesh["peers"] if p["address"] == "100.64.0.3:7789")
+    peer.update(last_status=None, last_fail_status=None, last_error="timeout")
+    grange.mesh = mesh
+    src, _clock = source(grange)
+
+    def speaks():
+        src._mesh_due = 0.0
+        src.poll_api()
+        return {p.address: p.gossip.proto for p in src.snapshot().peers}["100.64.0.3:7789"]
+
+    assert speaks() == 1, "refused here 4 s ago"
+    # It has updated since: an exchange went well after that refusal, and the timeout that followed is
+    # only a timeout. What the refusal said is past, though it is not a minute and a half old.
+    mesh["refusals"][0]["last_age_s"] = 60.0
+    peer.update(last_ok_age_s=10.0, last_fail_age_s=1.0)
+    assert speaks() is None, "refused 60 s ago, a good exchange 10 s ago"
+    peer.update(last_ok_age_s=70.0)
+    assert speaks() == 1, "the good exchange was before the refusal: it has gone back, or another grange answers there"
+    peer.update(last_ok_age_s=None)
+    mesh["refusals"][0]["last_age_s"] = 4.0
+    mesh["refusals"][0]["last_age_s"] = 600.0
+    assert speaks() is None, "ten minutes ago"
+    mesh["refusals"][0].update(last_age_s=4.0, kind="group", note="group 'x' is not 'default'")
+    assert speaks() is None, "another reason"
+    mesh["refusals"][0].update(kind="proto", note="proto 1, this grange speaks 2", address="100.64.0.9:7789")
+    assert speaks() is None, "another address"
+    mesh["refusals"][0].update(address="100.64.0.3:7789", note="something a later grange words differently")
+    assert speaks() is None, "words this viewer does not know"
+
+
+def test_the_real_grange_alone_on_its_version_is_not_told_to_fix_itself(grange):
+    """The same two real answers, as the Stack draws them: one teammate answers on the older
+    version and four are offline, so nobody can be gossiped with and none of it is this grange's
+    to fix."""
+    import stack
+    grange.mesh, grange.tailnet = answer("mesh-real-alone-on-proto-2.json"), answer("tailnet-real-online-tagged.json")
+    grange.health["last_gossip_age_s"] = grange.mesh["gossip"]["last_ok_age_s"]       # null: it has had no good exchange
+    assert grange.health["last_gossip_age_s"] is None
+    src, _clock = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    snap = src.snapshot()
+    cols = stack.build(snap)
+    assert stack.nobody_to_gossip_with(snap) == (4, 1, 0)
+    assert (cols[0].verdict, cols[0].brk) == ("you", None) and cols[0].at("gossip").lines[0] == ("fit", "nobody", "none")
+    assert sorted(c.verdict for c in cols[1:]) == ["offline"] * 4 + ["old proto"]
+    assert stack.tip_for(snap, cols, "gossip:me").plain.splitlines()[1] == (
+        "Of 5 teammates' granges, 4 are offline and 1 speaks an older protocol than yours.")
+
+
+# ---- one grange's gossip message, while a pane shows it ----------------------------------------------
+def test_a_watched_granges_gossip_message_is_kept_up_and_nobody_is_asked_about_otherwise(grange):
+    """The raw gossip pane tells the source whom to watch. Nobody watched, nothing is asked.
+    Watched, the grange is asked each round and the answer is in the Snapshot with its age."""
+    grange.gossip = {"alice": message("djp3", "alice", agents=[("docs", "idle")], djp3=[1000, 5, 2, 7.2], alice=[2000, 9, 3, 4.0])}
+    src, clock = source(grange)
+    assert src.poll_api() and not src.poll_gossip()
+    assert src.snapshot().raw is None and grange.asked_gossip() == []
+
+    src.watch("alice")
+    raw = src.snapshot().raw
+    assert (raw.gid, raw.state, raw.text, raw.age) == ("alice", "asking", "", None)
+    assert src.poll_gossip() and grange.asked_gossip() == ["alice"]
+    clock.t += 2.0
+    raw = src.snapshot().raw
+    assert (raw.gid, raw.state, raw.age) == ("alice", "ok", 2.0)
+    assert json.loads(raw.text) == grange.gossip["alice"] and '  "alice": [2000, 9, 3, 4.0]' in raw.text.splitlines()
+
+    grange.gossip["alice"]["records"][0]["rev"] = 4                       # the next round has what changed
+    assert src.poll_gossip() and '"rev": 4,' in src.snapshot().raw.text and src.snapshot().raw.age == 0.0
+
+    src.watch("frank")                                                    # another column: not alice's any more
+    assert src.snapshot().raw.state == "asking" and src.snapshot().raw.gid == "frank"
+    assert src.poll_gossip() and json.loads(src.snapshot().raw.text)["records"] == [], "no record held: the digest alone"
+    src.watch("frank")
+    assert src.snapshot().raw.state == "ok", "told the same again, it keeps what it has"
+
+    src.watch(None)                                                       # the pane closed
+    assert src.snapshot().raw is None and not src.poll_gossip() and grange.asked_gossip() == ["alice", "alice", "frank"]
+
+
+def test_an_answer_for_a_grange_no_longer_watched_is_not_kept(grange):
+    """The selection can move while the grange is being asked. The answer that then comes back is
+    another grange's, and must not be drawn under the new one's name."""
+    grange.gossip = {"alice": message("djp3", "alice", djp3=[1000, 5, 2, 7.2], alice=[2000, 9, 3, 4.0])}
+    src, _clock = source(grange)
+    src.poll_api()
+    src.watch("alice")
+    ask = src.api.gossip
+    src.api.gossip = lambda gid: (src.watch("bob"), ask(gid))[1]          # the selection moves mid-request
+    assert not src.poll_gossip()
+    raw = src.snapshot().raw
+    assert (raw.gid, raw.state, raw.text) == ("bob", "asking", "")
+
+
+def test_a_grange_without_the_gossip_route_is_asked_again_in_a_minute_and_at_once_when_it_restarts(grange):
+    src, clock = source(grange)
+    src.poll_api()
+    src.watch("alice")
+    assert src.poll_gossip() and src.snapshot().raw.state == "no-route"
+    clock.t += 30.0
+    assert not src.poll_gossip() and len(grange.asked_gossip()) == 1, "its minute is not up"
+    src.watch("bob")
+    assert not src.poll_gossip() and len(grange.asked_gossip()) == 1, "nor for another grange: it is the route that is missing"
+    raw = src.snapshot().raw
+    assert (raw.gid, raw.state) == ("bob", "no-route"), "and the pane says so, not that it is asking: nobody is being asked"
+    src.watch(None)
+    src.watch("alice")                                                    # the pane closed and opened again
+    assert src.snapshot().raw.state == "no-route" and not src.poll_gossip()
+    src.watch("bob")
+    clock.t += 31.0
+    grange.gossip = {}
+    assert src.poll_gossip() and src.snapshot().raw.state == "ok" and grange.asked_gossip() == ["alice", "bob"]
+
+    grange.gossip = None                                                  # an older image is started in its place
+    assert src.poll_gossip() and src.snapshot().raw.state == "no-route"
+    grange.set_granges([entry("alice")])                                  # the board moves on, as a running one's does
+    assert src.poll_api()
+    grange.gossip = {}
+    grange.restart(incarnation=2000)                                      # a new incarnation, the cursor from 1
+    assert src.poll_api()
+    assert src.poll_gossip() and src.snapshot().raw.state == "ok", "a grange that restarted is asked at once"
+
+
+def test_a_restarted_granges_pane_does_not_show_the_message_of_the_one_before(grange):
+    """The grange restarts with a column watched. What the old process answered is not the new
+    one's: the pane goes back to asking until the new one has answered."""
+    grange.gossip = {"alice": message("djp3", "alice", djp3=[1000, 5, 2, 7.2], alice=[2000, 9, 3, 4.0])}
+    src, _clock = source(grange)
+    src.poll_api()
+    src.watch("alice")
+    assert src.poll_gossip() and src.snapshot().raw.state == "ok"
+    grange.set_granges([entry("alice")])                                  # the board moves on, as a running one's does
+    assert src.poll_api() and src.snapshot().raw.state == "ok"
+    grange.gossip = {"alice": message("djp3", "alice", djp3=[5000, 1, 1, None], alice=[2000, 1, 3, 0.2])}
+    grange.restart(incarnation=5000)
+    assert src.poll_api()
+    raw = src.snapshot().raw
+    assert (raw.gid, raw.state, raw.text) == ("alice", "asking", ""), "not the old grange's answer under the new one's Stack"
+    assert src.poll_gossip() and '"djp3": [5000, 1, 1, null]' in src.snapshot().raw.text
+
+
+def test_no_gossip_message_is_asked_for_or_shown_while_the_grange_refuses_or_is_gone(grange):
+    grange.gossip = {"alice": message("djp3", "alice", djp3=[1000, 5, 2, 7.2], alice=[2000, 9, 3, 4.0])}
+    src, _clock = source(grange)
+    src.poll_api()
+    src.watch("alice")
+    assert src.poll_gossip() and src.snapshot().raw.state == "ok"
+    grange.stale = STALE_BODY                                             # 503 to every route
+    src.poll_api()
+    assert src.snapshot().raw is None and not src.poll_gossip() and len(grange.asked_gossip()) == 1
+    grange.stale = None
+    src.poll_api()
+    assert src.snapshot().raw.state == "asking", "what it said before it stopped is not shown as of now"
+    assert src.poll_gossip() and src.snapshot().raw.state == "ok"
+
+    src.watch("Not An Id")                                                # nothing a grange could hold a record under
+    assert not src.poll_gossip() and len(grange.asked_gossip()) == 2, "it is not asked"
+    raw = src.snapshot().raw
+    assert raw.state == "refused" and raw.note == "it is not a grange id"
+
+
+def test_the_real_gossip_answers_are_kept_whole(grange):
+    """Three answers a real grange gave (tests/answers): its own record, an id it holds no record
+    for, and the refusal of a request with no id."""
+    own, none = answer("gossip-real-own-id.json"), answer("gossip-real-no-record-held.json")
+    grange.gossip = {"djp3": own, "teammate-1": none}
+    src, _clock = source(grange)
+    src.poll_api()
+    src.watch("djp3")
+    assert src.poll_gossip()
+    text = src.snapshot().raw.text
+    assert json.loads(text) == own and text.count('"name": "acme-web-pr-110 refactor the parser"') == 3
+    assert '  "djp3": [1797984356011, 12, 4, 8.4]' in text.splitlines()
+    body = own["records"][0]
+    assert own["digest"]["djp3"] == [body["incarnation"], body["counter"], body["rev"], body["farm_age_s"]], "one moment"
+    src.watch("teammate-1")
+    assert src.poll_gossip() and json.loads(src.snapshot().raw.text) == none and none["records"] == []
+    assert answer("gossip-real-400.json")["error"].startswith("grange must be a grange id")
+

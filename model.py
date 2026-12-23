@@ -95,6 +95,9 @@ class Gossip:
     recv: dict = field(default_factory=dict)       # push · repair -> count
     bytes_out: int = 0
     bytes_in: int = 0
+    proto: Optional[int] = None          # the protocol version the grange at this address speaks, when a
+                                         # refusal over the protocol says so: its own of a request from
+                                         # here, or this grange's of a request from there. None: nothing says
 
     @property
     def failing(self) -> bool:
@@ -146,6 +149,7 @@ class Me:
     incarnation: int = 0
     cursor: int = 0
     rev: Optional[int] = None            # /v1/mesh
+    proto: Optional[int] = None          # the protocol version this grange speaks (/v1/mesh)
     counter: Optional[int] = None        # /v1/mesh
     farm_age: Optional[float] = None     # since this Mac's farm last pushed; None: never
     farm_stale: bool = False
@@ -204,6 +208,20 @@ class FarmChange:
 
 
 @dataclass
+class Raw:
+    """What the grange holds of one grange, as one gossip message (GET /v1/mesh/gossip): the
+    header it puts on every message, its whole digest, and that grange's record. It is asked
+    for only while the pane that shows it is open, and only for the column selected there."""
+    gid: str = ""                        # whose it is
+    state: str = "asking"                # asking: no answer yet · ok: `text` is the message ·
+                                         # no-route: the grange has not answered the route (404) ·
+                                         # refused: it would not answer for this id; `note` says how
+    text: str = ""                       # the message as JSON, written out to be read and safe to draw
+    age: Optional[float] = None          # how long ago it was answered
+    note: str = ""
+
+
+@dataclass
 class Snapshot:
     me: Me = field(default_factory=Me)
     sidecar: Sidecar = field(default_factory=Sidecar)
@@ -215,6 +233,7 @@ class Snapshot:
                                                      # farm has not reported since its grange started
     farm_news: list = field(default_factory=list)    # [FarmChange], oldest first
     farm_watched: Optional[float] = None             # how long answers have been compared; None: not yet
+    raw: Optional[Raw] = None            # the gossip message for the grange the source was told to watch
     reachable: bool = True               # the grange answered on its local API
     unreachable_for: Optional[float] = None   # how long nothing has answered
     ever_reached: bool = True            # False until the first answer: "not started" reads differently
@@ -238,3 +257,5 @@ class Source(Protocol):
     def start(self) -> None: ...
     def stop(self) -> None: ...
     def snapshot(self) -> Snapshot: ...
+    def watch(self, gid: Optional[str]) -> None:
+        """Whose gossip message `Snapshot.raw` is to be, by grange id; None for nobody's."""

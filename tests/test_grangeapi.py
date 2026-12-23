@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from grangeapi import ApiError, GrangeApi, Unreachable
-from standins import HOSTILE, STALE_BODY, FakeGrange, closed_port, device, entry, no_pong, pong, spoiled, tailnet
+from standins import (HOSTILE, STALE_BODY, FakeGrange, closed_port, device, entry, message, no_pong, pong, spoiled,
+                      tailnet)
 
 
 @pytest.fixture
@@ -206,3 +207,38 @@ def test_a_field_cannot_pass_for_another_once_its_name_is_made_safe(grange):
     grange.set_granges([entry("alice") | {"grange\x07": "bob", "gra\nnge": "bob"}])
     alice = GrangeApi(grange.port).agents().body["granges"][1]
     assert alice == entry("alice")
+
+
+# ---- one grange's gossip message ---------------------------------------------------------------------
+def test_the_gossip_message_comes_back_as_text_that_says_all_of_it_and_is_safe_to_draw(grange):
+    """It is shown and not read, so nothing in it is left out or replaced as `cleaned` would:
+    what a terminal would obey is written as the escape JSON has for it. Read back, the text is
+    the answer the grange gave."""
+    grange.gossip = {"alice": message("djp3", "alice", agents=[("fix \x1b[2J tests\u202e", "busy"), ("docs", "idle")],
+                                      djp3=[1000, 5, 2, 7.2], alice=[2000, 9, 3, None])}
+    api = GrangeApi(grange.port)
+    reply = api.gossip("alice")
+    assert reply.status == 200 and isinstance(reply.body, str) and not reply.stale
+    assert json.loads(reply.body) == grange.gossip["alice"]
+    assert "\x1b" not in reply.body and "\u202e" not in reply.body
+    assert '"name": "fix \\u001b[2J tests\\u202e",' in reply.body
+    rows = reply.body.splitlines()
+    assert rows[:5] == ["{", ' "proto": 2,', ' "group": "default",', ' "superuser_public_key_hash": null,', ' "from": "djp3",']
+    assert '  "alice": [2000, 9, 3, null]' in rows, "a digest entry is one row"
+    assert grange.requests[-1] == ("GET", "/v1/mesh/gossip?grange=alice")
+
+    none = api.gossip("nobody")                       # no record held: 200, the digest, and no body (R5.36)
+    assert json.loads(none.body)["records"] == [] and '"alice": [2000, 9, 3, null]' in none.body
+
+
+def test_a_grange_without_the_gossip_route_answers_none_and_one_with_it_refuses_what_is_no_id(grange):
+    api = GrangeApi(grange.port)
+    assert api.gossip("alice") is None, "404: a grange older than the route"
+    grange.gossip = {}
+    with pytest.raises(ApiError) as refused:
+        api.gossip("Not An Id\x07")
+    assert refused.value.status == 400 and refused.value.message.startswith("grange must be a grange id")
+    assert grange.requests[-1] == ("GET", "/v1/mesh/gossip?grange=Not%20An%20Id%07"), "the id goes as one value"
+    grange.stale = STALE_BODY
+    assert api.gossip("alice").stale, "503 while the image is out of date, like every route"
+

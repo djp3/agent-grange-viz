@@ -5,31 +5,33 @@ agent-grange-viz: watch agent-grange's communication plane, and see where it bre
 
 One window, read top to bottom:
 
-- The top line: this Mac's grange (id, tailnet address, group, incarnation, cursor), and how
+- The top line: this Mac's grange (id, tailnet address, group, cursor), and how
   many granges were found and are live. In the demo, where the demo is in its loop.
 - Two panels. Left, liveness: every record's seen age as a dot on a 0–60 s axis against the
   expiry wall. Right, tailnet: direct vs DERP, round trips, path changes, tailscaled's health.
 - The Stack (stack.py): a column for every grange, a row for every layer, a verdict under each
-  column. Hovering any cell says what it shows, what its mark means and where it comes from.
-- The diagnosis: every column that breaks or degrades, in plain words; enter opens the
-  selected column's full values beside it.
+  column. Hovering any cell gives its mark, what the mark says and the exact numbers.
+- The diagnosis: every column that breaks or degrades, in plain words.
+- The raw gossip pane (raw.py), which enter opens beside the diagnosis: what your grange holds
+  of the selected column's grange, as the gossip message it would send, in JSON.
 - The farm news (news.py): what the farms reported, as it reached this grange. An agent
   started or ended, one began waiting, went busy or went idle, a grange came onto the board
   or went off it. Every grange's with your own column picked, one grange's with its column.
 
 It reads the grange's local port and nothing else: GET /health, /v1/agents and /version, and
-GET /v1/mesh and GET /v1/tailnet once a grange serves them. The sidecar is known through the
-grange alone; nothing is asked of Docker. It never writes: its one POST asks the grange for a
-ping. It shows no pull request: those are agent-frolic's. Agents appear in one place, the farm
-news, by name and state, as GET /v1/agents serves them; the log never names one.
+GET /v1/mesh and GET /v1/tailnet once a grange serves them, and GET /v1/mesh/gossip while the
+raw gossip pane is open. The sidecar is known through the grange alone; nothing is asked of
+Docker. It never writes: its one POST asks the grange for a ping. It shows no pull request:
+those are agent-frolic's. Agents appear in two places, by name and state: the farm news, as GET
+/v1/agents serves them, and the record in the raw gossip pane. The log never names one.
 
     python main.py                 the grange on 127.0.0.1:7788 (settings: grange_port)
     python main.py --port 17981    another port
     python main.py --demo          a made-up team on a four-minute loop, every row filled
 
 Keys: ← → pick a column, shift+← → (or the wheel) scroll the columns, enter open / close the
-detail, t order by role or by address, q quit. In the demo also: space pause, e next scripted
-moment, + / - speed.
+raw gossip pane, ↑ ↓ and page up / down (or the wheel over it) scroll it, t order by role or by
+address, q quit. In the demo also: space pause, e next scripted moment, + / - speed.
 
 The terminal's title (the Mac app's title bar) reads 🐓 agent-grange-viz and the version, then
 one 📡 for each teammate's grange that is bound and still on the board, up to ten.
@@ -47,11 +49,12 @@ from typing import Optional
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 
 import desktop
 import hints
 import news
+import raw
 import stack
 from apppaths import APP_NAME, LOG_NAME, app_version, log_dir
 from fmt import age, one_line
@@ -70,6 +73,7 @@ WINDOW_TITLE = f"🐓 {APP_NAME} v{VERSION}" if VERSION else f"🐓 {APP_NAME}"
 DISH = "📡"
 MAX_DISHES = 10                          # a team past this many reads as this many
 TICK_S = 0.5                             # how often the window is drawn. A key or the wheel draws it at once
+RAW_WIDTH = 58                           # the raw gossip pane, its padding and its scrollbar included
 # What the app's own window presses when it goes out of everyone's sight (minimized, wholly behind
 # others, on another desktop, on a screen that is off) and when it comes back: macos/Sources' tellSight,
 # linux/host.py's tell_sight. Keys, since keys are what a terminal can send a program, and these two
@@ -164,6 +168,11 @@ class GridView(Rows):
         self._scroll(event, -1)
 
 
+class Pane(VerticalScroll, can_focus=False):
+    """The raw gossip pane: it scrolls, by the wheel over it and by the app's own keys. It never
+    has the focus, so no key is its own and the arrows go on picking columns."""
+
+
 class GrangeViz(App):
     TITLE = "agent-grange-viz"
     CSS = f"""
@@ -178,12 +187,15 @@ class GrangeViz(App):
     #left {{ width: 1fr; }}
     #diag {{ width: 1fr; height: auto; padding: 0 1; }}
     #news {{ width: 1fr; height: 1fr; padding: 0 1; margin-top: 1; }}
-    #detail {{ width: 58; padding: 0 1; background: {SURFACE}; display: none; }}
+    #detail {{ width: {RAW_WIDTH}; padding: 0 1; background: {SURFACE}; display: none; scrollbar-size-vertical: 1;
+               scrollbar-background: {SURFACE}; scrollbar-color: {DIVIDER}; }}
     #foot {{ height: 1; padding: 0 1; background: {RAISED}; text-wrap: nowrap; text-overflow: ellipsis; }}
     """
     BINDINGS = [("left", "step(-1)", "column"), ("right", "step(1)", "column"),
                 ("shift+left", "scroll_cols(-1)", "scroll"), ("shift+right", "scroll_cols(1)", "scroll"),
-                ("enter", "detail", "detail"), ("t", "order", "order"), ("space", "pause", "pause"),
+                ("enter", "detail", "raw gossip"), ("up", "raw(-1)", "scroll"), ("down", "raw(1)", "scroll"),
+                ("pageup", "raw_page(-1)", "scroll"), ("pagedown", "raw_page(1)", "scroll"),
+                ("t", "order", "order"), ("space", "pause", "pause"),
                 ("e", "next", "next moment"), ("plus,equals_sign", "speed(4)", "faster"),
                 ("minus", "speed(1)", "slower"), ("q", "quit", "quit")]
 
@@ -196,7 +208,8 @@ class GrangeViz(App):
         self.answered = False                         # whether there is such a one
         self.columns: list = []
         self.view = stack.View()
-        self.show_detail = False
+        self.show_detail = False                      # whether the raw gossip pane is open
+        self.raw_of: Optional[str] = None             # the column whose message it last drew
         self.title_shown: Optional[str] = None       # the terminal title last written
         self.leaving = False
         self.in_sight = True                         # whether anyone can see the window, as far as it has said
@@ -211,8 +224,9 @@ class GrangeViz(App):
             with Vertical(id="left"):                 # the diagnosis takes the rows it needs, the news the rest
                 yield Rows(id="diag")
                 yield Panel(self.farm_news, id="news")
-            yield Rows(id="detail")
-        yield hints.Bar(lambda w: hints.foot(self.view.by_address, self.snap.demo, w), id="foot")
+            with Pane(id="detail"):
+                yield Rows(id="raw")
+        yield hints.Bar(lambda w: hints.foot(self.view.by_address, self.snap.demo, w, self.show_detail), id="foot")
 
     def on_mount(self) -> None:
         if self.live:
@@ -322,9 +336,20 @@ class GrangeViz(App):
         self.redraw()
 
     def action_detail(self) -> None:
+        """Open or close the raw gossip pane. The source is told whom to watch as the window is
+        drawn, so a closed pane has nobody asked about."""
         self.show_detail = not self.show_detail
         self.query_one("#detail").display = self.show_detail
         self.redraw()
+
+    def action_raw(self, rows: int) -> None:
+        if self.show_detail:
+            self.query_one("#detail").scroll_relative(y=rows, animate=False)
+
+    def action_raw_page(self, pages: int) -> None:
+        if self.show_detail:
+            pane = self.query_one("#detail")
+            pane.scroll_relative(y=pages * max(1, pane.size.height - 1), animate=False)
 
     def action_order(self) -> None:
         self.view.by_address = not self.view.by_address
@@ -373,7 +398,7 @@ class GrangeViz(App):
             panels.styles.height = band
         for p in self.query(Panel):
             p.redraw()
-        diag_width = width - 2 - (60 if self.show_detail else 0)
+        diag_width = width - 2 - (RAW_WIDTH + 2 if self.show_detail else 0)
         self.query_one("#head", Rows).update(self.head(width))
         if self.columns:
             self.query_one("#grid", Rows).update(stack.grid(self.columns, width, lines, gap, self.view))
@@ -383,7 +408,14 @@ class GrangeViz(App):
                                                stack.not_running(snap, diag_width) if snap.refusing else
                                                stack.diagnosis(self.columns, snap, diag_width))
         sel = next((c for c in self.columns if c.key == self.view.sel_key), None)
-        self.query_one("#detail", Rows).update(stack.detail(sel) if sel else Text(""))
+        self.source.watch(raw.wanted(self.shown, sel) if self.show_detail else None)
+        if self.show_detail:
+            pane = self.query_one("#detail")
+            if (sel.key if sel else None) != self.raw_of:      # another column: its message from the top
+                self.raw_of = sel.key if sel else None
+                pane.scroll_home(animate=False)
+            room = pane.scrollable_content_region.width or RAW_WIDTH - 3     # not laid out yet: as it will be
+            self.query_one("#raw", Rows).update(raw.draw(snap, sel, room))
         pane = self.query_one("#news")
         if (pane.tooltip is None) == bool(self.columns):     # it has a tip for as long as it has anything to show
             pane.tooltip = news.tip(snap.demo) if self.columns else None
@@ -393,7 +425,7 @@ class GrangeViz(App):
         snap, me = self.snap, self.shown.me
         t = Text()
         t.append("agent-grange-viz", style=f"bold {INK}")
-        t.append("  stack   ", style=MUTED)
+        t.append("   ", style=MUTED)
         if snap.demo:
             t.append("demo", style=f"bold {INK2}")
             t.append("   ", style=MUTED)
@@ -415,9 +447,7 @@ class GrangeViz(App):
         else:
             t.append(me.gid or "?", style=f"bold {INK}")
             bits = ([f" @ {me.address}"] if me.address else []) + \
-                   [x for x in (f"group {me.group}" if me.group else "",
-                                f"inc …{str(me.incarnation)[-6:]}" if me.incarnation else "",
-                                f"cursor {me.cursor}") if x]
+                   [x for x in (f"group {me.group}" if me.group else "", f"cursor {me.cursor}") if x]
             t.append((bits[0] if me.address else "") + "".join(f" · {b}" for b in bits[1 if me.address else 0:]), style=INK2)
             if width >= 140:
                 found = me.peers_discovered if me.peers_discovered is not None else len(self.shown.peers)
