@@ -276,6 +276,27 @@ def test_the_liveness_panels_title_is_its_name_alone():
     assert "expire 60 s" in "\n".join(t.plain for t in panels.liveness(demo_at(165), 72, 10))
 
 
+def test_the_tailnet_panels_title_is_its_name_alone():
+    """As the liveness panel's is. At its right are the paths counted, direct and relayed, or
+    that they are not known."""
+    for snap in (demo_at(165), not_running([healthy("alice")]), today([healthy("alice")], has_tailnet=False)):
+        title = panels.tailnet(snap, 72, 10)[0].plain
+        assert title.split()[0] == "tailnet" and "sidecars" not in title and "relayed by your grange" not in title
+        assert not title.split()[1][0].isalnum(), "after the name comes the mark of what is at the right"
+    assert " direct · " in panels.tailnet(demo_at(165), 72, 10)[0].plain
+    def title(width: int) -> str:
+        return panels.tailnet(demo_at(165), width, 10)[0].plain
+
+    count = "○ 12 direct · 1 relayed"                    # 23 cells
+    assert title(72) == "tailnet" + " " * (72 - 7 - 23) + count
+    assert title(31) == "tailnet " + count, "the two just fit, with a cell between"
+    assert title(30) == "tailn… " + count, "a narrower panel cuts the name first, and keeps the count"
+    assert title(26) == "t… " + count
+    assert title(25) == "  " + count and title(24) == " " + count, "no room for the name: the count alone, at the edge"
+    assert title(23) == count and title(12) == "○ 12 direct…", "the count is cut only when it is wider than the panel"
+    assert all(len(title(width)) == width for width in range(8, 80)), "and the row is never wider than the panel"
+
+
 # ------------------------------------------------------------- what is said when the mesh is silent
 OUTDATED = ("not served", "does not serve", "served yet", "serve it", "today's grange", "needs GET", "need GET",
             "needs mesh", "no mesh", "would say")
