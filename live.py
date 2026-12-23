@@ -67,6 +67,7 @@ directly with a clock of their own.
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections import deque
@@ -85,6 +86,10 @@ PATH_SETTLE_S = 30.0                     # a sidecar this new to its state is st
 STATUS_OLD_S = 10.0                      # a daemon status the grange read this long ago is no picture of now:
                                          # while it is asked, a grange reads its sidecar every two seconds
 HOSTNAME_PREFIX = "grange-"
+PROTO_SAID = re.compile(r"proto (\d+), this grange speaks (\d+)")     # a 409's words (R5.11): the version that
+                                                                    # was sent, then the refuser's own
+REFUSAL_FRESH_S = 90.0                   # a refusal of theirs this recent says what they speak now: a grange on
+                                         # another version is refused again at every probe, each 30 s
 SIDECAR_SAYS = {"ok": "the sidecar is fine again",
                 "no-control": "tailscaled can't reach the coordination server",
                 "logged-out": "tailscaled is logged out",
@@ -541,6 +546,7 @@ class LiveSource:
         me.address = mesh.get("address") or me.address
         me.group = mesh.get("group") or me.group
         me.rev, me.counter = mesh.get("rev"), mesh.get("counter")
+        me.proto = mesh.get("proto") if isinstance(mesh.get("proto"), int) else None
         farm = mesh.get("farm") or {}
         me.farm_pushes = farm.get("pushes")
         if "last_push_age_s" in farm:
@@ -671,6 +677,12 @@ class LiveSource:
         extra = (self._frozen_at or now) - self._mesh_at
         devices = self._devices(now, has_tailnet)
         peers, by_id, joined = [], {}, set()
+        sent_here = {}                               # address -> the version its grange sent this one, refused here
+        for r in mesh.get("refusals") or ():
+            if isinstance(r, dict) and r.get("kind") == "proto" and r.get("address"):
+                said = PROTO_SAID.search(str(r.get("note") or ""))
+                if said and (_plus(r.get("last_age_s") or 0.0, extra)) <= REFUSAL_FRESH_S:
+                    sent_here[r["address"]] = int(said.group(1))
         for p in mesh.get("peers") or ():
             if not isinstance(p, dict):
                 continue
@@ -685,6 +697,8 @@ class LiveSource:
                                  last_note=one_line(p.get("last_error") or ""), fails=int(p.get("fails") or 0),
                                  sent=dict(p.get("sent") or {}), recv=dict(p.get("recv") or {}),
                                  bytes_out=int(p.get("bytes_out") or 0), bytes_in=int(p.get("bytes_in") or 0))
+            said = PROTO_SAID.search(peer.gossip.last_note) if peer.gossip.last_status == 409 else None
+            peer.gossip.proto = int(said.group(2)) if said else sent_here.get(address)
             if address in devices:
                 peer.tailnet = devices[address][1]
                 joined.add(address)

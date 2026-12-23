@@ -372,6 +372,56 @@ def test_the_tip_on_the_headscale_rows_name_does_not_say_where_the_row_comes_fro
     assert "GET /v1/tailnet" in stack.tip_for(quiet, stack.build(quiet), "layer:headscale").plain
 
 
+def test_a_grange_on_an_older_protocol_is_said_to_be_in_its_column_and_not_just_refused():
+    """Its grange answers 409 to every exchange because it speaks another version of the protocol
+    than yours. The gossip cell, the verdict, the diagnosis and the tips say that, and whose
+    move it is: theirs when theirs is the older, yours (yellow) when yours is."""
+    def other(name: str, proto, **kw) -> Peer:
+        kw = {"role": "outside", "failed": True, "last_fail_age": 21.5, "last_status": 409, "fails": 7,
+              "last_note": f"proto 2, this grange speaks {proto}", "sent": {"probe": 7}, "proto": proto, **kw}
+        return Peer(key=name, name=name, address=f"100.64.0.{len(name)}:7789", hostname=f"grange-{name}", bound=False,
+                    tailnet=Tailnet(online=True, path="direct", rtt_ms=4.0, handshake_age=30.0), gossip=Gossip(**kw))
+
+    back = other("carol", 1, failed=False, last_ok_age=3.0, last_fail_age=900.0)      # it has updated since
+    snap = today([other("alice", 1), other("zoe-new", 3), back, healthy("erin", bound=True, gossip=Gossip(role="pool", last_ok_age=1.0))],
+                 has_mesh=True)
+    snap.me.proto = 2
+    cols = stack.build(snap)
+    alice, zoe, carol = col(cols, "alice"), col(cols, "zoe-new"), col(cols, "carol")
+
+    cell = alice.at("gossip")
+    assert cell.lines[0] == ("fit", "older proto", "older", "old") and cell.tone == "bad"
+    assert (alice.verdict, alice.vtone, stack.LAYERS[alice.brk]) == ("old proto", "bad", "gossip")
+    assert alice.diag == ("bad", "gossip", "tailnet fine · its grange speaks protocol 1, an older version than yours (2): "
+                                           "the two refuse each other (R5.11)",
+                          "its owner updates it: make update, in agent-grange")
+    assert stack.tip_for(snap, cols, f"gossip:{alice.key}").plain.splitlines()[:3] == [
+        "✗ alice = failing: older protocol (1; yours is 2), 21s ago",
+        "Its grange and yours refuse each other until it is updated.", "No good exchange yet · 7 failures in all"]
+    assert stack.tip_for(snap, cols, f"record:{alice.key}").plain.splitlines()[-1] == (
+        "Its grange speaks protocol 1 and yours 2, so no record passes between them.")
+    assert stack.tip_for(snap, cols, f"verdict:{alice.key}").plain.splitlines()[:2] == [
+        "✗ alice = old proto: breaks at gossip",
+        "tailnet fine · its grange speaks protocol 1, an older version than yours (2): the two refuse each other"]
+    said = stack.diagnosis(cols, snap, 300).plain
+    assert "its grange speaks protocol 1, an older version than yours (2)" in said and "refused 409" not in said
+    assert "older" in stack.grid(cols, 60, 3, 1, stack.View()).plain, "a narrow grid still says which way"
+
+    cell = zoe.at("gossip")                                               # yours is the old one: yours to fix
+    assert cell.lines[0] == ("fit", "newer proto", "newer", "new") and cell.tone == "you"
+    assert (zoe.verdict, zoe.vtone) == ("new proto", "you") and zoe.diag[0] == "you"
+    assert zoe.diag[3] == "yours is the older one: make update, in agent-grange"
+    tip = stack.tip_for(snap, cols, f"gossip:{zoe.key}")
+    assert tip.plain.startswith("✗ zoe-new = failing: newer protocol (3; yours is 2), 21s ago\nIts grange and yours "
+                                "refuse each other until yours is updated")
+    assert tip.spans[0].style == theme.WAITING
+
+    assert carol.at("gossip").tone == "ok" and carol.verdict != "old proto", "it answers again: what it once said is past"
+    assert "protocol" not in stack.tip_for(snap, cols, f"gossip:{carol.key}").plain.splitlines()[0]
+    snap.me.proto = None                                                  # a grange that does not say its own version
+    assert col(stack.build(snap), "alice").verdict == "refused", "nothing to hold theirs against"
+
+
 def test_the_verdict_rows_tips_give_the_cells_mark_and_only_say_more_when_a_column_does_not_hold():
     """A column that holds has its mark and its name, and nothing after them. One that breaks or
     is degraded has the verdict's word and the row it happens at, then the diagnosis's own

@@ -95,6 +95,9 @@ class Gossip:
     recv: dict = field(default_factory=dict)       # push · repair -> count
     bytes_out: int = 0
     bytes_in: int = 0
+    proto: Optional[int] = None          # the protocol version the grange at this address speaks, when a
+                                         # refusal over the protocol says so: its own of a request from
+                                         # here, or this grange's of a request from there. None: nothing says
 
     @property
     def failing(self) -> bool:
@@ -146,6 +149,7 @@ class Me:
     incarnation: int = 0
     cursor: int = 0
     rev: Optional[int] = None            # /v1/mesh
+    proto: Optional[int] = None          # the protocol version this grange speaks (/v1/mesh)
     counter: Optional[int] = None        # /v1/mesh
     farm_age: Optional[float] = None     # since this Mac's farm last pushed; None: never
     farm_stale: bool = False

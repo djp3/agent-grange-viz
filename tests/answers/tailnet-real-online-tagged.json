@@ -1,0 +1,101 @@
+{
+  "state": "ok",
+  "state_age_s": 81.9,
+  "reachable": true,
+  "unreachable_for_s": null,
+  "status_age_s": 1.6,
+  "backend": "Running",
+  "version": "1.104.7-tcbc74fe48",
+  "health": [],
+  "online": true,
+  "tagged": true,
+  "ip": "100.64.0.1",
+  "home_derp": "headscale",
+  "home_derp_id": 999,
+  "bytes": {
+    "direct": 0,
+    "derp": 1010223832,
+    "peer_relay": 0
+  },
+  "devices": [
+    {
+      "ip": "100.64.0.2",
+      "address": "100.64.0.2:7789",
+      "hostname": "grange-teammate-1",
+      "online": false,
+      "active": true,
+      "cur_addr": "",
+      "relay": "headscale",
+      "peer_relay": "",
+      "rx": 0,
+      "tx": 13104,
+      "last_handshake_age_s": null,
+      "ping": null
+    },
+    {
+      "ip": "100.64.0.3",
+      "address": "100.64.0.3:7789",
+      "hostname": "grange-teammate-2",
+      "online": true,
+      "active": true,
+      "cur_addr": "",
+      "relay": "headscale",
+      "peer_relay": "",
+      "rx": 2867496,
+      "tx": 3137716,
+      "last_handshake_age_s": 4.0,
+      "ping": {
+        "ok": true,
+        "latency_ms": 255.1,
+        "path": "derp",
+        "endpoint": "",
+        "derp_region_id": 999,
+        "derp_region_code": "headscale",
+        "error": "",
+        "age_s": 0.7
+      }
+    },
+    {
+      "ip": "100.64.0.4",
+      "address": "100.64.0.4:7789",
+      "hostname": "grange-teammate-3",
+      "online": false,
+      "active": true,
+      "cur_addr": "",
+      "relay": "headscale",
+      "peer_relay": "",
+      "rx": 0,
+      "tx": 13260,
+      "last_handshake_age_s": null,
+      "ping": null
+    },
+    {
+      "ip": "100.64.0.5",
+      "address": "100.64.0.5:7789",
+      "hostname": "grange-teammate-4",
+      "online": false,
+      "active": true,
+      "cur_addr": "",
+      "relay": "headscale",
+      "peer_relay": "",
+      "rx": 0,
+      "tx": 9516,
+      "last_handshake_age_s": null,
+      "ping": null
+    },
+    {
+      "ip": "100.64.0.6",
+      "address": "100.64.0.6:7789",
+      "hostname": "grange-teammate-5",
+      "online": false,
+      "active": true,
+      "cur_addr": "",
+      "relay": "headscale",
+      "peer_relay": "",
+      "rx": 0,
+      "tx": 2184,
+      "last_handshake_age_s": null,
+      "ping": null
+    }
+  ]
+}
