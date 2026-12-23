@@ -284,7 +284,9 @@ def test_the_tailnet_panels_title_is_its_name_alone():
         assert title.split()[0] == "tailnet" and "sidecars" not in title and "relayed by your grange" not in title
         assert not title.split()[1][0].isalnum(), "after the name comes the mark of what is at the right"
     assert " direct · " in panels.tailnet(demo_at(165), 72, 10)[0].plain
-    assert panels.tailnet(demo_at(165), 12, 10)[0].plain.startswith("tail"), "a narrow panel cuts the name, not the count"
+    narrow = panels.tailnet(demo_at(165), 30, 10)[0].plain    # room for the count, and not for the whole name
+    assert narrow == "tailn… ○ 12 direct · 1 relayed", "a narrow panel cuts the name first, and keeps the count"
+    assert panels.tailnet(demo_at(165), 12, 10)[0].plain == "tailne… ○ 1…", "narrower than the count, both are cut"
 
 
 # ------------------------------------------------------------- what is said when the mesh is silent
