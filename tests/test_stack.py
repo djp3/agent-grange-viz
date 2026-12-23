@@ -126,7 +126,6 @@ def test_every_verdict_is_a_word_and_every_state_draws():
                     stack.grid(cols, width, 3, 1, stack.View())
                 stack.diagnosis(cols, snap, 200)
                 for c in cols:
-                    stack.detail(c)
                     for kind in ("head", "tailnet", "gossip", "record", "farm", "verdict"):
                         assert stack.tip_for(snap, cols, f"{kind}:{c.key}") is not None, where
 
@@ -205,8 +204,8 @@ def test_what_a_source_hands_on_anyway_is_still_not_drawn():
     drawn = stack.grid(cols, 120, 3, 1, stack.View()).plain
     assert "━" not in drawn and "expired" not in drawn and "agent" not in drawn, "no bar and no word from before"
     for c in cols[1:]:
-        said = stack.detail(c).plain + "".join(stack.tip_for(snap, cols, f"{kind}:{c.key}").plain
-                                               for kind in ("head", "gossip", "record", "farm", "verdict"))
+        said = "".join(stack.tip_for(snap, cols, f"{kind}:{c.key}").plain
+                       for kind in ("head", "gossip", "record", "farm", "verdict"))
         for old in ("seen 3", "last push", "agent(s)", "successor", "expired 30", "bound"):
             assert old not in said, (c.name, old)
 
@@ -233,8 +232,6 @@ def test_tips_say_why_nothing_is_known_while_the_grange_refuses():
     assert "43ms" in stack.tip_for(snap, cols, f"tailnet:{key}").plain, "live: it is the sidecar's"
     assert "not running" in stack.tip_for(snap, cols, f"verdict:{key}").plain
     assert "not running" in stack.tip_for(snap, cols, f"head:{key}").plain
-    assert "not running" in stack.detail(col(cols, "lightsail-test")).plain
-    assert "make update" in stack.detail(cols[0]).plain
 
 
 def test_the_diagnosis_of_a_grange_that_refuses_everything():
@@ -311,7 +308,6 @@ def test_nothing_says_the_mesh_route_does_not_exist():
                   Peer(key="frank", name="frank", gone=Gone("gone", 30.0))])
     cols = stack.build(snap)
     said = [stack.diagnosis(cols, snap, 400).plain, stack.grid(cols, 170, 3, 1, stack.View()).plain]
-    said += [stack.detail(c).plain for c in cols]
     for c in cols:
         said += [stack.tip_for(snap, cols, f"{kind}:{c.key}").plain
                  for kind in ("head", "tailnet", "gossip", "record", "farm", "verdict")]
@@ -323,7 +319,6 @@ def test_nothing_says_the_mesh_route_does_not_exist():
     alice = col(cols, "alice")
     assert "has not answered" in stack.tip_for(snap, cols, f"gossip:{alice.key}").plain
     assert alice.at("gossip").lines[0] == stack.UNKNOWN
-    assert "has not answered" in stack.detail(alice).plain and "has not answered" in stack.detail(cols[0]).plain
 
 
 def test_a_grange_alone_on_the_tailnet_is_not_failing():
@@ -921,7 +916,6 @@ def test_without_the_tailnet_route_the_sidecars_rows_are_not_known_and_break_not
     assert c.at("tailnet").ghost and c.at("tailnet").lines[0] == stack.UNKNOWN and c.brk is None and c.verdict == "ok"
     for key in ("layer:headscale", "layer:tailnet", "head:alice", "tailnet:alice", "tailnet:me"):
         assert "GET /v1/tailnet" in stack.tip_for(snap, cols, key).plain, key
-    assert "GET /v1/tailnet has not answered" in stack.detail(c).plain
     note = stack.diagnosis(cols, snap, 400).plain
     assert "the headscale, tailnet and gossip rows, rev and counter come from GET /v1/mesh and GET /v1/tailnet" in note
     assert "which this grange has not answered" in note
@@ -996,9 +990,8 @@ def test_a_discovered_address_with_no_device_is_not_drawn_as_a_sidecar_that_cann
     head, cell = stack.tip_for(snap, cols, f"head:{c.key}").plain, stack.tip_for(snap, cols, f"tailnet:{c.key}").plain
     assert "the hint of your grange's last discovery" in head and "No device is known at this address now" in head
     assert "No device is known at this address" in cell and "handshake to show" in cell
-    for said in (head, cell, stack.detail(c).plain):
+    for said in (head, cell):
         assert "can't ask its sidecar" not in said and "the last values it gave" not in said, said
-    assert "no device is known at this address" in stack.detail(c).plain
     assert not col(cols, "alice").stale and col(cols, "alice").at("tailnet").glyph == "●"
 
 
@@ -1059,7 +1052,6 @@ def test_a_path_through_another_device_is_drawn_as_relayed():
     tip = stack.tip_for(snap, cols, f"tailnet:{c.key}").plain
     assert tip.startswith("○ tobias = relayed\nNo direct path: everything goes through another device "
                           "(100.64.0.7:41641:vni:5).") and "DERP" not in tip and "the relay '" not in tip
-    assert "peer relay · via the device at 100.64.0.7:41641:vni:5" in stack.detail(c).plain
     panel = "\n".join(t.plain for t in panels.tailnet(snap, 100, 12))
     assert "1 direct · 1 relayed" in panel and "tobias 31 ms" in panel
     assert "■ direct  ■ relayed" in panel and "max 31 ms tobias via a peer relay" in panel
@@ -1083,32 +1075,30 @@ def test_what_a_grange_that_answered_does_not_have_is_not_blamed_on_a_route():
     cols = stack.build(snap)
 
     frank = col(cols, "frank")
-    said = [stack.detail(frank).plain] + [stack.tip_for(snap, cols, f"{kind}:{frank.key}").plain
-                                           for kind in ("head", "tailnet", "gossip", "record", "farm", "verdict")]
-    assert not [text for text in said if "has not answered" in text], "both routes have answered"
-    detail = dict(frank.detail)
-    assert detail["binding"] == "none: no address is bound to this id now"
-    assert detail["gossip"] == "none: no address is known for it, so there is nobody to exchange with"
-    assert detail["tailnet"] == "no device: your sidecar lists none for it"
+    said = {kind: stack.tip_for(snap, cols, f"{kind}:{frank.key}").plain
+            for kind in ("head", "tailnet", "gossip", "record", "farm", "verdict")}
+    assert not [text for text in said.values() if "has not answered" in text], "both routes have answered"
     assert frank.at("gossip").lines[0] == ("fit", "none", "—") and frank.at("gossip").ghost
     assert frank.at("tailnet").lines[0][1] == "no device" and frank.at("tailnet").ghost
-    assert "The name is the id of a record your grange held" in said[1] and "lists no device for it" in said[1]
-    assert said[3].startswith("· frank = none\nNo address is known for this grange now")
+    assert "The name is the id of a record your grange held" in said["head"] and "lists no device for it" in said["head"]
+    assert said["tailnet"].startswith("· frank = no device\nYour sidecar lists no device for it")
+    assert said["gossip"].startswith("· frank = none\nNo address is known for this grange now")
     assert stack.LAYERS[frank.brk] == "record" and frank.verdict == "expired", "what it breaks at is unchanged"
 
     zoe = col(cols, "zoe")                               # a device the grange's next discovery has yet to find
-    assert dict(zoe.detail)["gossip"] == "none yet: your grange has not discovered this address"
     tip = stack.tip_for(snap, cols, f"gossip:{zoe.key}").plain
     assert "none yet" in tip and "has not discovered this address" in tip and "has not answered" not in tip
 
     snap = today([gone])                                 # where a route has not answered, that is still what is said
     frank = col(stack.build(snap), "frank")
-    assert dict(frank.detail)["gossip"] == dict(frank.detail)["binding"] == stack.NO_MESH
-    assert dict(frank.detail)["tailnet"] == "no device: your sidecar lists none for it"
+    cols = stack.build(snap)
+    assert "GET /v1/mesh, which your grange has not answered" in stack.tip_for(snap, cols, f"gossip:{frank.key}").plain
     assert frank.at("gossip").lines[0] == stack.UNKNOWN
     snap = today([gone], has_tailnet=False)
-    frank = col(stack.build(snap), "frank")
-    assert dict(frank.detail)["tailnet"] == stack.NO_TAILNET and frank.at("tailnet").lines[0] == stack.UNKNOWN
+    cols = stack.build(snap)
+    frank = col(cols, "frank")
+    assert frank.at("tailnet").lines[0] == stack.UNKNOWN
+    assert "GET /v1/tailnet, which it has not answered" in stack.tip_for(snap, cols, f"tailnet:{frank.key}").plain
 
 
 def test_tips_say_what_is_not_known_without_the_mesh():

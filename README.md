@@ -144,6 +144,12 @@ Under the title bar, from top to bottom:
   tag, refused by the identity check) are listed here too.
 - **The farm news**, in the rows left under the diagnosis: what each grange's farm reported,
   newest first. [Below](#the-farm-news).
+- **The raw gossip pane**, which enter opens beside the diagnosis and the farm news: what your
+  grange holds of the selected column's grange, as the gossip message it would send, in JSON.
+  First the header it puts on every message, then its digest (one entry for each grange it
+  holds a record for, the selected one's lit), then that grange's record with its agents. It
+  is the grange's answer, not something the app worked out, so it can be held against what the
+  rows above say. A key or a signature is shown by its two ends, with its length.
 - **The bar at the foot**: the [keys](#keys), each one lit beside what it does, and at the
   far end what a column's three marks mean.
 
@@ -231,7 +237,8 @@ In a narrow column a verdict is cut to fit: `t/o`, `refuse`, `503`, `gone`, `far
 |-----|--------|
 | ← → | pick a column; the farm news follows it |
 | shift+← shift+→, the wheel, the trackpad | scroll the columns when they do not all fit (yours stays pinned) |
-| enter | open or close the selected column's full values, beside the diagnosis |
+| enter | open or close the raw gossip pane for the selected column, beside the diagnosis |
+| ↑ ↓, page up, page down, the wheel over it | scroll the raw gossip pane while it is open |
 | t | order the columns by role, or by address (the order the gossip ring walks) |
 | hover | a cell's mark, what it says, and the exact numbers; on a row's name, the key to the row |
 | q | quit |
@@ -279,8 +286,9 @@ The app reads the grange's local port and nothing else.
 | `GET /v1/mesh` | each peer's **gossip** cell (last exchange, failure code, counts, its place in the ring), rev and counter, which address is bound to which id, and whether a record that went away expired or left |
 | `GET /v1/tailnet` | the **headscale** row and the **tailnet** row: what your sidecar says of itself and of each teammate's device, relayed by the grange |
 | `POST /v1/tailnet/ping` | the round trip in the tailnet row: the grange asks its sidecar for one ping when the app asks for one |
+| `GET /v1/mesh/gossip` | the **raw gossip pane**: one grange's gossip message, asked for only while the pane is open, for the selected column, once a second |
 
-The last three are newer than the others, and an agent-grange from before them answers 404.
+The last four are newer than the others, and an agent-grange from before them answers 404.
 The app then asks again once a minute, and at once when the grange restarts. Until a grange
 answers, the rows a route would fill read *not known*, and their tips say that this is why;
 they fill in the moment it answers. With such a grange the record and farm rows and the farm

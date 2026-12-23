@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: agent-grange local API
-  version: 1.2.0
-  summary: The grange's loopback API as it is today, plus the three agreed routes agent-grange-viz reads the mesh and the tailnet from.
+  version: 1.3.0
+  summary: The grange's loopback API as it is today, plus the agreed routes agent-grange-viz reads the mesh, one grange's gossip message and the tailnet from.
   license:
     name: GPL-3.0-or-later
     identifier: GPL-3.0-or-later
@@ -48,8 +48,14 @@ info:
       In `/v1/tailnet` an age includes the age of the daemon read it was built from (R5.26).
       The two exceptions are inherited from the freshness check: `freshness.last_polled` and
       the 503 body's `checked` are ISO 8601 times on the grange's own wall clock.
-    - **No protocol change.** `proto` stays 1. No new field crosses the tailnet, and no timer
-      of gossip runs differently because of the agreed routes (R5.19).
+    - **The routes change nothing of gossip.** No field crosses the tailnet because of the
+      agreed routes, and no timer of gossip runs differently (R5.19). The protocol itself has
+      moved on since they were agreed: a grange of agent-grange's `develop` speaks `proto` 2,
+      and `/v1/mesh/gossip` is described here as such a grange answers it. `/v1/mesh` and
+      `/v1/tailnet` are still described as a `proto` 1 grange answers them. What `proto` 2
+      added to those two (a `key` flag, `superuser_public_key_hash`, two more refusal counts,
+      and `online` and `tagged` for the sidecar) is in agent-grange's requirements (4.4, 5.5,
+      5.6) and not yet here.
     - **Nothing unasked.** A grange whose agreed routes are never called does nothing it
       would not do without them, apart from keeping a few counts in memory: it reads its
       sidecar no more often, and it sends no pings (R5.19).
@@ -98,7 +104,7 @@ tags:
   - name: health
     description: Freshness, mesh summary and build metadata.
   - name: mesh
-    description: Agreed. What this grange knows of the communication plane itself. Read-only.
+    description: Agreed. What this grange knows of the communication plane itself, and what it holds of one grange as a gossip message. Read-only.
   - name: tailnet
     description: Agreed. What the Tailscale sidecar reports, relayed by the grange, and one ping on demand.
 
@@ -322,6 +328,75 @@ paths:
                   $ref: '#/components/examples/MeshTeam'
                 just-started:
                   $ref: '#/components/examples/MeshJustStarted'
+        '503':
+          $ref: '#/components/responses/StaleImage'
+
+  /v1/mesh/gossip:
+    get:
+      tags: [mesh]
+      operationId: getMeshGossip
+      x-status: agreed
+      x-rule: R5.36
+      summary: What this grange holds of one grange, as the gossip message it would send.
+      description: |
+        One gossip message in the schema grange sends to grange (requirements 5.3), and
+        nothing else: the fields a message has, with the same rounding of ages, and no others.
+        It is for looking at what the protocol carries about one grange. Nothing is sent
+        because of it.
+
+        `proto`, `group`, `superuser_public_key_hash` and `from` are what this grange puts on
+        every message. `digest` is its full digest, as in a repair: one entry for every grange
+        it holds a record for, its own included. `records` holds one body, the record held
+        for `grange`, written as it would be sent: its `key` and its `agents` in full, the
+        stored `counter`, and `farm_age_s` aged to the moment of the answer. The digest and
+        the body are taken together, so the digest's entry for `grange` has the body's
+        `incarnation`, `counter`, `rev` and `farm_age_s`. `grange` may be this grange's own
+        id; the body is then its own record as it pushes it.
+
+        When no record is held for `grange` (it was never heard of, or its record expired or
+        left), the answer is still 200: `records` is empty and the digest has no entry for
+        it. `forgotten` in `/v1/mesh` says why a record is gone.
+
+        Asking changes nothing. The answer is built from memory; nothing is merged, no counter
+        and no cursor moves, no ledger counts it, and nothing is kept. It is not trimmed to
+        the caps a message on the tailnet has. Text from elsewhere is in it as it came, so a
+        reader makes it safe before drawing it (R9.16).
+
+        This is the one route beside `/v1/agents` that serves an agent's `owner`, `name` and
+        `state`. grange-viz asks it only while its raw gossip pane is open, for the column
+        selected there, about once a second.
+      parameters:
+        - name: grange
+          in: query
+          required: true
+          description: |
+            The grange id whose record is wanted: 1 to 56 lowercase letters, digits or hyphens,
+            not starting or ending with a hyphen, the rule for `GRANGE_ID`. Given twice, the
+            last counts.
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([a-z0-9-]{0,54}[a-z0-9])?$'
+      responses:
+        '200':
+          description: The message, with one body or none.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GossipMessage'
+              examples:
+                held:
+                  $ref: '#/components/examples/GossipHeld'
+                no-record:
+                  $ref: '#/components/examples/GossipNoRecord'
+        '400':
+          description: '`grange` is missing, empty, or not a grange id. The refusal does not repeat it.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                not-an-id:
+                  value: {error: 'grange must be a grange id: 1 to 56 lowercase letters, digits, or hyphens, not starting or ending with a hyphen'}
         '503':
           $ref: '#/components/responses/StaleImage'
 
@@ -919,6 +994,90 @@ components:
           type: string
           description: The error text of the last one.
 
+    DigestEntry:
+      type: array
+      x-rule: R5.10
+      description: '`[incarnation, counter, rev, farm_age_s]` for one grange id, as the sender holds it at that moment.'
+      minItems: 4
+      maxItems: 4
+      prefixItems:
+        - {type: integer, description: incarnation}
+        - {type: integer, minimum: 1, description: counter}
+        - {type: integer, minimum: 1, description: rev}
+        - {type: [number, 'null'], minimum: 0, description: 'farm_age_s; null until that grange''s farm has pushed'}
+
+    KeyEntry:
+      type: object
+      description: |
+        A grange's public key, signed (requirements 4.4). It is about 5 KB: `public_key` is
+        `ml-dsa-44:` and 1752 characters of base64, and `sig` 3228 characters.
+      required: [signed, sig]
+      properties:
+        signed:
+          type: object
+          required: [format_version, group, grange, key_serial, public_key]
+          properties:
+            format_version: {type: integer}
+            group: {type: string}
+            grange: {type: string}
+            key_serial: {type: integer}
+            public_key: {type: string}
+        sig: {type: string}
+
+    GossipRecord:
+      type: object
+      description: |
+        Everything one grange publishes about itself (requirements 4.2), as the sender would
+        write it into a message: `counter` and `farm_age_s` are the sender's stored liveness
+        for that grange, which may be later than what the origin put in.
+      required: [proto, group, grange, incarnation, counter, rev, farm_age_s, farm_stale, leaving, key, agents]
+      properties:
+        proto: {type: integer}
+        group: {type: string}
+        grange: {type: string}
+        incarnation: {type: integer}
+        counter: {type: integer, minimum: 1, description: Liveness version.}
+        rev: {type: integer, minimum: 1, description: Content version.}
+        farm_age_s: {type: [number, 'null'], minimum: 0}
+        farm_stale: {type: boolean}
+        leaving: {type: boolean}
+        key:
+          oneOf:
+            - {type: 'null'}
+            - $ref: '#/components/schemas/KeyEntry'
+        agents:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/Agent'
+
+    GossipMessage:
+      type: object
+      x-rule: R5.36
+      description: |
+        A gossip message as `/v1/mesh/gossip` answers one: the six fields a message has, in
+        this order. On the tailnet a push leaves `digest` out and a repair request has no
+        bodies; here both are always present.
+      required: [proto, group, superuser_public_key_hash, from, digest, records]
+      properties:
+        proto: {type: integer, description: The protocol version this grange speaks.}
+        group: {type: string}
+        superuser_public_key_hash:
+          type: [string, 'null']
+          description: '`sha256:` and 64 hexadecimal digits, or null when this grange has no super user key set.'
+        from: {type: string, description: This grange's id.}
+        digest:
+          type: object
+          description: One entry for every grange a record is held for, this grange included, keyed by grange id.
+          additionalProperties:
+            $ref: '#/components/schemas/DigestEntry'
+        records:
+          type: array
+          maxItems: 1
+          description: The record held for the id asked for, or nothing.
+          items:
+            $ref: '#/components/schemas/GossipRecord'
+
     Mesh:
       type: object
       x-rule: R5.20
@@ -1312,6 +1471,43 @@ components:
             $ref: '#/components/schemas/Device'
 
   examples:
+    GossipHeld:
+      summary: djp3's grange asked for alice, whose record it holds
+      value:
+        proto: 2
+        group: default
+        superuser_public_key_hash: null
+        from: djp3
+        digest:
+          djp3: [1763323200123, 418, 12, 7.2]
+          alice: [1763322000047, 535, 9, 12.0]
+          bob: [1763321990310, 541, 4, 3.1]
+        records:
+          - proto: 2
+            group: default
+            grange: alice
+            incarnation: 1763322000047
+            counter: 535
+            rev: 9
+            farm_age_s: 12.0
+            farm_stale: false
+            leaving: false
+            key: null
+            agents:
+              - {owner: alice, name: acme-web-pr-7 docs, state: idle}
+              - {owner: alice, name: acme-api-pr-31 fix tests, state: busy}
+    GossipNoRecord:
+      summary: The same grange asked for frank, whose record expired half a minute ago
+      value:
+        proto: 2
+        group: default
+        superuser_public_key_hash: null
+        from: djp3
+        digest:
+          djp3: [1763323200123, 421, 12, 9.8]
+          alice: [1763322000047, 538, 9, 14.6]
+          bob: [1763321990310, 544, 4, 5.7]
+        records: []
     MeshTeam:
       summary: A team of five as djp3 sees it; alice is as in the requirements' example, frank's lid is shut, judy runs another group, ivan restarted half a minute ago
       description: |

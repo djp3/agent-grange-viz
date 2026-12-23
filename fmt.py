@@ -1,8 +1,11 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""How numbers are written, the same everywhere."""
+"""How numbers are written, the same everywhere, and how text from elsewhere is made safe to draw."""
 from __future__ import annotations
 
+import json
+import re
+import unicodedata
 from typing import Optional
 
 
@@ -72,6 +75,53 @@ def one_id(text: str) -> str:
     return "".join("\\\\" if ch == "\\" else
                    f"\\x{ord(ch):02x}" if ch < " " or "\x7f" <= ch <= "\x9f" else
                    f"\\u{ord(ch):04x}" if ch in "\u2028\u2029" else ch for ch in str(text))
+
+
+def _u(ch: str) -> str:
+    """A character as JSON's own escape: one \\uXXXX, or two for one beyond the first plane."""
+    n = ord(ch)
+    if n < 0x10000:
+        return f"\\u{n:04x}"
+    n -= 0x10000
+    return f"\\u{0xd800 + (n >> 10):04x}\\u{0xdc00 + (n & 0x3ff):04x}"
+
+
+NOT_PLAIN = re.compile(r"[^\n\x20-\x7e]")          # what is neither printable ASCII nor a row's end
+UNSAFE = frozenset(("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"))   # controls, format marks (which can turn text
+                                                                 # round), lone surrogates, private and unassigned
+                                                                 # ones, and the two separators that end a row
+
+
+def _json_rows(value, depth: int, lead: str = "") -> list:
+    pad = " " * depth
+    if isinstance(value, dict) and value:
+        rows, last = [f"{pad}{lead}{{"], len(value) - 1
+        for at, (key, member) in enumerate(value.items()):
+            sub = _json_rows(member, depth + 1, json.dumps(str(key), ensure_ascii=False) + ": ")
+            sub[-1] += "" if at == last else ","
+            rows += sub
+        return rows + [pad + "}"]
+    if isinstance(value, list) and any(isinstance(member, (dict, list)) for member in value):
+        rows, last = [f"{pad}{lead}["], len(value) - 1
+        for at, member in enumerate(value):
+            sub = _json_rows(member, depth + 1)
+            sub[-1] += "" if at == last else ","
+            rows += sub
+        return rows + [pad + "]"]
+    return [pad + lead + json.dumps(value, ensure_ascii=False)]
+
+
+def json_text(value) -> str:
+    """A JSON value written out to be read, and safe to draw. An object has one member to a row,
+    in the order it came. A list of plain values, such as an entry of a gossip digest, stays on
+    one row. Each level is indented by one space, for a narrow pane.
+
+    It is JSON still, and says what it was given: every character that a terminal would obey or
+    that would not draw as itself (a control character, a mark that turns the text round, half a
+    surrogate pair) is written as its \\u escape, which JSON reads as that same character.
+    Nothing is left out and nothing is replaced, unlike `one_line`."""
+    text = "\n".join(_json_rows(value, 0))
+    return NOT_PLAIN.sub(lambda m: _u(m.group()) if unicodedata.category(m.group()) in UNSAFE else m.group(), text)
 
 
 def fit(width: int, *variants: str) -> str:
