@@ -1166,6 +1166,9 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
                 if g.last_fail_age is not None:    # a refusal's own words; a request with no answer has
                     said = f" ({g.last_note})" if g.last_status is not None and g.last_note else ""    # them in `why`
                     line((f"Last failure {age(g.last_fail_age)} ago: {why}{said} · {fails}", INK2))
+            elif sum(g.sent.values()):                 # sent, and neither an answer nor a failure is on record
+                means(("○ ", MUTED), "no result yet", "Your grange has sent to it, and nothing has come of it yet: "
+                                                      "no answer, and no failure.")
             else:
                 means(("○ ", MUTED), "never tried", "Your grange has sent it nothing yet.")
             if p.bound is False:

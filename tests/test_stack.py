@@ -604,6 +604,11 @@ def test_the_gossip_rows_tips_give_the_cells_mark_then_the_ledger():
         down.gossip.last_note = good.gossip.last_note = note
         assert tip("bob")[0][0] == f"✗ bob = failing: {said}, 2m16 ago", note
         assert tip("alice")[0][1] == f"Last failure 26m28 ago: {said} · 33140 failures in all", note
+    untried.gossip.sent = {"push": 3, "repair": 0, "probe": 0}       # sent, and no result on record: not "nothing"
+    rows = tip("dave")[0]
+    assert rows[:2] == ["○ dave = no result yet", "Your grange has sent to it, and nothing has come of it yet: no answer, "
+                                                  "and no failure."] and "Sent ↑      probe 0 · push 3 · repair 0" in rows
+    untried.gossip.sent = {}
     assert tip("dave")[0][:3] == ["○ dave = never tried", "Your grange has sent it nothing yet.",
                                   "No exchange has yet named who answers at this address."]
     assert tip("zoe") == (["· zoe = none yet", "Your grange has not discovered this address. It looks at its sidecar's "
