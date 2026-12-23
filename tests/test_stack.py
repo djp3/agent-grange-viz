@@ -441,7 +441,9 @@ def test_a_grange_with_nobody_to_gossip_with_is_not_told_to_fix_itself():
                   gossip=Gossip(role="outside", failed=True, last_fail_age=5.0, last_note="timeout", fails=9))
     last_known = Peer(key="xx", name="xx", address="100.64.0.7:7789", bound=False, tailnet=Tailnet(online=False, stale=True),
                       gossip=Gossip(role="outside", failed=True, last_fail_age=5.0, last_note="timeout", fails=9))
-    for other in (online, unsaid, last_known):
+    hinted = Peer(key="ww", name="ww", address="100.64.0.6:7789", bound=False, tailnet=Tailnet(online=False, hint_only=True),
+                  gossip=Gossip(role="outside", failed=True, last_fail_age=5.0, last_note="timeout", fails=9))
+    for other in (online, unsaid, last_known, hinted):    # hinted: no device is listed there; discovery's last word only
         col_, tip, said = mine([off("aa"), old("bbb"), other])
         assert (col_.verdict, col_.vtone) == ("fix me", "you"), other.name
         assert tip.plain.startswith("✗ you = no good exchange yet") and "your grange has not gossiped in a while" in said

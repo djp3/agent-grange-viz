@@ -128,7 +128,9 @@ def other_proto(snap: Snapshot, g) -> Optional[tuple]:
 def nobody_to_gossip_with(snap: Snapshot) -> Optional[tuple]:
     """(offline, older, newer): how many teammates' granges are out of reach, and which way, when
     there are some and not one of them can be exchanged with now. Offline is headscale's word of
-    the device, as of now. Older and newer are the version its grange speaks against yours
+    the device, as of now: not what it last said, and not the hint of the grange's last
+    discovery for an address the sidecar lists no device at. Older and newer are the version
+    its grange speaks against yours
     (other_proto). None when no address is known at all, or when any is left that could answer:
     a grange that then hears from nobody may be at fault itself."""
     offline = older = newer = 0
@@ -138,7 +140,7 @@ def nobody_to_gossip_with(snap: Snapshot) -> Optional[tuple]:
         other, tn = other_proto(snap, p.gossip), p.tailnet
         if other is not None:
             older, newer = older + (other[0] < other[1]), newer + (other[0] > other[1])
-        elif tn is not None and tn.online is False and not tn.stale:
+        elif tn is not None and tn.online is False and not tn.stale and not tn.hint_only:
             offline += 1
         else:
             return None
