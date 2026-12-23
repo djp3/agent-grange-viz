@@ -42,12 +42,16 @@ MEMBER = re.compile(r'( *)("(?:[^"\\]|\\.)*")(: )(.*)\Z', re.S)
 
 def wanted(snap: Snapshot, col) -> Optional[str]:
     """The grange id to ask about for a column, or None when there is none to ask with: no
-    column, or an address that no exchange has named yet."""
+    column, or an address that no exchange has named. A column's name is a grange id when an
+    exchange bound it to the address, and when it is the id of a record that is held or was.
+    It is only a guess from the device's hostname otherwise, and that is not asked with."""
     if col is None:
         return None
     if col.key == "me":
         return snap.me.gid or None
-    return col.name if col.bound is not False and col.name else None
+    p = col.peer
+    known = col.bound is True or (col.bound is None and p is not None and (p.record is not None or p.gone is not None))
+    return col.name if known and col.name else None
 
 
 def _short(row: str) -> tuple:

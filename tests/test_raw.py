@@ -13,7 +13,7 @@ import stack
 import theme
 from demo import DemoSource, message as made_up
 from fmt import json_text
-from model import Peer, Raw, Tailnet
+from model import Gone, Peer, Raw, Tailnet
 from standins import healthy, message, not_running, today
 
 ANSWERS = pathlib.Path(__file__).parent / "answers"      # what a real grange served
@@ -135,14 +135,26 @@ def test_an_answer_that_is_no_longer_fresh_says_how_old_it_is():
 
 
 def test_which_grange_a_column_asks_about():
-    bound, held = healthy("alice", bound=True), Peer(key="frank", name="frank")
+    bound, gone = healthy("alice", bound=True), Peer(key="frank", name="frank", gone=Gone("expired", 19.0, 581.0))
     unbound = Peer(key="100.64.0.20:7789", name="zoe", address="100.64.0.20:7789", bound=False)
-    snap = today([bound, held, unbound], has_mesh=True)
+    snap = today([bound, gone, unbound], has_mesh=True)
     snap.me.gid = "djp3"
     cols = {c.name: c for c in stack.build(snap)}
     assert raw.wanted(snap, cols["you"]) == "djp3" and raw.wanted(snap, cols["alice"]) == "alice"
     assert raw.wanted(snap, cols["frank"]) == "frank", "an id whose record is gone can still be asked about"
     assert raw.wanted(snap, cols["zoe"]) is None and raw.wanted(snap, None) is None
+
+    # A grange older than GET /v1/mesh says nothing of bindings. A column is then named by the id of
+    # its record, or only by a guess from its device's hostname. The guess is no id to ask with.
+    held = healthy("erin")                                               # a record from GET /v1/agents: its id is real
+    guessed = Peer(key="100.64.0.30:7789", name="carol", address="100.64.0.30:7789", hostname="grange-carol",
+                   tailnet=Tailnet(online=True, path="direct"))
+    old = today([held, guessed, gone])
+    cols = {c.name: c for c in stack.build(old)}
+    assert (cols["erin"].bound, cols["carol"].bound) == (None, None)
+    assert raw.wanted(old, cols["erin"]) == "erin" and raw.wanted(old, cols["frank"]) == "frank"
+    assert raw.wanted(old, cols["carol"]) is None
+    assert "No grange id is bound to this address yet" in raw.draw(old, cols["carol"], 54).plain
 
 
 # ---- what a real grange answered, and what the demo makes up -----------------------------------------
