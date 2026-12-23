@@ -1363,6 +1363,24 @@ def test_a_grange_without_the_gossip_route_is_asked_again_in_a_minute_and_at_onc
     assert src.poll_gossip() and src.snapshot().raw.state == "ok", "a grange that restarted is asked at once"
 
 
+def test_a_restarted_granges_pane_does_not_show_the_message_of_the_one_before(grange):
+    """The grange restarts with a column watched. What the old process answered is not the new
+    one's: the pane goes back to asking until the new one has answered."""
+    grange.gossip = {"alice": message("djp3", "alice", djp3=[1000, 5, 2, 7.2], alice=[2000, 9, 3, 4.0])}
+    src, _clock = source(grange)
+    src.poll_api()
+    src.watch("alice")
+    assert src.poll_gossip() and src.snapshot().raw.state == "ok"
+    grange.set_granges([entry("alice")])                                  # the board moves on, as a running one's does
+    assert src.poll_api() and src.snapshot().raw.state == "ok"
+    grange.gossip = {"alice": message("djp3", "alice", djp3=[5000, 1, 1, None], alice=[2000, 1, 3, 0.2])}
+    grange.restart(incarnation=5000)
+    assert src.poll_api()
+    raw = src.snapshot().raw
+    assert (raw.gid, raw.state, raw.text) == ("alice", "asking", ""), "not the old grange's answer under the new one's Stack"
+    assert src.poll_gossip() and '"djp3": [5000, 1, 1, null]' in src.snapshot().raw.text
+
+
 def test_no_gossip_message_is_asked_for_or_shown_while_the_grange_refuses_or_is_gone(grange):
     grange.gossip = {"alice": message("djp3", "alice", djp3=[1000, 5, 2, 7.2], alice=[2000, 9, 3, 4.0])}
     src, _clock = source(grange)

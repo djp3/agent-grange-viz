@@ -349,6 +349,7 @@ class LiveSource:
                 self._farms.forget()                 # nor did its agents end
                 self._mesh_due = self._tailnet_due = now     # and it may serve routes the old one had not
                 self._epoch += 1
+                self._raw = None                             # nor is the old one's gossip message this one's
             me = body.get("grange")
             before = set(self._held)
             present = {}
