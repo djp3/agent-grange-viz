@@ -2,51 +2,59 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
 The live source: Snapshots of a real grange, read from its local API on 127.0.0.1:<port> and
-from nowhere else (grangeapi.py).
+from nowhere else (grangeapi.py). The grange is one of agent-grange 1.2.0, which speaks
+`proto` 3; no older shape is read.
 
   GET /v1/agents, /health, /version   the board, the summary, the build
-  GET /v1/mesh                        what the grange knows itself: each discovered address, how
-                                      its exchanges went, the record held for it, what was
-                                      forgotten and what was refused
+  GET /v1/mesh                        what the grange knows itself of one group: each discovered
+                                      address, how its exchanges went, the entry held for it, the
+                                      lead agents it remembers a key for, what was forgotten and
+                                      what was refused
   GET /v1/tailnet                     what its Tailscale sidecar reports, relayed: the sidecar's
                                       state, its bytes by path, each grange device and its path
   POST /v1/tailnet/ping               one ping to one device, which the grange asks its sidecar for
+  GET /v1/mesh/gossip                 one lead agent's gossip message, while a pane shows it
 
 The sidecar is reached through the grange and no other way. Nothing is asked of Docker.
 
-A grange older than the last three routes answers 404 to them. Each is then asked again once a
-minute, and at once when the grange restarts, and what it would have said is None in the
-Snapshot: "not known". With both, a column is an address of /v1/mesh joined to its device in
-/v1/tailnet by `address`, the same string in each; a device the grange has not discovered yet
-gets a column of its own. Without /v1/mesh a column is a record of /v1/agents, keyed by grange
-id, joined to a device (when /v1/tailnet lists any) by the hostname grange-<id>, which is a
-hint of the id (R6.19).
+A grange may carry several groups, each a mesh of its own (R5.39). The board lists every one,
+and a Snapshot is of one: the one chosen (`choose`), or the first by name. /v1/mesh is asked
+for that group by name.
+
+A column is an address of /v1/mesh joined to its device in /v1/tailnet by `address`, the same
+string in each; a device the grange has not discovered yet gets a column of its own. A grange
+that answers 404 to one of those routes is asked again once a minute, and at once when it
+restarts, and what it would have said is None in the Snapshot: "not known". Without /v1/mesh
+the columns are the sidecar's devices alone.
 
 How it reads:
 
   • /v1/agents is long-polled on the cursor with a wait of one second, not thirty: a change
-    answers at once, and the ages are fresh every second. A longer wait would not do, because
-    heartbeats refresh seen_age_s without moving the cursor (R5.6);
+    answers at once, and a statement signed again with the same agents, which moves no cursor
+    (R5.6), is seen within the second;
   • /health every 2 s; /version once and again after the grange restarts; /v1/mesh with them;
   • /v1/tailnet every 2 s, on a thread of its own: the grange may wait up to two seconds on its
     sidecar before it answers (R5.26), and that must not hold up the board;
   • one ping a second, to the online devices in turn. A grange pings nobody unless asked
     (R5.27), so the round trips on the screen are there because this viewer is open.
 
-What it works out for itself, having no history to ask for: without /v1/mesh, a record that
-disappears is "expired" when it was last seen close to the 60 s limit and "left" otherwise; one
-that comes back is a "readmit", a first appearance a "join". A path that changes between direct
-and relayed, and a sidecar that changes state, are events too. Events are kept five minutes.
-The newest ping that brought a pong is remembered here as well, whether this viewer asked for
-it or read it in what the grange had kept: the grange keeps only the last ping, answered or
-not.
+What it works out for itself, having no history to ask for: a grange that comes onto this
+grange's list of the group, or goes off it, between one answer of /v1/mesh and the next; a
+path that changes between direct and relayed; a sidecar that changes state. Those are events,
+kept five minutes. The newest ping that brought a pong is remembered here as well, whether
+this viewer asked for it or read it in what the grange had kept: the grange keeps only the
+last ping, answered or not.
 
-The farm news is worked out the same way. Every answer of /v1/agents is the whole board, each
-grange's agents by name and state, so one answer is compared with the next (farms.py): an
-agent that started, one that ended, one whose state changed, a grange that came onto the
-board or went off it. Only what changed while this source was reading is known. A grange that
-has just started lists its farm with no agents and no farm age until the farm next pushes:
-that farm has not reported, which is not the same as having nobody, and is handed on as None.
+What the lead agents say is worked out the same way. Every answer of /v1/agents is the whole
+board, each lead agent's agents by name and state, so one answer is compared with the next
+(board.py): an agent that started, one that ended, one whose state changed, a lead agent that
+came onto the board or went off it. Only what changed while this source was reading is known.
+
+A statement expires at a time its lead agent signed, in milliseconds since 1970 (R4.20). How
+long it has left is that time held against this Mac's clock, which is the clock the grange
+beside it goes by. What that is measured against is learned by watching: how long a statement
+had left when it was first seen here. A lead agent signs again long before its statement
+expires, so that is the statement's whole term from the second one seen onwards.
 
 snapshot() only reads what the threads cached and works every age out as of now, so ages tick
 between reads. When nothing answers, the last picture is kept and its ages stop where they
@@ -54,8 +62,8 @@ were: the view freezes and dims it.
 
 When the image is out of date, every route answers 503 and the grange gossips with nobody
 (R5.16). That is an answer, so the grange is reachable; but nothing keeps up what it said
-before, and a record whose age stands still reads as live. So the Snapshot then holds none of
-it, whichever route it came from: no record, no farm, no agent, no gossip, no count, no
+before, and a report whose age stands still reads as live. So the Snapshot then holds none of
+it, whichever route it came from: no report, no lead agent, no agent, no gossip, no count, no
 device. It holds that the image is stale and for how long.
 
 Words that were typed on another machine (a sidecar's hostname, what a refusal said) are one
@@ -73,15 +81,18 @@ import time
 from collections import deque
 from typing import Callable, Optional
 
-from farms import Watch
+from board import Watch
 from fmt import one_line
 from grangeapi import ApiError, GrangeApi, Unreachable
-from model import (DEFAULT_PORT, EXPIRE_S, FORGET_S, GOSSIP_PORT, ROLES, SIDECAR_STATES, Agent, Event, Gone, Gossip,
-                   Me, Peer, Raw, Record, Sidecar, Snapshot, Tailnet)
+from model import (DEFAULT_PORT, EXPIRE_S, FORGET_S, GOSSIP_PORT, PROTO, ROLES, SIDECAR_STATES, Agent, Event, Gone,
+                   Gossip, Lead, Me, Peer, Raw, Report, Sidecar, Snapshot, Tailnet)
 
 EVENTS_S = 300.0                         # how long an event is kept
 BACK_S = 60.0                            # how long a return counts as "lately"
-EXPIRED_NEAR = EXPIRE_S - 15.0           # a record last seen this old that disappears: expired
+EXPIRY_SLACK_S = 5.0                     # a statement that left the board this close to its time expired
+ADMITTED = {"first": "join", "restart": "restart", "readmit": "readmit"}     # how an entry came to be held
+                                                                             # (R5.23), as an event's kind
+CAME = {"join": "its first report", "restart": "it restarted", "readmit": "heard from again"}
 PATH_SETTLE_S = 30.0                     # a sidecar this new to its state is still finding its direct paths
 STATUS_OLD_S = 10.0                      # a daemon status the grange read this long ago is no picture of now:
                                          # while it is asked, a grange reads its sidecar every two seconds
@@ -90,8 +101,9 @@ PROTO_SAID = re.compile(r"proto (\d+), this grange speaks (\d+)")     # a 409's 
                                                                     # was sent, then the refuser's own
 REFUSAL_FRESH_S = 90.0                   # a refusal of theirs this recent says what they speak now: a grange on
                                          # another version is refused again at every probe, each 30 s
-GRANGE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,54}[a-z0-9])?\Z")    # the rule for GRANGE_ID: a grange holds no
-                                                                     # record under any other, and answers 400
+GRANGE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,54}[a-z0-9])?\Z")    # the rule for GRANGE_ID, which a lead agent
+                                                                     # id follows too: a grange remembers no
+                                                                     # key under any other, and answers 400
 SIDECAR_SAYS = {"ok": "the sidecar is fine again",
                 "no-control": "tailscaled can't reach the coordination server",
                 "logged-out": "tailscaled is logged out",
@@ -106,6 +118,35 @@ def _name_of(hostname: str) -> str:
 def _plus(value, extra: float):
     """An age that has grown `extra` seconds since it was read; None stays None."""
     return None if value is None else float(value) + max(0.0, extra)
+
+
+class Said:
+    """One lead agent on the board: the statement the grange holds of it (GET /v1/agents)."""
+    __slots__ = ("key_serial", "statement_serial", "expires_at", "agents")
+
+    def __init__(self, lead: dict):
+        self.key_serial = lead.get("key_serial")
+        self.statement_serial = lead.get("statement_serial")
+        at = lead.get("expires_at")
+        self.expires_at = at if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+        # A name, a state and an account are words typed on somebody else's Mac, and they are
+        # drawn on this one's terminal. Each is made one line with no control character in it
+        # here, where it comes in, so no row is broken in two and no escape sequence reaches
+        # the terminal.
+        self.agents = tuple(Agent(one_line(a.get("agent_name") or "") or "?", one_line(a.get("state") or "") or "?",
+                                  one_line(a.get("github_account") or ""))
+                            for a in lead.get("agents") or () if isinstance(a, dict))
+
+
+def boards(picture: dict) -> dict:
+    """group -> {lead agent id -> Said}, for every group a /v1/agents answer lists, in its order."""
+    out: dict = {}
+    for g in picture.get("groups") or ():
+        if not isinstance(g, dict) or not g.get("name"):
+            continue
+        out[g["name"]] = {la["lead_agent"]: Said(la) for la in g.get("lead_agents") or ()
+                          if isinstance(la, dict) and la.get("lead_agent")}
+    return out
 
 
 def path_of(device: dict) -> Optional[str]:
@@ -124,12 +165,14 @@ class LiveSource:
     def __init__(self, port: int = DEFAULT_PORT, *, host: str = "127.0.0.1", agents_wait: float = 1.0,
                  health_every: float = 2.0, probe_every: float = 60.0, tailnet_every: float = 2.0,
                  ping_every: float = 1.0, gossip_every: float = 1.0,
-                 clock: Callable[[], float] = time.monotonic, api: Optional[GrangeApi] = None):
+                 clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
+                 api: Optional[GrangeApi] = None):
         self.port = port
         self.api = api or GrangeApi(port, host)
         self.agents_wait, self.health_every, self.probe_every = agents_wait, health_every, probe_every
         self.tailnet_every, self.ping_every, self.gossip_every = tailnet_every, ping_every, gossip_every
         self._clock = clock
+        self._wall = wall                            # this Mac's clock: what a statement's expiry is held against
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._threads: list = []
@@ -142,6 +185,8 @@ class LiveSource:
         self._frozen_at: Optional[float] = None      # since when the picture is not being refreshed
         self._picture: Optional[dict] = None
         self._picture_at = now
+        self._boards: dict = {}                      # group -> {lead agent id -> Said}, of that picture
+        self._group_wanted: Optional[str] = None     # the group chosen; None: the first by name
         self._cursor: Optional[int] = None
         self._incarnation: Optional[int] = None
         self._health: Optional[dict] = None
@@ -152,7 +197,8 @@ class LiveSource:
         self._stale_at: Optional[float] = None       # since when, as far as this source saw
         self._mesh: Optional[dict] = None
         self._mesh_at = now
-        self._mesh_due = now                         # when a grange without the route is asked again
+        self._mesh_due = now                         # when a grange that answered 404 is asked again
+        self._mesh_asked: Optional[str] = None       # the group it was last asked for
         self._has_mesh = False
         self._api_note = ""
         # the sidecar, as the grange relays it
@@ -167,21 +213,22 @@ class LiveSource:
         self._epoch = 0                              # moves when the grange restarts, goes stale or runs again:
                                                      # an answer asked for before that is not the grange's of now
         self._paths: dict = {}                       # address -> the path last seen in use
-        # one grange's gossip message, for as long as a pane shows it
-        self._watched: Optional[str] = None          # whose, by grange id
-        self._raw: Optional[tuple] = None            # (gid, state, text, at, note): model.Raw, with when
+        # one lead agent's gossip message, for as long as a pane shows it
+        self._watched: Optional[str] = None          # whose, by lead agent id
+        self._raw: Optional[tuple] = None            # (lead, state, text, at, note): model.Raw, with when
         self._gossip_due = now                       # when a grange without the route is asked again,
         self._gossip_epoch = -1                      # and the epoch that wait belongs to
         self._wake = threading.Event()               # another id to watch is asked about at once
         # what it works out for itself
-        self._held: dict = {}                        # id -> since when its record is on the board
-        self._seen: dict = {}                        # id -> (seen_age_s, at): the last reading
-        self._gone: dict = {}                        # id -> (kind, at)
-        self._back: dict = {}                        # id -> (kind, at)
-        self._known: set = set()                     # every id ever on the board
+        self._listed: Optional[dict] = None          # id -> incarnation, for every id an entry was held for at
+        self._listed_group: Optional[str] = None     # the last /v1/mesh answer, and the group that answer was
+                                                     # of; None: none yet
         self._events: deque = deque()                # (at, kind, peer, ok, status, note)
         self._baseline_until = now                   # appearances before this are not news
-        self._farms = Watch()                        # what the farms say, one answer against the next
+        self._watches: dict = {}                     # group -> board.Watch: what its lead agents say, one
+                                                     # answer against the next
+        self._terms: dict = {}                       # (group, lead agent id) -> (key serial, statement serial,
+                                                     # how long that statement had left when first seen)
 
     # ------------------------------------------------------------------ model.Source
     def start(self) -> None:
@@ -199,15 +246,37 @@ class LiveSource:
         self._wake.set()
         self._threads = []
 
-    def watch(self, gid: Optional[str]) -> None:
-        """Whose gossip message `Snapshot.raw` is to be, or None for nobody's. It is asked for once
-        a second for as long as it is watched, which is while the pane that shows it is open, and
-        never otherwise."""
+    def watch(self, lead: Optional[str]) -> None:
+        """Whose gossip message `Snapshot.raw` is to be, by lead agent id, or None for nobody's. It
+        is asked for once a second for as long as it is watched, which is while the pane that
+        shows it is open, and never otherwise."""
         with self._lock:
-            if gid == self._watched:
+            if lead == self._watched:
                 return
-            self._watched, self._raw = gid, None
+            self._watched, self._raw = lead, None
         self._wake.set()
+
+    def choose(self, group: Optional[str]) -> None:
+        """Which of the grange's groups the Snapshots are to be of; None for the first by name.
+        A group the grange does not carry is as good as None."""
+        with self._lock:
+            if group == self._group_wanted:
+                return
+            self._group_wanted, self._raw = group, None
+            self._mesh_due = self._clock()           # its mesh is asked for at the next round
+        self._wake.set()
+
+    def _carried(self) -> list:
+        """The groups this grange carries, in the board's order, which is by name (R5.5)."""
+        return list(self._boards)
+
+    def _group(self) -> Optional[str]:
+        """The group the Snapshots are of: the one chosen while the grange carries it, else its
+        first. None while no board has said which it carries."""
+        carried = self._carried()
+        if self._group_wanted in carried:
+            return self._group_wanted
+        return carried[0] if carried else None
 
     # ------------------------------------------------------------------ the threads
     def _api_loop(self) -> None:
@@ -272,12 +341,16 @@ class LiveSource:
                 if not version.stale:
                     with self._lock:
                         self._version = version.body
-            if self._has_mesh or now >= self._mesh_due:
-                mesh = self.api.mesh()
+            with self._lock:
+                group = self._group()
+                due = self._has_mesh or now >= self._mesh_due or group != self._mesh_asked
+            if due:
+                mesh = self.api.mesh(group)
                 with self._lock:
-                    self._has_mesh = mesh is not None and not mesh.stale
+                    self._mesh_asked = group
+                    self._has_mesh = mesh is not None and not mesh.stale and isinstance(mesh.body, dict)
                     if self._has_mesh:
-                        self._mesh, self._mesh_at = mesh.body, self._clock()
+                        self._on_mesh(mesh.body, group, self._clock())
                     else:                            # it answered, and does not serve this: in a minute, then.
                         self._mesh_due = now + self.probe_every      # Nothing answering is no such word
         except Unreachable:
@@ -327,7 +400,7 @@ class LiveSource:
     def _on_picture(self, body: dict) -> bool:
         """Take a /v1/agents answer; True when the grange behind it has restarted."""
         with self._lock:
-            now = self._clock()
+            now, wall = self._clock(), self._wall()
             first = self._picture is None
             self._reachable, self._ever, self._lost_at = True, True, None
             if self._stale is not None:              # it runs again: ask what it serves now
@@ -343,60 +416,63 @@ class LiveSource:
             if restarted:
                 self._event(now, "restart", body.get("grange", ""), True, None,
                             "this grange restarted: new incarnation, cursor from 1")
-                self._baseline_until = now + 5.0     # the board refilling is not news,
-                self._held.clear()                   # and what the old board held did not "leave"
-                self._seen.clear()
-                self._farms.forget()                 # nor did its agents end
+                self._baseline_until = now + 5.0     # the list and the board refilling are not news,
+                self._listed = None                  # and who was on the old list did not "leave"
+                for watch in self._watches.values():
+                    watch.forget()                   # nor did any lead agent go off the board
                 self._mesh_due = self._tailnet_due = now     # and it may serve routes the old one had not
                 self._epoch += 1
                 self._raw = None                             # nor is the old one's gossip message this one's
-            me = body.get("grange")
-            before = set(self._held)
-            present = {}
-            for g in body.get("granges") or ():
-                if g.get("grange") != me:
-                    present[g.get("grange")] = g
             quiet = first or now < self._baseline_until
-            why = {}                                 # for the farm news: how a grange came or went
-            for gid in sorted(present.keys() - before):
-                self._held[gid] = now
-                why[gid] = "back on the board" if gid in self._known else "first record"
-                if not quiet:
-                    kind = "readmit" if gid in self._known else "join"
-                    self._back[gid] = (kind, now)
-                    self._event(now, kind, gid, True, None, "back on the board" if kind == "readmit"
-                                else "first record")
-                self._gone.pop(gid, None)
-                self._known.add(gid)
-            for gid in sorted(before - present.keys()):
-                seen_age, at = self._seen.get(gid, (0.0, now))
-                kind = "expired" if seen_age + (now - at) >= EXPIRED_NEAR else "left"
-                why[gid] = kind
-                self._gone[gid] = (kind, now)
-                self._held.pop(gid, None)
-                self._back.pop(gid, None)
-                self._event(now, "expire" if kind == "expired" else "leave", gid, False, None,
-                            f"seen {seen_age + (now - at):.0f}s ago" if kind == "expired" else "its record was withdrawn")
-            for gid, g in present.items():
-                self._seen[gid] = (float(g.get("seen_age_s") or 0.0), now)
-            self._farms.take({g.get("grange"): self._reported(g) for g in body.get("granges") or ()
-                              if g.get("grange")}, now, quiet=quiet, why=why)
-            self._picture, self._picture_at = body, now
+            said = boards(body)
+            for group, leads in said.items():
+                # A statement leaves the board when it expires, or when a newer key for its lead
+                # agent is taken (R5.6). Which it was is told by the time it had left.
+                why = {}
+                for lead, was in self._boards.get(group, {}).items():
+                    if lead not in leads and was.expires_at is not None:
+                        expired = was.expires_at / 1000.0 <= wall + EXPIRY_SLACK_S
+                        why[lead] = "its statement expired" if expired else "its key was replaced"
+                self._watches.setdefault(group, Watch()).take({lead: s.agents for lead, s in leads.items()}, now,
+                                                              quiet=quiet, why=why)
+                for lead, s in leads.items():        # what each statement's time left is measured against
+                    if s.expires_at is None:
+                        continue
+                    left, known = s.expires_at / 1000.0 - wall, self._terms.get((group, lead))
+                    if known is None or known[:2] != (s.key_serial, s.statement_serial) or left > known[2]:
+                        self._terms[(group, lead)] = (s.key_serial, s.statement_serial, left)
+            for key in [k for k in self._terms if k[1] not in said.get(k[0], ())]:
+                del self._terms[key]
+            for group in [g for g in self._watches if g not in said]:     # a group it no longer carries
+                del self._watches[group]
+            self._picture, self._picture_at, self._boards = body, now, said
             self._cursor, self._incarnation = cursor, incarnation
             return restarted
 
-    @staticmethod
-    def _reported(g: dict) -> Optional[list]:
-        """A grange's agents as its farm last reported them; None while its farm never has
-        (no farm age): the list is empty then because nothing is known, not because nobody is there.
-
-        A name and a state are words typed on somebody else's Mac, and they are drawn on this
-        one's terminal. Each is made one line with no control character in it here, where it
-        comes in, so no row is broken in two and no escape sequence reaches the terminal."""
-        if g.get("farm_age_s") is None:
-            return None
-        return [Agent(one_line(a.get("name") or "") or "?", one_line(a.get("state") or "") or "?")
-                for a in g.get("agents") or () if isinstance(a, dict)]
+    def _on_mesh(self, body: dict, group: Optional[str], now: float) -> None:
+        """Take a /v1/mesh answer, with the lock held: which granges came onto this grange's list
+        of the group since the last answer, which went off it, and which started again while
+        still on it. The grange says how each came (R5.23), and why each went (R5.24). One that
+        went and that the grange does not remember went with its address: its device is no
+        longer listed, and whether it left or expired is not said."""
+        listed = {p["id"]: p["entry"] for p in body.get("peers") or ()
+                  if isinstance(p, dict) and p.get("id") and isinstance(p.get("entry"), dict)}
+        before = self._listed if self._listed_group == group else None
+        if before is not None and now >= self._baseline_until:
+            went = {f.get("id"): f.get("why") for f in body.get("forgotten") or () if isinstance(f, dict)}
+            for gid in sorted(listed.keys() - before.keys()):
+                kind = ADMITTED.get(listed[gid].get("admitted"), "join")
+                self._event(now, kind, gid, True, None, CAME[kind])
+            for gid in sorted(listed.keys() & before.keys()):        # still on the list, and another life of it
+                if listed[gid].get("admitted") == "restart" and listed[gid].get("incarnation") != before[gid]:
+                    self._event(now, "restart", gid, True, None, CAME["restart"])
+            for gid in sorted(before.keys() - listed.keys()):
+                kind = {"left": "leave", "expired": "expire"}.get(went.get(gid), "gone")
+                self._event(now, kind, gid, False, None,
+                            {"leave": "it said it was leaving", "expire": f"no report for {EXPIRE_S:.0f} s",
+                             "gone": "its device is no longer listed"}[kind])
+        self._listed, self._listed_group = {gid: entry.get("incarnation") for gid, entry in listed.items()}, group
+        self._mesh, self._mesh_at = body, now
 
     # ------------------------------------------------------------------ one round of the sidecar
     def poll_tailnet(self) -> bool:
@@ -490,37 +566,38 @@ class LiveSource:
     # ------------------------------------------------------------------ events
     # ------------------------------------------------------------------ one grange's gossip message
     def poll_gossip(self) -> bool:
-        """One GET /v1/mesh/gossip for the grange that is watched. False when nothing was asked:
-        nobody is watched, the grange is not answering or not running (the round of the grange
-        says so), or it has not the route and its minute is not up."""
+        """One GET /v1/mesh/gossip for the lead agent that is watched. False when nothing was
+        asked: nobody is watched, the grange is not answering or not running (the round of the
+        grange says so), or it answered 404 and its minute is not up."""
         now = self._clock()
         with self._lock:
-            gid, epoch = self._watched, self._epoch
-            if not gid or not self._reachable or self._stale is not None:
+            lead, epoch, group = self._watched, self._epoch, self._group()
+            if not lead or not self._reachable or self._stale is not None:
                 return False
             if self._gossip_epoch == epoch and now < self._gossip_due:
                 return False
-        if not GRANGE_ID.match(gid):
-            self._keep(gid, epoch, "refused", note="it is not a grange id")
+        if not GRANGE_ID.match(lead):
+            self._keep(lead, epoch, group, "refused", note="it is not a lead agent id")
             return False
         try:
-            reply = self.api.gossip(gid)
+            reply = self.api.gossip(lead, group)
         except Unreachable:
             return False
         except ApiError as e:
-            return self._keep(gid, epoch, "refused", note=f"{e.status}: {e.message}"[:160])
+            return self._keep(lead, epoch, group, "refused", note=f"{e.status}: {e.message}"[:160])
         if reply is None:
-            return self._keep(gid, epoch, "no-route")
+            return self._keep(lead, epoch, group, "no-route")
         if reply.stale:
             return False
-        return self._keep(gid, epoch, "ok", text=reply.body)
+        return self._keep(lead, epoch, group, "ok", text=reply.body)
 
-    def _keep(self, gid: str, epoch: int, state: str, text: str = "", note: str = "") -> bool:
+    def _keep(self, lead: str, epoch: int, group: Optional[str], state: str, text: str = "", note: str = "") -> bool:
         with self._lock:
-            if gid != self._watched or epoch != self._epoch:
-                return False                         # another column is selected by now, or the grange has
-            now = self._clock()                      # restarted, gone stale or come back: not an answer of now
-            self._raw = (gid, state, text, now, note)
+            if lead != self._watched or epoch != self._epoch or group != self._group():
+                return False                         # another is selected by now, or another group is shown, or
+            now = self._clock()                      # the grange has restarted, gone stale or come back: not an
+                                                     # answer of now
+            self._raw = (lead, state, text, now, note)
             if state == "no-route":                  # asked again in a minute, and at once if it restarts
                 self._gossip_due, self._gossip_epoch = now + self.probe_every, epoch
         return True
@@ -539,22 +616,24 @@ class LiveSource:
             snap.ever_reached = self._ever
             snap.unreachable_for = None if self._reachable or self._lost_at is None else now - self._lost_at
             stale = self._stale is not None           # 503 on every route: nothing it said is handed on
-            snap.has_mesh = self._has_mesh and self._mesh is not None and not stale
+            group = self._group()
+            snap.has_mesh = (self._has_mesh and self._mesh is not None and not stale
+                             and group is not None and self._mesh.get("group") == group)    # of the group shown
             snap.has_tailnet = self._has_tailnet and self._tailnet is not None and not stale
-            # how old the picture's own ages have become; they stop where the picture froze
-            pic_extra = (self._frozen_at or now) - self._picture_at
-            snap.me = self._me_stale(now) if stale else self._me(now, pic_extra, snap.has_tailnet)
+            snap.me = self._me_stale(now) if stale else self._me(now, group, snap.has_mesh, snap.has_tailnet)
             snap.sidecar = self._sidecar(now) if snap.has_tailnet else Sidecar()
             if not stale:
                 snap.peers = (self._peers_mesh(now, snap.has_tailnet) if snap.has_mesh else
-                              self._peers_joined(now, pic_extra, snap.has_tailnet))
+                              self._peers_devices(now, snap.has_tailnet))
             snap.events = [Event(now - at, kind, peer, ok, status, note)
                            for at, kind, peer, ok, status, note in self._events if now - at <= EVENTS_S]
-            if not stale:                             # as of the picture: its ages stop where it froze
+            if not stale and group is not None:       # as of the picture: its times stop where it froze
                 as_of = self._frozen_at or now
-                snap.farms = self._farms.board()
-                snap.farm_news = self._farms.news(as_of)
-                snap.farm_watched = None if self._farms.since is None else as_of - self._farms.since
+                snap.leads = self._leads(group, self._wall() - (now - as_of), snap.has_mesh)
+                watch = self._watches.get(group)
+                if watch is not None:
+                    snap.news = watch.news(as_of)
+                    snap.watched = None if watch.since is None else as_of - watch.since
             if snap.has_mesh:                         # refusals of sources that are no discovered address
                 extra = (self._frozen_at or now) - self._mesh_at
                 snap.strangers = [Event(_plus(r.get("last_age_s") or 0.0, extra), "refused",
@@ -569,21 +648,51 @@ class LiveSource:
                 elif self._gossip_epoch == self._epoch and now < self._gossip_due:
                     snap.raw = Raw(self._watched, "no-route")    # it is the route that is missing, whoever is
                 else:                                            # watched: nobody is asked until its minute is up
-                    snap.raw = Raw(gid=self._watched)
-            snap.note = self._api_note
+                    snap.raw = Raw(lead=self._watched)
+            snap.note = self._api_note or self._other_shape()
             return snap
 
-    def _me(self, now: float, pic_extra: float, has_tailnet: bool) -> Me:
+    def _other_shape(self) -> str:
+        """One line when the grange that answers is not one this viewer reads: it speaks another
+        `proto`, or its board is not by group."""
+        proto = (self._mesh or {}).get("proto") if self._has_mesh else None
+        if isinstance(proto, int) and proto != PROTO:
+            return f"this grange speaks protocol {proto}; this viewer reads protocol {PROTO} (agent-grange 1.2.0)"
+        if self._picture is not None and not isinstance(self._picture.get("groups"), list):
+            return f"this grange's board is not by group; this viewer reads protocol {PROTO} (agent-grange 1.2.0)"
+        return ""
+
+    def _leads(self, group: str, wall: float, has_mesh: bool) -> list:
+        """Every lead agent of the group that this grange remembers a key for (/v1/mesh) or holds
+        a statement of (/v1/agents), by id. The board is the newer word on which statements
+        stand: it is asked every second and answers at once when one comes or goes."""
+        said = self._boards.get(group, {})
+        known = {la["lead_agent"]: la for la in (self._mesh.get("lead_agents") or () if has_mesh else ())
+                 if isinstance(la, dict) and la.get("lead_agent")}
+        out = []
+        for name in sorted(known.keys() | said.keys()):
+            la, s = known.get(name, {}), said.get(name)
+            lead = Lead(name=name, key_serial=la.get("key_serial"), statement_serial=la.get("statement_serial"))
+            if s is not None:
+                if s.key_serial is not None:
+                    lead.key_serial = s.key_serial
+                if s.statement_serial is not None:
+                    lead.statement_serial = s.statement_serial
+                lead.agents, lead.count = list(s.agents), len(s.agents)
+                if s.expires_at is not None:
+                    lead.left = max(0.0, s.expires_at / 1000.0 - wall)
+                    term = self._terms.get((group, name))
+                    lead.term = max(lead.left, term[2]) if term is not None else lead.left
+            out.append(lead)
+        return out
+
+    def _me(self, now: float, group: Optional[str], has_mesh: bool, has_tailnet: bool) -> Me:
         me = Me()
         pic, health = self._picture or {}, self._health or {}
         me.gid = pic.get("grange") or health.get("grange") or ""
         me.incarnation = int(pic.get("incarnation") or health.get("incarnation") or 0)
         me.cursor = int(pic.get("cursor") or health.get("cursor") or 0)
-        mine = next((g for g in pic.get("granges") or () if g.get("grange") == me.gid), None)
-        if mine is not None:
-            me.farm_age = _plus(mine.get("farm_age_s"), pic_extra)
-            me.farm_stale = bool(mine.get("farm_stale"))
-            me.agents = len(mine.get("agents") or ())
+        me.group, me.groups = group or "", tuple(self._carried())
         if health:
             me.last_gossip_age = _plus(health.get("last_gossip_age_s"), (self._frozen_at or now) - self._health_at)
             me.rejected = dict(health.get("rejected") or {})
@@ -597,7 +706,7 @@ class LiveSource:
         me.built = ((self._version or {}).get("commit") or "")[:7]
         if has_tailnet and self._tailnet.get("ip"):
             me.address = f"{one_line(self._tailnet['ip'])}:{GOSSIP_PORT}"
-        if self._has_mesh and self._mesh:
+        if has_mesh:
             self._me_mesh(me, self._mesh, (self._frozen_at or now) - self._mesh_at)
         return me
 
@@ -616,12 +725,8 @@ class LiveSource:
     def _me_mesh(me: Me, mesh: dict, extra: float) -> None:
         me.address = mesh.get("address") or me.address
         me.group = mesh.get("group") or me.group
-        me.rev, me.counter = mesh.get("rev"), mesh.get("counter")
+        me.counter = mesh.get("counter")
         me.proto = mesh.get("proto") if isinstance(mesh.get("proto"), int) else None
-        farm = mesh.get("farm") or {}
-        me.farm_pushes = farm.get("pushes")
-        if "last_push_age_s" in farm:
-            me.farm_age = _plus(farm.get("last_push_age_s"), extra)
         gossip = mesh.get("gossip") or {}
         me.sent = dict(gossip.get("sent") or {}) if "sent" in gossip else None
         if isinstance(gossip.get("neighbours"), list):
@@ -630,7 +735,12 @@ class LiveSource:
             me.peers_discovered = gossip["discovered"]
         if gossip.get("live") is not None:
             me.peers_live = gossip["live"]
-        me.longpolls = (mesh.get("local_api") or {}).get("long_polls")
+        if "last_ok_age_s" in gossip:                    # of this group, and None until its first; /health's
+            me.last_gossip_age = _plus(gossip["last_ok_age_s"], extra)       # is of any
+        local = mesh.get("local_api") or {}
+        me.longpolls = local.get("long_polls")
+        me.statements_put = local.get("statements_put")
+        me.last_put_age = _plus(local.get("last_put_age_s"), extra)
         if isinstance(mesh.get("rejected"), dict):
             me.rejected = dict(mesh["rejected"])
 
@@ -697,50 +807,15 @@ class LiveSource:
             tn.rtt_ms, tn.rtt_age = pong[0], now - pong[1]
         return tn
 
-    # ---- columns without the mesh: the records, joined to the sidecar's devices when it lists any
-    def _peers_joined(self, now: float, pic_extra: float, has_tailnet: bool) -> list:
-        pic = self._picture or {}
-        me = pic.get("grange")
-        peers, used = [], set()
+    # ---- columns without the mesh: the sidecar's devices alone
+    def _peers_devices(self, now: float, has_tailnet: bool) -> list:
+        """A column for each device the sidecar lists. Who answers there, and whether anything is
+        held of it, is the mesh's to say: not known."""
+        peers = []
         for address, (d, tn) in sorted(self._devices(now, has_tailnet).items()):
             host = one_line(d.get("hostname") or "")
-            name = _name_of(host) or address
-            peers.append(Peer(key=address, name=name, address=address, hostname=host, tailnet=tn))
-            used.add(name)
-        records = {g.get("grange"): g for g in pic.get("granges") or () if g.get("grange") != me}
-        for peer in peers:
-            self._fill(peer, peer.name, records.get(peer.name), now, pic_extra)
-        for gid, g in records.items():
-            if gid not in used:
-                peer = Peer(key=gid, name=gid)
-                self._fill(peer, gid, g, now, pic_extra)
-                used.add(gid)
-                peers.append(peer)
-        for gid, (kind, at) in list(self._gone.items()):
-            if gid in used:
-                continue
-            if now - at > FORGET_S:
-                del self._gone[gid]
-                continue
-            peers.append(Peer(key=gid, name=gid, gone=Gone(kind, now - at)))
+            peers.append(Peer(key=address, name=_name_of(host) or address, address=address, hostname=host, tailnet=tn))
         return peers
-
-    def _fill(self, peer: Peer, gid: str, g: Optional[dict], now: float, pic_extra: float) -> None:
-        if g is not None:
-            held = self._held.get(gid)
-            peer.record = Record(seen_age=_plus(g.get("seen_age_s") or 0.0, pic_extra),
-                                 farm_age=_plus(g.get("farm_age_s"), pic_extra),
-                                 farm_stale=bool(g.get("farm_stale")), agents=len(g.get("agents") or ()),
-                                 held_for=None if held is None else now - held)
-        elif gid in self._gone:
-            kind, at = self._gone[gid]
-            peer.gone = Gone(kind, now - at)
-        back = self._back.get(gid)
-        if back is not None:
-            if now - back[1] <= BACK_S:
-                peer.back_kind, peer.back_age = back[0], now - back[1]
-            else:
-                del self._back[gid]
 
     # ---- columns from GET /v1/mesh, each joined to its device in GET /v1/tailnet by address
     def _peers_mesh(self, now: float, has_tailnet: bool) -> list:
@@ -758,8 +833,9 @@ class LiveSource:
             if not isinstance(p, dict):
                 continue
             address, gid, host = p.get("address") or "", p.get("id"), one_line(p.get("hostname") or "")
+            carries = p.get("carries")
             peer = Peer(key=address or gid or host, name=gid or _name_of(host) or address, address=address,
-                        hostname=host, bound=gid is not None)
+                        hostname=host, bound=gid is not None, carries=carries if isinstance(carries, bool) else None)
             role = p.get("role")
             peer.gossip = Gossip(role=role if role in ROLES else "outside", failed=bool(p.get("failed")),
                                  last_ok_age=_plus(p.get("last_ok_age_s"), extra),
@@ -780,22 +856,14 @@ class LiveSource:
             elif "hint" in p:                          # no device is listed there, or the grange has not said
                 peer.tailnet = Tailnet(online=bool(p.get("hint")), hint_only=True)    # of its sidecar: all that is
                                                        # known is the hint of its last discovery. Nothing is stale
-            rec = p.get("record")
-            if isinstance(rec, dict):
-                held = self._held.get(gid)
-                peer.record = Record(seen_age=_plus(rec.get("seen_age_s") or 0.0, extra),
-                                     farm_age=_plus(rec.get("farm_age_s"), extra),
-                                     farm_stale=bool(rec.get("farm_stale")), agents=int(rec.get("agents") or 0),
-                                     rev=rec.get("rev"), counter=rec.get("counter"),
-                                     incarnation=rec.get("incarnation"),
-                                     held_for=_plus(rec.get("held_for_s"), extra) if "held_for_s" in rec else
-                                     (None if held is None else now - held))
-                admitted = {"first": "join", "restart": "restart", "readmit": "readmit"}.get(rec.get("admitted"))
-                if admitted and peer.record.held_for is not None and peer.record.held_for <= BACK_S:
-                    peer.back_kind, peer.back_age = admitted, peer.record.held_for
-            back = self._back.get(gid)
-            if not peer.back_kind and back is not None and now - back[1] <= BACK_S:
-                peer.back_kind, peer.back_age = back[0], now - back[1]
+            entry = p.get("entry")
+            if isinstance(entry, dict):
+                peer.report = Report(seen_age=_plus(entry.get("seen_age_s") or 0.0, extra),
+                                     counter=entry.get("counter"), incarnation=entry.get("incarnation"),
+                                     held_for=_plus(entry.get("held_for_s"), extra))
+                admitted = ADMITTED.get(entry.get("admitted"))
+                if admitted and peer.report.held_for is not None and peer.report.held_for <= BACK_S:
+                    peer.back_kind, peer.back_age = admitted, peer.report.held_for
             if gid:
                 by_id[gid] = peer
             peers.append(peer)
@@ -805,13 +873,15 @@ class LiveSource:
                 peers.append(Peer(key=address, name=_name_of(host) or address, address=address, hostname=host,
                                   bound=False, tailnet=tn))
         for f in mesh.get("forgotten") or ():
+            if not isinstance(f, dict):
+                continue
             gid = f.get("id")
             age = _plus(f.get("removed_age_s") or 0.0, extra)
             left = f.get("forget_left_s")
             gone = Gone(f.get("why") or "gone", age,
                         max(0.0, FORGET_S - age) if left is None else max(0.0, left - extra))
             if gid in by_id:
-                if by_id[gid].record is None:
+                if by_id[gid].report is None:
                     by_id[gid].gone = gone
             elif gid:
                 peers.append(Peer(key=gid, name=gid, gone=gone))

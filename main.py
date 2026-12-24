@@ -7,34 +7,42 @@ One window, read top to bottom:
 
 - The top line: this Mac's grange (id, tailnet address, group, cursor), and how
   many granges were found and are live. In the demo, where the demo is in its loop.
-- Two panels. Left, liveness: every record's seen age as a dot on a 0–60 s axis against the
-  expiry wall. Right, tailnet: direct vs DERP, round trips, path changes, tailscaled's health.
+- Two panels. Left, liveness: how long ago each grange was last heard from, as a dot on a
+  0–60 s axis against the expiry wall. Right, tailnet: direct vs DERP, round trips, path
+  changes, tailscaled's health.
 - The Stack (stack.py): a column for every grange, a row for every layer, a verdict under each
   column. Hovering any cell gives its mark, what the mark says and the exact numbers.
+- The agents (agentrow.py), in a strip under the Stack: a cell for every lead agent of the
+  group shown, with how many agents it lists and what state they are in, and before them a cell
+  for all of them together.
 - The diagnosis: every column that breaks or degrades, in plain words.
+- The lead agents (news.py): who speaks for agents in the group shown, how each one's
+  statement stands, and what the statements said as they reached this grange. An agent
+  started or ended, one began waiting, went busy or went idle, a lead agent came onto the
+  board or went off it.
 - The raw gossip pane (raw.py), which enter opens beside the diagnosis: what your grange holds
-  of the selected column's grange, as the gossip message it would send, in JSON.
-- The farm news (news.py): what the farms reported, as it reached this grange. An agent
-  started or ended, one began waiting, went busy or went idle, a grange came onto the board
-  or went off it. Every grange's with your own column picked, one grange's with its column.
+  of the lead agent picked, as the gossip message it would send, in JSON.
 
-It reads the grange's local port and nothing else: GET /health, /v1/agents and /version, and
-GET /v1/mesh and GET /v1/tailnet once a grange serves them, and GET /v1/mesh/gossip while the
-raw gossip pane is open. The sidecar is known through the grange alone; nothing is asked of
-Docker. It never writes: its one POST asks the grange for a ping. It shows no pull request:
-those are agent-frolic's. Agents appear in two places, by name and state: the farm news, as GET
-/v1/agents serves them, and the record in the raw gossip pane. The log never names one.
+It reads the grange's local port and nothing else, as a grange of agent-grange 1.2.0 serves
+it: GET /health, /v1/agents and /version, GET /v1/mesh and GET /v1/tailnet, and GET
+/v1/mesh/gossip while the raw gossip pane is open. The sidecar is known through the grange
+alone; nothing is asked of Docker. It never writes: its one POST asks the grange for a ping.
+It shows no pull request: those are agent-frolic's. Agents appear in two places, by name and
+state: under the lead agents, as GET /v1/agents serves them, and in the statement in the raw
+gossip pane. The strip under the Stack counts them and names none. The log never names one.
 
     python main.py                 the grange on 127.0.0.1:7788 (settings: grange_port)
     python main.py --port 17981    another port
     python main.py --demo          a made-up team on a four-minute loop, every row filled
 
-Keys: ← → pick a column, shift+← → (or the wheel) scroll the columns, enter open / close the
-raw gossip pane, ↑ ↓ and page up / down (or the wheel over it) scroll it, t order by role or by
-address, q quit. In the demo also: space pause, e next scripted moment, + / - speed.
+Keys: ← → pick a column, shift+← → (or the wheel) scroll the columns, ↑ ↓ pick a lead agent
+(the wheel over the agents' strip scrolls its cells), enter open / close the raw gossip pane,
+page up / down (or the wheel over it) scroll it, g the
+next group when the grange carries more than one, t order by role or by address, q quit. In
+the demo also: space pause, e next scripted moment, + / - speed.
 
 The terminal's title (the Mac app's title bar) reads 🐓 agent-grange-viz and the version, then
-one 📡 for each teammate's grange that is bound and still on the board, up to ten.
+one 📡 for each teammate's grange that is bound and still heard from, up to ten.
 """
 from __future__ import annotations
 
@@ -51,6 +59,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 
+import agentrow
 import desktop
 import hints
 import news
@@ -113,10 +122,10 @@ def window_title(bound: int) -> str:
 
 def bound_nodes(snap: Snapshot) -> int:
     """How many teammates' granges this one reaches: those that are bound (an exchange has
-    named who answers at their address, R6.19) and whose record is still held. A binding is
-    never cleared, so by itself it outlives the grange it named; the record is what expires
-    when a teammate goes away. Only GET /v1/mesh says who is bound. Where a grange has not answered it,
-    a record held is all there is to go by, and is enough. While nothing answers on
+    named who answers at their address, R6.19) and whose report is still held. A binding is
+    never cleared, so by itself it outlives the grange it named; the report is what expires
+    when a teammate goes away. Only GET /v1/mesh says either, so where a grange has not
+    answered it nothing is known to be reached. While nothing answers on
     the local port, nothing is known to be bound; and while this grange's image is out of
     date it answers 503 to everything and has stopped gossiping (R5.16), so it reaches nobody
     whatever the last picture said.
@@ -126,9 +135,7 @@ def bound_nodes(snap: Snapshot) -> int:
     self), so the count is of distinct names."""
     if not snap.reachable or snap.me.image_stale:
         return 0
-    if snap.has_mesh:
-        return len({p.name for p in snap.peers if p.bound and p.record is not None})
-    return len({p.name for p in snap.peers if p.record is not None})
+    return len({p.name for p in snap.peers if p.bound and p.report is not None})
 
 
 class GridView(Rows):
@@ -182,6 +189,7 @@ class GrangeViz(App):
     #liveness {{ width: 1fr; padding: 0 1; border-right: solid {DIVIDER}; }}
     #tailnet {{ width: 1fr; padding: 0 1; }}
     #grid {{ height: auto; }}
+    #agents {{ height: auto; }}
     Tooltip {{ max-width: 64; background: {RAISED}; color: {INK2}; border: round {DIVIDER}; padding: 0 1; }}
     #bottom {{ height: 1fr; border-top: solid {DIVIDER}; }}
     #left {{ width: 1fr; }}
@@ -193,9 +201,10 @@ class GrangeViz(App):
     """
     BINDINGS = [("left", "step(-1)", "column"), ("right", "step(1)", "column"),
                 ("shift+left", "scroll_cols(-1)", "scroll"), ("shift+right", "scroll_cols(1)", "scroll"),
-                ("enter", "detail", "raw gossip"), ("up", "raw(-1)", "scroll"), ("down", "raw(1)", "scroll"),
+                ("up", "lead(-1)", "lead agent"), ("down", "lead(1)", "lead agent"),
+                ("enter", "detail", "raw gossip"), ("shift+up", "raw(-1)", "scroll"), ("shift+down", "raw(1)", "scroll"),
                 ("pageup", "raw_page(-1)", "scroll"), ("pagedown", "raw_page(1)", "scroll"),
-                ("t", "order", "order"), ("space", "pause", "pause"),
+                ("g", "group", "next group"), ("t", "order", "order"), ("space", "pause", "pause"),
                 ("e", "next", "next moment"), ("plus,equals_sign", "speed(4)", "faster"),
                 ("minus", "speed(1)", "slower"), ("q", "quit", "quit")]
 
@@ -208,8 +217,10 @@ class GrangeViz(App):
         self.answered = False                         # whether there is such a one
         self.columns: list = []
         self.view = stack.View()
+        self.lead: Optional[str] = None               # the lead agent picked, by id
+        self.strip = agentrow.View()                  # where the agents' strip is scrolled to
         self.show_detail = False                      # whether the raw gossip pane is open
-        self.raw_of: Optional[str] = None             # the column whose message it last drew
+        self.raw_of: Optional[str] = None             # the lead agent whose message it last drew
         self.title_shown: Optional[str] = None       # the terminal title last written
         self.leaving = False
         self.in_sight = True                         # whether anyone can see the window, as far as it has said
@@ -220,13 +231,15 @@ class GrangeViz(App):
             yield Panel(lambda w, h: self.panel(liveness, "liveness", w, h), id="liveness")
             yield Panel(lambda w, h: self.panel(tailnet, "tailnet", w, h), id="tailnet")
         yield GridView(lambda key: stack.tip_for(self.shown, self.columns, key), self.action_scroll_cols, id="grid")
+        yield GridView(lambda key: agentrow.tip_for(self.shown, key), self.action_scroll_leads, id="agents")
         with Horizontal(id="bottom"):
             with Vertical(id="left"):                 # the diagnosis takes the rows it needs, the news the rest
                 yield Rows(id="diag")
-                yield Panel(self.farm_news, id="news")
+                yield Panel(self.lead_agents, id="news")
             with Pane(id="detail"):
                 yield Rows(id="raw")
-        yield hints.Bar(lambda w: hints.foot(self.view.by_address, self.snap.demo, w, self.show_detail), id="foot")
+        yield hints.Bar(lambda w: hints.foot(self.view.by_address, self.snap.demo, w, self.show_detail,
+                                             len(self.shown.me.groups) > 1), id="foot")
 
     def on_mount(self) -> None:
         if self.live:
@@ -279,7 +292,7 @@ class GrangeViz(App):
     @staticmethod
     def note_changes(before: Snapshot, now: Snapshot) -> None:
         """The log gets what changed about reaching the grange and its sidecar, never who is on
-        the board, nor any agent the farm news shows."""
+        the board, nor any agent or lead agent."""
         if now.demo:
             return
         if before.reachable != now.reachable or before.ever_reached != now.ever_reached:
@@ -289,7 +302,7 @@ class GrangeViz(App):
             log.info("sidecar: %s (was %s)%s", now.sidecar.state, before.sidecar.state,
                      f": {', '.join(now.sidecar.health)}" if now.sidecar.health else "")
         if before.has_mesh != now.has_mesh and not now.refusing:
-            log.info("GET /v1/mesh %s", "answers: gossip, rev and counter are live" if now.has_mesh else
+            log.info("GET /v1/mesh %s", "answers: gossip and reports are live" if now.has_mesh else
                      "has not answered")
         if before.has_tailnet != now.has_tailnet and not now.refusing:
             log.info("GET /v1/tailnet %s", "answers: the sidecar and its devices are live" if now.has_tailnet else
@@ -333,6 +346,31 @@ class GrangeViz(App):
         """Scroll the columns without moving the selection (shift+arrows, the wheel, the trackpad)."""
         self.view.view_start += d
         self.redraw()
+
+    def action_lead(self, d: int) -> None:
+        """Pick the next lead agent, or the one before: the one whose gossip the raw pane shows."""
+        names = [lead.name for lead in self.shown.leads]
+        if not names:
+            return
+        i = names.index(self.lead) if self.lead in names else 0
+        self.lead = names[(i + d) % len(names)] if self.lead in names else names[0]
+        self.strip.follow = True
+        self.redraw()
+
+    def action_scroll_leads(self, d: int) -> None:
+        """Scroll the cells of the agents' strip without picking another lead agent (the wheel,
+        the trackpad)."""
+        self.strip.start += d
+        self.redraw()
+
+    def action_group(self) -> None:
+        """Show the next of the groups the grange carries. With one there is nothing to step to."""
+        groups = list(self.shown.me.groups)
+        if len(groups) < 2:
+            return
+        i = groups.index(self.shown.me.group) if self.shown.me.group in groups else -1
+        self.source.choose(groups[(i + 1) % len(groups)])
+        self.tick()
 
     def action_detail(self) -> None:
         """Open or close the raw gossip pane. The source is told whom to watch as the window is
@@ -381,7 +419,7 @@ class GrangeViz(App):
         if not self.in_sight:                         # the Dock and the window lists still show the title; and
             return                                    # what the grange says is kept, should it be gone by then
         dim = 0.35 if down and (self.columns or snap.peers) else 1.0
-        for wid in ("#liveness", "#tailnet", "#grid", "#news"):
+        for wid in ("#liveness", "#tailnet", "#grid", "#agents", "#news"):
             w = self.query_one(wid)
             if w.styles.text_opacity != dim:
                 w.styles.text_opacity = dim
@@ -407,14 +445,24 @@ class GrangeViz(App):
                                                stack.not_running(snap, diag_width) if snap.refusing else
                                                stack.diagnosis(self.columns, snap, diag_width))
         sel = next((c for c in self.columns if c.key == self.view.sel_key), None)
-        self.source.watch(raw.wanted(self.shown, sel) if self.show_detail else None)
+        names = [lead.name for lead in self.shown.leads]
+        if self.lead not in names:                    # the one picked is gone, or none was: the first there is
+            self.lead = names[0] if names else None
+            self.strip.follow = True
+        strip = self.query_one("#agents", Rows)
+        if strip.display != bool(self.columns):       # under a grid only: it has no place of its own before one
+            strip.display = bool(self.columns)
+        if self.columns:
+            strip.update(agentrow.draw(self.shown, self.lead, width, self.strip))
+        self.source.watch(raw.wanted(self.shown, self.lead) if self.show_detail else None)
         if self.show_detail:
             pane = self.query_one("#detail")
-            if (sel.key if sel else None) != self.raw_of:      # another column: its message from the top
-                self.raw_of = sel.key if sel else None
+            if self.lead != self.raw_of:              # another lead agent: its message from the top
+                self.raw_of = self.lead
                 pane.scroll_home(animate=False)
             room = pane.scrollable_content_region.width or RAW_WIDTH - 3     # not laid out yet: as it will be
-            self.query_one("#raw", Rows).update(raw.draw(snap, sel, room))
+            grange = None if sel is None else self.shown.me.gid if sel.key == "me" else sel.name if sel.bound else None
+            self.query_one("#raw", Rows).update(raw.draw(snap, self.lead, grange, room))
         pane = self.query_one("#news")
         if (pane.tooltip is None) == bool(self.columns):     # it has a tip for as long as it has anything to show
             pane.tooltip = news.tip(snap.demo) if self.columns else None
@@ -445,8 +493,10 @@ class GrangeViz(App):
             t.append(f" · image out of date · make update · 503 to every request{since}", style=INK2)
         else:
             t.append(me.gid or "?", style=f"bold {INK}")
+            several = f" ({me.groups.index(me.group) + 1} of {len(me.groups)})" if len(me.groups) > 1 and \
+                me.group in me.groups else ""
             bits = ([f" @ {me.address}"] if me.address else []) + \
-                   [x for x in (f"group {me.group}" if me.group else "", f"cursor {me.cursor}") if x]
+                   [x for x in (f"group {me.group}{several}" if me.group else "", f"cursor {me.cursor}") if x]
             t.append((bits[0] if me.address else "") + "".join(f" · {b}" for b in bits[1 if me.address else 0:]), style=INK2)
             if width >= 140:
                 found = me.peers_discovered if me.peers_discovered is not None else len(self.shown.peers)
@@ -476,16 +526,13 @@ class GrangeViz(App):
             return [Text(title, style=f"bold {MUTED}"), Text("  nothing to show yet", style=MUTED)]
         return draw(self.shown, w, h)
 
-    def farm_news(self, w: int, h: int) -> list:
-        """The farm news for the pane's size: every grange's while your own column is picked,
-        one grange's while its column is. Nothing while there is no column to draw; with
+    def lead_agents(self, w: int, h: int) -> list:
+        """The lead agents for the pane's size. Nothing while there is no column to draw; with
         columns from the tailnet alone, before the grange has answered once, news.draw says
-        that the news is not known."""
+        that they are not known."""
         if not self.columns:
             return []
-        sel = next((c for c in self.columns if c.key == self.view.sel_key), None)
-        mine = sel is None or sel.key == "me"
-        return news.draw(self.shown, "" if mine else sel.label, None if mine else sel.name, w, h)
+        return news.draw(self.shown, self.lead, w, h)
 
     def waiting(self) -> Text:
         """The grid's place before the grange has ever answered."""
@@ -574,8 +621,8 @@ def selfcheck() -> int:
             if not app.columns or any(len(c.cells) != len(stack.LAYERS) for c in app.columns):
                 return "the Stack has no columns"
             shown = "\n".join(strip.text for strip in app.screen._compositor.render_strips())
-            missing = [word for word in ("headscale", "tailnet", "gossip", "record", "farm", "verdict", "diagnosis",
-                                         "farm news")
+            missing = [word for word in ("headscale", "tailnet", "gossip", "report", "verdict", agentrow.SOURCE,
+                                         "diagnosis", "lead agents")
                        if word not in shown]
             return f"not drawn: {', '.join(missing)}" if missing else ""
 

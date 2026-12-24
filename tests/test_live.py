@@ -1,9 +1,9 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The live source against a stand-in grange: what a Snapshot holds, how its ages tick, and
-what it works out when records, paths and the sidecar change. Each test runs the source's
-rounds by hand, on a clock it moves itself."""
-import copy
+"""The live source against a stand-in grange of agent-grange 1.2.0: what a Snapshot holds, how
+its ages tick, and what it works out when the board, the list of granges, the paths and the
+sidecar change. Each test runs the source's rounds by hand, on clocks it moves itself."""
+import dataclasses
 import json
 import pathlib
 import time
@@ -13,9 +13,11 @@ import pytest
 from grangeapi import Unreachable
 from live import LiveSource, path_of
 from model import FORGET_S
-from standins import STALE_BODY, FakeClock, FakeGrange, closed_port, device, entry, message, no_pong, pong, tailnet
+from standins import (HOSTILE, REJECTED, STALE_BODY, WALL, FakeClock, FakeGrange, closed_port, device, known, lead,
+                      mesh, mesh_peer, message, no_pong, pong, spoiled, tailnet)
 
-ANSWERS = pathlib.Path(__file__).parent / "answers"      # what a real grange's handler served
+ANSWERS = pathlib.Path(__file__).parent / "answers"      # what a grange's handler served, and the examples of
+                                                         # agent-grange's requirements (answers/README.md)
 
 
 @pytest.fixture
@@ -23,6 +25,24 @@ def grange():
     g = FakeGrange("djp3")
     yield g
     g.close()
+
+
+class Clocks(FakeClock):
+    """The two clocks of a source, moved together: the one its ages are counted on, and `wall`,
+    the time of day that a statement's expiry is held against."""
+
+    def __init__(self):
+        super().__init__()
+        self.wall = FakeClock(WALL)
+
+    def tick(self, seconds: float) -> None:
+        super().tick(seconds)
+        self.wall.tick(seconds)
+
+
+def source(grange, **kw):
+    clock = Clocks()
+    return LiveSource(port=grange.port, agents_wait=0, clock=clock, wall=clock.wall, **kw), clock
 
 
 def devices(grange, *listed, **kw) -> None:
@@ -34,21 +54,41 @@ def dev(name: str, octet: int, **kw) -> dict:
     return device(f"grange-{name}", f"100.64.0.{octet}", **kw)
 
 
-def source(grange, **kw):
-    clock = FakeClock()
-    return LiveSource(port=grange.port, agents_wait=0, clock=clock, **kw), clock
+def peer(name: str, octet: int, **kw) -> dict:
+    """A discovered address in GET /v1/mesh, bound to the grange `name`. With `seen`, an entry is
+    held for it."""
+    return mesh_peer(f"100.64.0.{octet}:7789", name, **kw)
+
+
+def forgot(gid: str, why: str, ago: float) -> dict:
+    """One grange in the forget map, as GET /v1/mesh lists it (R5.24)."""
+    return {"id": gid, "why": why, "removed_age_s": ago, "forget_left_s": FORGET_S - ago,
+            "incarnation": 1763322960091, "counter": 423}
+
+
+def at(seconds: float) -> int:
+    """The time `seconds` after a test starts, as a statement gives it: milliseconds since 1970."""
+    return int((WALL + seconds) * 1000)
 
 
 def by_name(snap) -> dict:
     return {p.name: p for p in snap.peers}
 
 
+def by_lead(snap) -> dict:
+    return {la.name: la for la in snap.leads}
+
+
 def kinds(snap) -> list:
     return [(e.kind, e.peer) for e in snap.events]
 
 
+def told(snap) -> list:
+    return [(c.lead, c.kind, c.name, c.before, c.after) for c in snap.news]
+
+
 def answer(name: str) -> dict:
-    return json.loads((ANSWERS / name).read_text())
+    return json.loads((ANSWERS / name).read_text(encoding="utf-8"))
 
 
 def kept(result: dict, age: float) -> dict:
@@ -58,10 +98,11 @@ def kept(result: dict, age: float) -> dict:
 
 
 # ---- the picture -----------------------------------------------------------------------------------
-def test_records_are_joined_to_devices_by_hostname(grange):
-    """A grange that answers GET /v1/tailnet and not GET /v1/mesh: nothing says which address
-    is whose but the hostname grange-<id>."""
-    grange.set_granges([entry("alice", seen=2.0, farm=8.0, agents=3), entry("bob", seen=4.0, farm=None, stale=True, agents=0)])
+def test_without_the_mesh_the_columns_are_the_sidecars_devices_alone(grange):
+    """A grange that answers GET /v1/tailnet and not GET /v1/mesh. Who is bound to an address,
+    and what is held of it, is the mesh's to say: a column is a device, and the rest of it is
+    not known. The lead agents are those on the board."""
+    grange.set_leads([lead("alice-web", 3), lead("bob-docs", 0)])
     grange.health.update(peers_discovered=2, peers_live=2, last_gossip_age_s=0.5)
     devices(grange, dev("alice", 6, cur_addr="192.168.1.26:41641", handshake=40.0, rx=100, tx=200),
             dev("carol", 13, relay="nyc"))
@@ -73,44 +114,41 @@ def test_records_are_joined_to_devices_by_hostname(grange):
     assert not hasattr(snap, "clock") and snap.loop == "", "no time of day goes to the window"
     assert not hasattr(snap, "docker"), "nothing is asked of Docker"
     peers = by_name(snap)
-    assert set(peers) == {"alice", "bob", "carol"}
+    assert set(peers) == {"alice", "carol"}, "a lead agent on the board is no column"
 
-    alice = peers["alice"]                               # a record and a device
+    alice = peers["alice"]
     assert alice.key == alice.address == "100.64.0.6:7789" and alice.hostname == "grange-alice"
-    assert alice.record.seen_age == pytest.approx(2.0) and alice.record.farm_age == pytest.approx(8.0)
-    assert alice.record.agents == 3 and not alice.record.farm_stale
-    assert alice.record.rev is None and alice.record.counter is None       # needs /v1/mesh
     assert alice.tailnet.online and alice.tailnet.path == "direct" and alice.tailnet.endpoint == "192.168.1.26:41641"
     assert alice.tailnet.handshake_age == pytest.approx(40.0) and (alice.tailnet.rx, alice.tailnet.tx) == (100, 200)
     assert not alice.tailnet.stale
-    assert alice.bound is None and alice.gossip is None                    # needs /v1/mesh too
+    assert alice.bound is None and alice.carries is None and alice.gossip is None      # needs /v1/mesh
+    assert alice.report is None and alice.gone is None and alice.back_kind == ""
 
-    bob = peers["bob"]                                   # a record, and no device by that name
-    assert bob.key == "bob" and bob.tailnet is None and bob.address == ""
-    assert bob.record.farm_age is None and bob.record.farm_stale and bob.record.agents == 0
-
-    carol = peers["carol"]                               # a device, and no record
-    assert carol.record is None and carol.gone is None
+    carol = peers["carol"]
     assert carol.tailnet.path == "derp" and carol.tailnet.relay == "nyc" and carol.tailnet.handshake_age is None
 
     me = snap.me
     assert (me.gid, me.incarnation, me.cursor) == ("djp3", 1000, 2)
     assert me.address == "100.64.0.5:7789" and me.built == "bf6e87e" and not me.image_stale
-    assert me.farm_age == pytest.approx(5.0) and me.agents == 1
+    assert (me.group, me.groups) == ("default", ("default",))
     assert me.last_gossip_age == pytest.approx(0.5) and me.peers_discovered == 2 and me.peers_live == 2
-    assert me.rejected == {"proto": 0, "group": 0, "identity": 0, "overflow": 0}
+    assert me.rejected == REJECTED and len(me.rejected) == 7
     assert me.fresh_polls == 3 and me.fresh_unchanged == 3
-    assert me.rev is None and me.sent is None and me.longpolls is None
+    assert me.proto is None and me.counter is None and me.sent is None and me.longpolls is None
+    assert me.statements_put is None and me.last_put_age is None and me.neighbours is None
 
+    assert [(la.name, la.count, la.held) for la in snap.leads] == [("alice-web", 3, True), ("bob-docs", 0, True)], \
+        "a statement that lists nobody is still a statement"
     sc = snap.sidecar
     assert sc.state == "ok" and sc.backend == "Running" and (sc.home_derp, sc.home_region) == ("hs", 999)
     assert sc.since == pytest.approx(600.0) and sc.path_bytes == {"derp": 2000, "direct": 102000}
-    assert snap.events == [] and snap.strangers == [] and snap.note == ""
-    assert grange.wrote() == []                          # it reads; farm writes
+    assert snap.events == [] and snap.strangers == [] and snap.news == [] and snap.note == ""
+    assert grange.wrote() == []                          # it reads; lead agents and the super user write
 
 
 def test_ages_tick_between_reads(grange):
-    grange.set_granges([entry("alice", seen=2.0, farm=8.0)])
+    grange.set_leads([lead("alice-web", 1, expires=WALL + 300.0)])
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=2.0, held_for=40.0)])
     devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5", handshake=40.0))
     src, clock = source(grange)
     src.poll_api(), src.poll_tailnet(), src.poll_ping()
@@ -118,107 +156,486 @@ def test_ages_tick_between_reads(grange):
     clock.tick(3)
     after = src.snapshot()
     a0, a1 = by_name(before)["alice"], by_name(after)["alice"]
-    assert a1.record.seen_age - a0.record.seen_age == pytest.approx(3)
-    assert a1.record.farm_age - a0.record.farm_age == pytest.approx(3)
-    assert a1.record.held_for - a0.record.held_for == pytest.approx(3)
+    assert a1.report.seen_age - a0.report.seen_age == pytest.approx(3)
+    assert a1.report.held_for - a0.report.held_for == pytest.approx(3)
+    assert a1.gossip.last_ok_age - a0.gossip.last_ok_age == pytest.approx(3)
     assert a1.tailnet.handshake_age - a0.tailnet.handshake_age == pytest.approx(3)
     assert a0.tailnet.rtt_ms == 7.0 and a1.tailnet.rtt_age - a0.tailnet.rtt_age == pytest.approx(3)
-    assert after.me.farm_age - before.me.farm_age == pytest.approx(3)
     assert after.me.last_gossip_age - before.me.last_gossip_age == pytest.approx(3)
+    assert after.me.last_put_age - before.me.last_put_age == pytest.approx(3)
     assert after.sidecar.since - before.sidecar.since == pytest.approx(3)
+    assert before.leads[0].left == pytest.approx(300) and after.leads[0].left == pytest.approx(297), \
+        "what a statement has left goes down as the rest goes up"
+    assert after.leads[0].term == pytest.approx(300), "and what it is measured against stays"
 
 
-def test_a_heartbeat_resets_the_age_without_moving_the_cursor(grange):
-    grange.set_granges([entry("alice", seen=9.0)])
+def test_a_statement_signed_again_is_seen_without_the_cursor_moving(grange):
+    """A refresh moves no cursor (R5.6). The board is asked again every second, and not held for
+    thirty, so that the new time is seen."""
+    grange.set_leads([lead("alice-web", 2, expires=WALL + 300.0)])
     src, clock = source(grange)
     src.poll_api()
-    clock.tick(1)
-    grange.touch("alice", seen_age_s=0.2)                # refreshed by a digest: the cursor stays (R5.6)
+    clock.tick(100)
+    assert src.snapshot().leads[0].left == pytest.approx(200)
+    grange.refresh("alice-web", statement_serial=2, expires_at=at(400))
     src.poll_api()
-    assert by_name(src.snapshot())["alice"].record.seen_age == pytest.approx(0.2)
+    snap = src.snapshot()
+    assert snap.me.cursor == 2 and snap.leads[0].statement_serial == 2 and snap.leads[0].left == pytest.approx(300)
+    assert snap.news == [], "the same agents, signed again: that is how a lead agent stays on the board"
 
 
-# ---- what it works out: left, expired, readmit, join ------------------------------------------------
-def test_a_record_that_goes_is_left_or_expired_by_how_old_it_was(grange):
-    grange.set_granges([entry("alice", seen=3.0), entry("bob", seen=5.0)])
+# ---- the board by group: a grange may carry several, and a Snapshot is of one -------------------------
+def two_groups(grange) -> None:
+    """A grange that carries `default`, with alice-web on its board and alice's grange in its
+    mesh, and `staging`, with bob-docs and bob's grange."""
+    grange.carry("staging", "default")
+    grange.set_leads([lead("alice-web", 2)])
+    grange.set_leads([lead("bob-docs", 1)], group="staging")
+    both = ["default", "staging"]
+    grange.mesh = {"default": mesh("djp3", [peer("alice", 6, seen=1.0)], [known("alice-web", 1, 1, WALL + 300.0, 2)],
+                                   groups=both),
+                   "staging": mesh("djp3", [peer("bob", 7, seen=2.0)],
+                                   [known("bob-docs", 1, 1, WALL + 300.0, 1), known("carol-api")],
+                                   group="staging", groups=both)}
+
+
+def test_a_snapshot_is_of_the_first_group_by_name_until_another_is_chosen(grange):
+    two_groups(grange)
+    src, _ = source(grange)
+    assert src.poll_api()
+    snap = src.snapshot()
+    assert (snap.me.group, snap.me.groups) == ("default", ("default", "staging")), "in the board's order (R5.5)"
+    assert snap.has_mesh and set(by_name(snap)) == {"alice"} and [la.name for la in snap.leads] == ["alice-web"]
+    assert grange.asked_mesh() == ["default"], "by name: asked for none, a grange that carries several answers 400"
+
+    src.choose("staging")
+    snap = src.snapshot()                                # before the next round: its board is known already,
+    assert snap.me.group == "staging" and [la.name for la in snap.leads] == ["bob-docs"]      # and its mesh is not
+    assert not snap.has_mesh and snap.peers == [], "the granges of default are not shown as those of staging"
+    assert src.poll_api() and grange.asked_mesh() == ["default", "staging"], "asked at the next round"
+    snap = src.snapshot()
+    assert snap.has_mesh and set(by_name(snap)) == {"bob"}
+    assert [(la.name, la.held) for la in snap.leads] == [("bob-docs", True), ("carol-api", False)]
+    assert (snap.me.group, snap.me.groups) == ("staging", ("default", "staging"))
+
+    src.choose(None)                                     # the first again
+    assert src.poll_api() and grange.asked_mesh()[-1] == "default"
+    snap = src.snapshot()
+    assert snap.me.group == "default" and set(by_name(snap)) == {"alice"}
+    assert snap.events == [], "nobody joined and nobody left: another list was shown"
+
+
+def test_a_chosen_group_the_grange_does_not_carry_is_as_good_as_none(grange):
+    two_groups(grange)
+    src, clock = source(grange)
+    src.choose("nowhere")
+    assert src.poll_api() and src.snapshot().me.group == "default" and grange.asked_mesh() == ["default"]
+    src.choose("staging")
+    assert src.poll_api() and src.snapshot().me.group == "staging"
+
+    src._lost()                                          # make down, and a group is taken out of its .env ...
+    clock.tick(20)
+    grange.carry("default")
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0)])
+    grange.restart(2000, [lead("alice-web", 2)])         # ... make up: it carries `default` alone
+    assert src.poll_api()
+    snap = src.snapshot()
+    assert (snap.me.group, snap.me.groups) == ("default", ("default",)), "what it carries now, not what was chosen"
+    assert snap.has_mesh and [la.name for la in snap.leads] == ["alice-web"] and grange.asked_mesh()[-1] == "default"
+
+    src._lost()                                          # and the group is put back
+    clock.tick(20)
+    two_groups(grange)
+    grange.restart(3000)
+    grange.set_leads([lead("bob-docs", 1)], group="staging")
+    assert src.poll_api()
+    snap = src.snapshot()
+    assert snap.me.group == "staging" and grange.asked_mesh()[-1] == "staging", "the one chosen, now it is carried"
+    assert [la.name for la in snap.leads] == ["bob-docs", "carol-api"] and snap.news == []
+
+
+def test_a_group_the_mesh_is_not_answered_for_is_asked_about_again_in_a_minute(grange):
+    """404: not known (R5.19). The board of that group is shown all the same, and another group
+    is asked about at once."""
+    two_groups(grange)
+    del grange.mesh["staging"]
+    src, clock = source(grange)
+    src.choose("staging")
+    assert src.poll_api()
+    snap = src.snapshot()
+    assert not snap.has_mesh and [la.name for la in snap.leads] == ["bob-docs"] and snap.note == ""
+    clock.tick(30)
+    assert src.poll_api() and grange.asked_mesh() == ["staging"], "its minute is not up"
+    src.choose("default")
+    assert src.poll_api() and grange.asked_mesh() == ["staging", "default"] and src.snapshot().has_mesh
+
+
+def test_each_group_has_news_of_its_own(grange):
+    two_groups(grange)
     src, clock = source(grange)
     src.poll_api()
-    assert src.snapshot().events == []                   # the first picture is not news
-    clock.tick(1)
-    grange.touch("bob", seen_age_s=58.5)
+    clock.tick(5)
+    grange.set_leads([lead("bob-docs", [("bob-docs-pr-0 task", "idle")], statement_serial=2)], group="staging")
     src.poll_api()
-    clock.tick(1)
-    grange.set_granges([entry("alice", seen=1.0)])       # bob, last seen a minute ago, is dropped
+    assert src.snapshot().news == [], "nothing changed in the group shown"
+    src.choose("staging")
+    clock.tick(2)
+    snap = src.snapshot()
+    assert told(snap) == [("bob-docs", "state", "bob-docs-pr-0 task", "busy", "idle")], "it was watched all along"
+    assert snap.news[0].age == pytest.approx(2) and snap.watched == pytest.approx(7)
+    src.choose("default")
+    assert src.snapshot().news == []
+
+
+# ---- the lead agents: the keys remembered (/v1/mesh), and the statements held (/v1/agents) -----------
+def test_the_lead_agents_are_those_a_key_is_remembered_for_and_those_on_the_board(grange):
+    """A lead agent with a key and no statement is on no board (R5.33): its last one expired, or
+    none has come. The mesh lists it, with the serials, and the board says who the agents are."""
+    grange.set_leads([lead("alice-web", [("acme-web-pr-98 fix tests", "busy"), ("acme-web-pr-102 review", "waiting")],
+                           statement_serial=12)])
+    grange.mesh = mesh("djp3", lead_agents=[known("alice-web", 1, 12, WALL + 300.0, 2), known("bob-docs", 2, 40),
+                                            known("carol-api")])
+    src, _ = source(grange)
+    src.poll_api()
+    alice, bob, carol = src.snapshot().leads             # by id
+    assert (alice.name, alice.key_serial, alice.statement_serial) == ("alice-web", 1, 12)
+    assert alice.held and alice.count == 2
+    assert alice.left == pytest.approx(300) and alice.term == pytest.approx(300)
+    assert [(a.name, a.state, a.account) for a in alice.agents] == [("acme-web-pr-98 fix tests", "busy", "alice"),
+                                                                    ("acme-web-pr-102 review", "waiting", "alice")]
+    assert (bob.name, bob.key_serial, bob.statement_serial) == ("bob-docs", 2, 40), "the last it signed, now expired"
+    assert (bob.left, bob.term, bob.count, bob.agents) == (None, None, None, None) and not bob.held
+    assert (carol.name, carol.key_serial, carol.statement_serial) == ("carol-api", 1, 0) and not carol.held, \
+        "a key, and no statement yet"
+
+
+def test_the_board_is_the_newer_word_on_which_statements_stand(grange):
+    """It is asked every second and answers at once when a statement comes or goes. The mesh is
+    read after it, and may be a moment behind or ahead."""
+    grange.set_leads([lead("bob-docs", 1, key_serial=2, statement_serial=41)])
+    grange.mesh = mesh("djp3", lead_agents=[known("alice-web", 1, 12, WALL + 300.0, 2), known("bob-docs", 2, 40)])
+    src, _ = source(grange)
+    src.poll_api()
+    alice, bob = src.snapshot().leads
+    assert not alice.held and alice.count is None, "the mesh counts two agents; the board no longer lists her"
+    assert bob.held and bob.count == 1 and (bob.key_serial, bob.statement_serial) == (2, 41), "the board's serials"
+    grange.set_leads([lead("bob-docs", 1, key_serial=2, statement_serial=41), lead("frank-ci", 2)])
+    grange.mesh["lead_agents"] = []                      # the route answers, and lists nobody
+    src.poll_api()
+    assert [(la.name, la.held) for la in src.snapshot().leads] == [("bob-docs", True), ("frank-ci", True)]
+
+
+def test_what_a_statement_has_left_is_measured_against_what_it_had_when_first_seen(grange):
+    """The board gives the one time, when the statement expires. How long that was from its
+    signing is not said, so it is learned: a lead agent signs again long before its statement
+    expires, and the second one seen is seen whole."""
+    grange.set_leads([lead("alice-web", 1, expires=WALL + 100.0)])       # signed a while ago: 100 s of it are left
+    src, clock = source(grange)
+    src.poll_api()
+    alice = src.snapshot().leads[0]
+    assert (alice.left, alice.term) == (pytest.approx(100), pytest.approx(100)), "all that is known: it had this much"
+    clock.tick(40)
+    src.poll_api()
+    alice = src.snapshot().leads[0]
+    assert (alice.left, alice.term) == (pytest.approx(60), pytest.approx(100)), "read again, it is the same statement"
+
+    grange.refresh("alice-web", statement_serial=2, expires_at=at(340))  # signed again, for five minutes
+    src.poll_api()
+    clock.tick(100)
+    src.poll_api()
+    alice = src.snapshot().leads[0]
+    assert (alice.left, alice.term) == (pytest.approx(200), pytest.approx(300)), "its whole term"
+
+    grange.refresh("alice-web", key_serial=2, statement_serial=1, expires_at=at(200))    # a new key, and a minute
+    src.poll_api()
+    alice = src.snapshot().leads[0]
+    assert (alice.key_serial, alice.left, alice.term) == (2, pytest.approx(60), pytest.approx(60))
+
+
+def test_what_a_statement_has_left_is_held_against_the_time_of_day_on_this_mac(grange):
+    """`expires_at` is a time of day, signed on another machine (R4.20). The clock the ages are
+    counted on says how long ago a thing was read, and not what time it is: it stands still
+    while the Mac sleeps."""
+    grange.set_leads([lead("alice-web", 1, expires=WALL + 300.0)])
+    src, clock = source(grange)
+    src.poll_api()
+    clock.wall.tick(120)                                 # the lid was shut for two minutes
+    alice = src.snapshot().leads[0]
+    assert (alice.left, alice.term) == (pytest.approx(180), pytest.approx(300)), "two minutes nearer its time"
+    FakeClock.tick(clock, 500)                           # and no age counted here, however long, takes from it
+    assert src.snapshot().leads[0].left == pytest.approx(180)
+    clock.wall.tick(-170)                                # this Mac's clock is set back: more is left than it ever had
+    alice = src.snapshot().leads[0]
+    assert (alice.left, alice.term) == (pytest.approx(350), pytest.approx(350)), "never more than it is held against"
+    src.poll_api()
+    clock.tick(50)
+    alice = src.snapshot().leads[0]
+    assert (alice.left, alice.term) == (pytest.approx(300), pytest.approx(350))
+
+
+def test_what_a_statement_has_left_is_never_less_than_nothing(grange):
+    """A grange drops a statement within a second of its time (R4.20), by a clock that may be a
+    little behind this Mac's (R4.21). Until it does, the statement is on the board."""
+    grange.set_leads([lead("alice-web", 1, expires=WALL + 10.0), lead("bob-docs", 1, expires=WALL - 2.0)])
+    src, clock = source(grange)
+    src.poll_api()
+    bob = src.snapshot().leads[1]
+    assert (bob.left, bob.term) == (0.0, 0.0) and bob.held, "first seen past its time: nothing left, of nothing"
+    clock.tick(12)
+    src.poll_api()
+    alice = src.snapshot().leads[0]
+    assert alice.left == 0.0 and alice.term == pytest.approx(10) and alice.held
+
+
+def test_a_lead_agent_or_an_agent_listed_with_something_missing_does_not_break_the_reading(grange):
+    grange.picture["groups"][0]["lead_agents"] = [
+        {**lead("alice-web"), "agents": [{"github_account": "alice"}, {"agent_name": 7, "state": None}, "junk"]},
+        {"lead_agent": "bob-docs", "expires_at": "soon"}, {"key_serial": 1}, "junk"]
+    src, _ = source(grange)
+    assert src.poll_api()
+    alice, bob = src.snapshot().leads
+    assert [(a.name, a.state, a.account) for a in alice.agents] == [("?", "?", "alice"), ("7", "?", "")]
+    assert (bob.name, bob.key_serial, bob.left, bob.term, bob.count) == ("bob-docs", None, None, None, 0), \
+        "on the board, and when its statement expires is not known"
+
+
+# ---- what it works out from one answer of the mesh to the next: who came, and who went ---------------
+def test_a_grange_that_goes_off_the_list_left_or_expired_as_the_grange_says(grange):
+    """The entry held for it is gone, and the forget map says why (R5.24)."""
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=3.0), peer("bob", 7, seen=5.0)])
+    src, clock = source(grange)
+    src.poll_api()
+    assert src.snapshot().events == []                   # the first answer is where it starts, not news
+    clock.tick(56)
+    grange.mesh["peers"][1] = peer("bob", 7, failed=True, role="outside")        # bob, silent a minute (R6.4)
+    grange.mesh["forgotten"] = [forgot("bob", "expired", 0.4)]
     src.poll_api()
     snap = src.snapshot()
     bob = by_name(snap)["bob"]
-    assert bob.record is None and bob.gone.kind == "expired" and bob.gone.age == pytest.approx(0)
-    assert bob.gone.forget_left is None                  # the forget map needs /v1/mesh
-    assert kinds(snap) == [("expire", "bob")] and not snap.events[0].ok
+    assert bob.report is None and bob.gone.kind == "expired" and bob.gone.age == pytest.approx(0.4)
+    assert bob.gone.forget_left == pytest.approx(599.6)
+    assert [(e.kind, e.peer, e.ok, e.note) for e in snap.events] == [("expire", "bob", False, "no report for 60 s")]
 
     clock.tick(2)
-    grange.set_granges([])                               # alice, seen a moment ago, withdraws
+    grange.mesh["peers"][0] = peer("alice", 6)           # alice said she was leaving (R6.5)
+    grange.mesh["forgotten"] = [forgot("alice", "left", 0.1), forgot("bob", "expired", 2.4)]
     src.poll_api()
     snap = src.snapshot()
-    assert by_name(snap)["alice"].gone.kind == "left"
-    assert by_name(snap)["bob"].gone.age == pytest.approx(2)
+    assert by_name(snap)["alice"].gone.kind == "left" and by_name(snap)["bob"].gone.age == pytest.approx(2.4)
     assert kinds(snap) == [("expire", "bob"), ("leave", "alice")]
+    assert (snap.events[1].ok, snap.events[1].note) == (False, "it said it was leaving")
+    src.poll_api()
+    assert len(src.snapshot().events) == 2, "told once"
 
 
-def test_coming_back_is_a_readmit_and_a_first_time_is_a_join(grange):
-    grange.set_granges([entry("alice")])
+def test_a_grange_that_starts_again_while_still_on_the_list_is_told_once(grange):
+    """A crash and a quick start: the new entry takes the old one's place, and the id is never
+    off the list (R6.7). The grange says the entry came by a restart, and its incarnation is
+    another one than before."""
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=3.0, incarnation=1000), peer("bob", 7, seen=5.0, incarnation=2000)])
     src, clock = source(grange)
     src.poll_api()
-    grange.set_granges([])
-    src.poll_api()
-    clock.tick(10)
-    grange.set_granges([entry("alice"), entry("carol")])
+    clock.tick(30)
+    grange.mesh["peers"][1] = peer("bob", 7, seen=0.2, incarnation=2500, admitted="restart", held_for=0.2)
     src.poll_api()
     snap = src.snapshot()
-    alice, carol = by_name(snap)["alice"], by_name(snap)["carol"]
-    assert (alice.back_kind, carol.back_kind) == ("readmit", "join")
-    assert alice.gone is None and alice.record is not None and alice.record.held_for == pytest.approx(0)
-    assert kinds(snap) == [("leave", "alice"), ("readmit", "alice"), ("join", "carol")]
+    assert [(e.kind, e.peer, e.ok, e.note) for e in snap.events] == [("restart", "bob", True, "it restarted")]
+    assert (by_name(snap)["bob"].back_kind, by_name(snap)["bob"].report.incarnation) == ("restart", 2500)
+    clock.tick(3)
+    grange.mesh["peers"][1] = peer("bob", 7, seen=1.0, incarnation=2500, admitted="restart", held_for=3.2)
+    src.poll_api()
+    assert len(src.snapshot().events) == 1, "the same life read again is no second restart"
+
+
+def test_a_grange_that_goes_with_its_address_is_gone_and_is_not_said_to_have_expired(grange):
+    """Its device is no longer listed, so the address is no longer discovered and nothing is
+    held under it. The forget map does not name it: whether it left or expired is not said."""
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=3.0), peer("bob", 7, seen=5.0)])
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(40)
+    del grange.mesh["peers"][1]
+    grange.mesh["forgotten"] = ["not an entry", forgot("carol", "expired", 500.0)]     # nor does a bad one break it
+    src.poll_api()
+    snap = src.snapshot()
+    assert [(e.kind, e.peer, e.ok, e.note) for e in snap.events] == [("gone", "bob", False, "its device is no longer listed")]
+    assert "bob" not in by_name(snap) and by_name(snap)["carol"].gone.kind == "expired"
+
+
+def test_a_mesh_that_names_no_group_is_not_taken_for_the_one_shown(grange):
+    """Every answer of a 1.2.0 grange says which group it is of. One that does not is not read
+    as if it were of the group shown."""
+    body = mesh("djp3", [peer("alice", 6, seen=3.0)])
+    del body["group"]
+    grange.mesh = {"default": body}
+    src, _ = source(grange)
+    src.poll_api()
+    snap = src.snapshot()
+    assert not snap.has_mesh and snap.peers == [] and snap.me.group == "default"
+
+
+def test_a_grange_that_comes_onto_the_list_came_as_the_grange_admitted_it(grange):
+    """`admitted` (R5.23): `first` when nothing was remembered for the id, `restart` when a greater
+    incarnation came, `readmit` when the one remembered was heard from again."""
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0), peer("bob", 7), peer("carol", 8), peer("frank", 9)])
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(10)
+    grange.mesh["peers"][1:] = [peer("bob", 7, seen=0.2, held_for=0.2, admitted="first"),
+                                peer("carol", 8, seen=0.2, held_for=0.2, admitted="restart"),
+                                peer("frank", 9, seen=0.2, held_for=0.2, admitted="readmit")]
+    src.poll_api()
+    snap = src.snapshot()
+    assert [(e.kind, e.peer, e.ok, e.note) for e in snap.events] == [
+        ("join", "bob", True, "its first report"), ("restart", "carol", True, "it restarted"),
+        ("readmit", "frank", True, "heard from again")]
+    peers = by_name(snap)
+    assert [peers[name].back_kind for name in ("alice", "bob", "carol", "frank")] == ["", "join", "restart", "readmit"]
+    assert peers["alice"].report.held_for == pytest.approx(900.0), "held a quarter of an hour: not lately"
     clock.tick(30)
-    assert by_name(src.snapshot())["carol"].back_age == pytest.approx(30)
+    assert by_name(src.snapshot())["carol"].back_age == pytest.approx(30.2)
     clock.tick(31)                                       # a minute on, it is no longer "lately"
     assert by_name(src.snapshot())["carol"].back_kind == ""
 
 
-def test_a_gone_record_is_remembered_ten_minutes_and_events_five(grange):
-    grange.set_granges([entry("alice")])
+def test_events_are_kept_five_minutes_and_a_grange_that_went_for_as_long_as_the_grange_remembers_it(grange):
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0)])
     src, clock = source(grange)
     src.poll_api()
-    grange.set_granges([])
+    grange.mesh["peers"] = []                            # her device is off the tailnet as well
+    grange.mesh["forgotten"] = [forgot("alice", "left", 0.0)]
     src.poll_api()
     clock.tick(299)
     assert kinds(src.snapshot()) == [("leave", "alice")]
     clock.tick(2)
     snap = src.snapshot()
-    assert snap.events == [] and "alice" in by_name(snap)
+    alice = by_name(snap)["alice"]
+    assert snap.events == [] and alice.key == "alice" and alice.address == "" and alice.bound is None
+    assert alice.gone.age == pytest.approx(301) and alice.gone.forget_left == pytest.approx(299)
     clock.tick(FORGET_S)
+    assert by_name(src.snapshot())["alice"].gone.forget_left == 0.0, "never less than nothing"
+    grange.mesh["forgotten"] = []                        # the grange's forget map has let her go (R6.6)
+    src.poll_api()
     assert src.snapshot().peers == []
 
 
-def test_a_gone_record_stays_while_its_device_is_listed(grange):
-    grange.set_granges([entry("alice")])
-    devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
+def test_a_forgotten_grange_whose_address_is_still_discovered_keeps_its_column(grange):
+    """A closed laptop: headscale still lists the device, so the address is still a peer, bound
+    to him, with no entry. He is one column, at his address, and not a second one by his id."""
+    grange.mesh = mesh("djp3", [peer("frank", 9, hint=False, failed=True, role="outside")])
+    grange.mesh["forgotten"] = [forgot("frank", "expired", 30.2)]
+    devices(grange, dev("frank", 9, online=False, active=False))
     src, clock = source(grange)
     src.poll_api(), src.poll_tailnet()
-    grange.set_granges([])
+    clock.tick(2)
+    snap = src.snapshot()
+    assert len(snap.peers) == 1
+    frank = snap.peers[0]
+    assert frank.key == frank.address == "100.64.0.9:7789" and frank.bound and frank.report is None
+    assert frank.gone.kind == "expired" and frank.gone.age == pytest.approx(32.2)
+    assert frank.gone.forget_left == pytest.approx(567.8) and frank.tailnet.online is False
+    grange.mesh["peers"][0] = peer("frank", 9, seen=0.1, held_for=0.1, admitted="readmit")       # the lid is opened
     src.poll_api()
-    clock.tick(FORGET_S + 100)
-    src.poll_tailnet()
-    alice = by_name(src.snapshot())["alice"]
-    assert alice.gone.kind == "left" and alice.gone.age == pytest.approx(FORGET_S + 100)
-    assert alice.tailnet.online and alice.key == "100.64.0.6:7789"
+    frank = src.snapshot().peers[0]
+    assert frank.report is not None and frank.gone is None and frank.back_kind == "readmit"
+
+
+def test_changing_the_group_shown_is_not_every_grange_of_it_coming_and_going(grange):
+    two_groups(grange)
+    src, clock = source(grange)
+    src.poll_api()
+    src.choose("staging")
+    src.poll_api()
+    assert src.snapshot().events == [], "bob did not join, and alice did not leave: it is another list"
+    clock.tick(10)
+    grange.mesh["staging"]["peers"].append(peer("carol", 8, seen=0.3, held_for=0.3))
+    src.poll_api()
+    assert kinds(src.snapshot()) == [("join", "carol")], "within a group, it is news as ever"
+    src.choose("default")
+    src.poll_api()
+    assert kinds(src.snapshot()) == [("join", "carol")]
+
+
+# ---- whether a grange carries the group, and what this grange says of itself -------------------------
+def test_whether_a_teammates_grange_carries_the_group_is_as_this_grange_knows_it(grange):
+    """True once an exchange about the group with it went well, False once it has said it does
+    not, and not known until either (R5.21)."""
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0), peer("bob", 7, carries=False, role="outside"),
+                                mesh_peer("100.64.0.8:7789", carries=None), peer("frank", 9, carries="yes")])
+    src, _ = source(grange)
+    src.poll_api()
+    peers = by_name(src.snapshot())
+    assert [peers[name].carries for name in ("alice", "bob", "100.64.0.8:7789", "frank")] == [True, False, None, None]
+    assert peers["alice"].report is not None and peers["bob"].report is None, "no entry is held for one that does not"
+
+
+def test_a_grange_that_no_statement_was_put_to_has_no_age_for_the_last_one(grange):
+    grange.mesh = mesh("djp3", local_api={"long_polls": 0, "statements_put": 0, "last_put_age_s": None})
+    src, _ = source(grange)
+    src.poll_api()
+    me = src.snapshot().me
+    assert (me.statements_put, me.last_put_age, me.longpolls) == (0, None, 0)
+    assert (me.proto, me.counter) == (3, 418)
+
+
+def test_the_last_good_exchange_is_that_of_the_group_shown(grange):
+    """/health counts an exchange about any group (R5.14). A group that no other grange carries
+    has had none, however well another of this grange's groups is doing."""
+    grange.health["last_gossip_age_s"] = 0.5
+    grange.mesh = mesh("djp3")
+    grange.mesh["gossip"]["last_ok_age_s"] = None
+    src, _ = source(grange)
+    src.poll_api()
+    assert src.snapshot().me.last_gossip_age is None, "never, for this group"
+    grange.mesh["gossip"]["last_ok_age_s"] = 42.0
+    src.poll_api()
+    assert src.snapshot().me.last_gossip_age == pytest.approx(42.0)
+
+
+# ---- a grange this viewer does not read ---------------------------------------------------------------
+def test_a_grange_that_speaks_another_protocol_is_said_to_in_one_line(grange):
+    grange.mesh = mesh("djp3", proto=4)
+    src, _ = source(grange)
+    src.poll_api()
+    snap = src.snapshot()
+    assert snap.me.proto == 4
+    assert snap.note == "this grange speaks protocol 4; this viewer reads protocol 3 (agent-grange 1.2.0)"
+    grange.mesh["proto"] = 3
+    src.poll_api()
+    assert src.snapshot().note == ""
+
+
+def test_a_board_that_is_not_by_group_is_said_to_be_in_one_line_and_nobody_is_read_from_it(grange):
+    """Up to release 1.1.0 a board listed granges, each with its agents. No such shape is read."""
+    grange.picture = {"cursor": 5, "grange": "djp3", "incarnation": 1000, "granges": [
+        {"grange": "djp3", "seen_age_s": 0.0, "farm_age_s": 5.0, "farm_stale": False,
+         "agents": [{"owner": "djp3", "name": "pr-7 docs", "state": "busy"}]},
+        {"grange": "alice", "seen_age_s": 2.0, "farm_age_s": 8.0, "farm_stale": False, "agents": []}]}
+    devices(grange, dev("alice", 6))
+    src, clock = source(grange)
+    assert src.poll_api() and src.poll_tailnet()
+    snap = src.snapshot()
+    assert snap.note == "this grange's board is not by group; this viewer reads protocol 3 (agent-grange 1.2.0)"
+    assert snap.leads == [] and snap.news == [] and snap.watched is None and (snap.me.group, snap.me.groups) == ("", ())
+    alice = by_name(snap)["alice"]
+    assert len(snap.peers) == 1 and alice.report is None and alice.tailnet is not None, "her device, and no record"
+    assert grange.asked_mesh() == [None], "no group is known to ask about"
+
+    grange.mesh = {"grange": "djp3", "address": "100.64.0.5:7789", "group": "default", "proto": 2, "rev": 14,
+                   "counter": 912, "peers": [], "forgotten": [], "refusals": []}
+    clock.tick(61)
+    src.poll_api()
+    snap = src.snapshot()
+    assert snap.note == "this grange speaks protocol 2; this viewer reads protocol 3 (agent-grange 1.2.0)"
+    assert snap.leads == []
 
 
 # ---- nothing answers, the image is stale, the grange restarts --------------------------------------
 def test_nothing_answering_freezes_the_last_picture(grange):
     """The port is the sidecar's to publish, so a sidecar that stops takes the grange's whole
     API with it, what it said of the tailnet included. What was last read stays, and stops."""
-    grange.set_granges([entry("alice", seen=2.0, farm=8.0)])
+    grange.set_leads([lead("alice-web", 2, expires=WALL + 300.0)])
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=2.0)])
     devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5", handshake=10.0))
     src, clock = source(grange)
     src.api.timeout = 0.5
@@ -231,13 +648,16 @@ def test_nothing_answering_freezes_the_last_picture(grange):
     snap = src.snapshot()
     assert not snap.reachable and snap.ever_reached and snap.unreachable_for == pytest.approx(6)
     alice = by_name(snap)["alice"]
-    assert alice.record.seen_age == pytest.approx(6.0)   # 2 s, plus the 4 s before it went: then it stops
-    assert alice.record.farm_age == pytest.approx(12.0)
-    assert snap.me.farm_age == pytest.approx(9.0)
+    assert alice.report.seen_age == pytest.approx(6.0)   # 2 s, plus the 4 s before it went: then it stops
+    assert alice.report.held_for == pytest.approx(904.0)
+    assert snap.me.last_put_age == pytest.approx(11.0) and snap.me.last_gossip_age == pytest.approx(4.3)
     assert alice.tailnet.stale and alice.tailnet.path == "direct", "last known: nobody to ask"
     assert alice.tailnet.handshake_age == pytest.approx(14.0), "and its ages stopped with the rest"
     assert snap.sidecar.since == pytest.approx(604.0)
     assert snap.sidecar.stale and snap.sidecar.state == "ok", "what your own sidecar was, when last heard of"
+    assert snap.leads[0].left == pytest.approx(296.0) and snap.leads[0].count == 2, \
+        "nor does a statement run out while nobody says it still stands"
+    assert snap.watched == pytest.approx(4.0)
 
 
 def test_a_grange_never_reached_says_so():
@@ -247,7 +667,7 @@ def test_a_grange_never_reached_says_so():
     clock.tick(5)
     snap = src.snapshot()
     assert not snap.reachable and not snap.ever_reached and snap.unreachable_for == pytest.approx(5)
-    assert snap.peers == [] and snap.me.gid == ""
+    assert snap.peers == [] and snap.leads == [] and snap.me.gid == "" and snap.me.groups == ()
     assert not snap.has_tailnet and not snap.has_mesh and snap.sidecar.state == "unknown"
 
 
@@ -255,15 +675,14 @@ def test_a_stale_image_stops_the_grange_and_nothing_it_said_is_handed_on(grange)
     """The tag moved: every route answers 503 and the grange gossips with nobody (R5.16).
     Nothing keeps up what it said before, so none of it is in the Snapshot. Nor is anything
     of its sidecar: GET /v1/tailnet answers 503 with the rest (R5.19)."""
-    grange.set_granges([entry("alice", seen=2.0, farm=8.0, agents=3), entry("bob", seen=4.0)])
+    grange.set_leads([lead("alice-web", 3), lead("bob-docs", 1)])
     grange.health.update(peers_discovered=2, peers_live=2, last_gossip_age_s=0.5)
     devices(grange, dev("alice", 6, cur_addr="192.168.1.26:41641", handshake=40.0))
     src, clock = source(grange)
     assert src.poll_api() and src.poll_tailnet()
     before = src.snapshot()
-    assert not before.refusing and by_name(before)["alice"].record is not None and before.me.agents == 1
+    assert not before.refusing and len(before.leads) == 2 and before.watched is not None
     assert before.has_tailnet and by_name(before)["alice"].tailnet.path == "direct"
-    assert len(before.farms["alice"]) == 3 and before.farm_watched is not None
     clock.tick(3)
     grange.stale = STALE_BODY                            # the tag moved
     assert src.poll_api() is False
@@ -277,12 +696,12 @@ def test_a_stale_image_stops_the_grange_and_nothing_it_said_is_handed_on(grange)
     assert me.fresh_summary == "the tag moved past this image"
     assert me.stale_for == pytest.approx(10.0)
     assert me.gid == "djp3" and me.address == "", "who it is, and no more: where it is came from its sidecar"
-    assert me.farm_age is None and me.last_gossip_age is None and me.agents == 0 and me.cursor == 0
+    assert me.last_gossip_age is None and me.cursor == 0 and (me.group, me.groups) == ("", ())
     assert me.peers_live is None and me.peers_discovered is None
     assert snap.peers == [], "nothing says who is there now, not even the sidecar"
     assert not snap.has_tailnet and snap.sidecar.state == "unknown" and snap.sidecar.path_bytes == {}
     assert ("refused", 503) in [(e.kind, e.status) for e in snap.events]
-    assert snap.farms == {} and snap.farm_news == [] and snap.farm_watched is None, "nor any agent"
+    assert snap.leads == [] and snap.news == [] and snap.watched is None, "nor any lead agent, nor any agent"
     clock.tick(50)
     assert src.snapshot().me.stale_for == pytest.approx(60.0)
     grange.stale = None                                  # make update
@@ -290,20 +709,19 @@ def test_a_stale_image_stops_the_grange_and_nothing_it_said_is_handed_on(grange)
     assert src.poll_tailnet(), "asked again the moment it runs, not a minute later"
     snap = src.snapshot()
     assert not snap.refusing and snap.me.stale_for is None
-    assert by_name(snap)["alice"].record.seen_age == pytest.approx(2.0) and "bob" in by_name(snap)
+    assert [(la.name, la.count) for la in snap.leads] == [("alice-web", 3), ("bob-docs", 1)]
     assert snap.has_tailnet and by_name(snap)["alice"].tailnet.path == "direct"
-    assert len(snap.farms["alice"]) == 3
 
 
 def test_a_stale_image_met_with_nothing_but_the_board_leaves_only_that_it_is_stale(grange):
-    grange.set_granges([entry("alice", seen=2.0)])
+    grange.set_leads([lead("alice-web", 2)])
     src, clock = source(grange)
     src.poll_api()
     grange.stale = STALE_BODY
     src.poll_api()
     clock.tick(4)
     snap = src.snapshot()
-    assert snap.refusing and snap.peers == [] and not snap.has_tailnet
+    assert snap.refusing and snap.peers == [] and snap.leads == [] and not snap.has_tailnet
     assert snap.me.image_stale and snap.me.stale_for == pytest.approx(4.0)
 
 
@@ -317,134 +735,149 @@ def test_a_grange_first_met_with_a_stale_image_is_refusing_not_waiting(grange):
     assert snap.me.built == "bf6e87e" and snap.me.stale_for == pytest.approx(2.0) and snap.peers == []
 
 
-def test_a_restart_is_one_event_not_a_board_of_joins(grange):
-    grange.set_granges([entry("alice"), entry("bob")])
+def test_a_restart_is_one_event_not_a_list_of_joins(grange):
+    """A grange that has just started holds no entry, and its startup repairs bring it every
+    one. Nobody joined, and nobody who is not back yet has left."""
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0), peer("bob", 7, seen=1.0), peer("carol", 8),
+                                peer("frank", 9)])
     src, clock = source(grange)
     src.poll_api()
-    assert src.snapshot().me.cursor == 2
     src._lost()                                          # make down ...
     clock.tick(20)
-    grange.set_granges([entry("alice")], incarnation=2000, cursor=1)       # ... make up: cursor from 1 (R5.8)
+    grange.restart(2000)                                 # ... make up: cursor from 1 (R5.8)
+    grange.mesh["peers"][:2] = [peer("alice", 6, seen=0.1, held_for=0.1), peer("bob", 7)]
     src.poll_api()
     clock.tick(1)
-    grange.set_granges([entry("alice"), entry("bob"), entry("carol")], cursor=2)   # the board refilling
+    grange.mesh["peers"][1:3] = [peer("bob", 7, seen=0.2, held_for=0.2), peer("carol", 8, seen=0.2, held_for=0.2)]
+    src.poll_api()                                       # its list refilling
+    snap = src.snapshot()
+    assert snap.reachable and (snap.me.incarnation, snap.me.cursor) == (2000, 1)
+    assert [(e.kind, e.peer, e.ok) for e in snap.events] == [("restart", "djp3", True)]
+    assert by_name(snap)["bob"].gone is None and by_name(snap)["carol"].report is not None
+    clock.tick(10)
+    grange.mesh["peers"][3] = peer("frank", 9, seen=0.1, held_for=0.1)
+    src.poll_api()
+    assert kinds(src.snapshot())[-1] == ("join", "frank")  # later arrivals are news again
+
+
+def test_a_corrected_incarnation_is_not_a_restart(grange):
+    grange.set_leads([lead("alice-web")])
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0)])
+    src, _ = source(grange)
+    src.poll_api()
+    grange.set_leads([lead("alice-web")], incarnation=1001)               # R4.8: the cursor carries on
     src.poll_api()
     snap = src.snapshot()
-    assert snap.reachable and (snap.me.incarnation, snap.me.cursor) == (2000, 2)
-    assert kinds(snap) == [("restart", "djp3")]             # bob did not "leave": the board started over
-    assert by_name(snap)["bob"].gone is None and by_name(snap)["carol"].back_kind == ""
-    clock.tick(10)
-    grange.set_granges([entry("alice"), entry("bob"), entry("carol"), entry("dave")])
-    src.poll_api()
-    assert kinds(src.snapshot())[-1] == ("join", "dave")  # later arrivals are news again
+    assert snap.me.incarnation == 1001 and snap.events == [] and snap.news == []
 
 
-# ---- the farm news: one answer compared with the next -----------------------------------------------
-def told(snap) -> list:
-    return [(c.grange, c.kind, c.name, c.before, c.after) for c in snap.farm_news]
-
-
-def test_the_farm_news_is_what_changed_between_two_answers(grange):
-    grange.set_farm([("viz-pr-9 farm news", "busy")])
-    grange.set_granges([entry("alice", agents=[("pr-7 docs", "busy"), ("pr-8 lint", "idle")])])
+# ---- the news: one answer of the board compared with the next ---------------------------------------
+def test_the_news_is_what_changed_between_two_answers(grange):
+    bob = lead("bob-docs", [("pr-9 news", "busy")])
+    grange.set_leads([lead("alice-web", [("pr-7 docs", "busy"), ("pr-8 lint", "idle")]), bob])
     src, clock = source(grange)
     src.poll_api()
     snap = src.snapshot()
-    assert snap.farm_news == [] and snap.farm_watched == pytest.approx(0), "the first answer is where it starts"
-    assert [(a.name, a.state) for a in snap.farms["alice"]] == [("pr-7 docs", "busy"), ("pr-8 lint", "idle")]
-    assert [(a.name, a.state) for a in snap.farms["djp3"]] == [("viz-pr-9 farm news", "busy")], "this Mac's farm too"
+    assert snap.news == [] and snap.watched == pytest.approx(0), "the first answer is where it starts"
+    assert [(a.name, a.state) for a in by_lead(snap)["alice-web"].agents] == [("pr-7 docs", "busy"),
+                                                                              ("pr-8 lint", "idle")]
 
     clock.tick(4)
-    grange.set_granges([entry("alice", agents=[("pr-7 docs", "waiting"), ("pr-11 tests", "busy")])])
+    alice = lead("alice-web", [("pr-7 docs", "waiting"), ("pr-11 tests", "busy")], statement_serial=2)
+    grange.set_leads([alice, bob])
     src.poll_api()
-    assert told(src.snapshot()) == [("alice", "state", "pr-7 docs", "busy", "waiting"),
-                                    ("alice", "started", "pr-11 tests", "", "busy"),
-                                    ("alice", "ended", "pr-8 lint", "idle", "")]
+    assert told(src.snapshot()) == [("alice-web", "state", "pr-7 docs", "busy", "waiting"),
+                                    ("alice-web", "started", "pr-11 tests", "", "busy"),
+                                    ("alice-web", "ended", "pr-8 lint", "idle", "")]
     clock.tick(3)
-    grange.set_farm([("viz-pr-9 farm news", "waiting")])
+    grange.set_leads([alice, lead("bob-docs", [("pr-9 news", "waiting")], statement_serial=2)])
     src.poll_api()
     snap = src.snapshot()
-    assert told(snap)[-1] == ("djp3", "state", "viz-pr-9 farm news", "busy", "waiting")
-    assert [c.age for c in snap.farm_news] == pytest.approx([3, 3, 3, 0]) and snap.farm_watched == pytest.approx(7)
+    assert told(snap)[-1] == ("bob-docs", "state", "pr-9 news", "busy", "waiting")
+    assert [c.age for c in snap.news] == pytest.approx([3, 3, 3, 0]) and snap.watched == pytest.approx(7)
     clock.tick(1)
-    grange.touch("alice", seen_age_s=0.5)                # a heartbeat: nothing any farm said changed
+    grange.refresh("alice-web", statement_serial=3, expires_at=at(308))  # signed again: nothing it said changed
     src.poll_api()
-    assert len(src.snapshot().farm_news) == 4
+    assert len(src.snapshot().news) == 4
     assert grange.wrote() == []
 
 
-def test_a_grange_leaving_the_board_takes_its_agents_as_one_piece_of_news(grange):
-    grange.set_granges([entry("alice", seen=3.0, agents=3), entry("bob", seen=5.0, agents=2)])
+def test_a_lead_agent_going_off_the_board_takes_its_agents_as_one_piece_of_news(grange):
+    """Its statement expired (R4.20), or a newer key for it was taken (R4.14). The board does not
+    say which. The time the statement had left does: one that goes with minutes to run did not
+    expire."""
+    grange.set_leads([lead("alice-web", 3, expires=WALL + 300.0), lead("bob-docs", 2, expires=WALL + 60.0)])
     src, clock = source(grange)
     src.poll_api()
-    clock.tick(1)
-    grange.touch("bob", seen_age_s=58.5)
-    src.poll_api()
-    clock.tick(1)
-    grange.set_granges([entry("alice", seen=1.0, agents=3)])             # bob, silent a minute, is dropped
+    clock.tick(61)
+    grange.set_leads([lead("alice-web", 3, expires=WALL + 300.0)])       # bob-docs stopped signing: it ran out
     src.poll_api()
     clock.tick(2)
-    grange.set_granges([])                                               # alice withdraws
+    grange.set_leads([])                                                 # with 237 s to run: a new key for alice-web
     src.poll_api()
     clock.tick(10)
-    grange.set_granges([entry("alice", agents=1), entry("carol", agents=4)])
+    grange.set_leads([lead("alice-web", 1, key_serial=2, expires=WALL + 373.0), lead("carol-api", 4)])
     src.poll_api()
-    assert [(c.grange, c.kind, c.agents, c.note) for c in src.snapshot().farm_news] == [
-        ("bob", "off", 2, "expired"), ("alice", "off", 3, "left"),
-        ("alice", "on", 1, "back on the board"), ("carol", "on", 4, "first record")]
+    assert [(c.lead, c.kind, c.agents, c.note) for c in src.snapshot().news] == [
+        ("bob-docs", "off", 2, "its statement expired"), ("alice-web", "off", 3, "its key was replaced"),
+        ("alice-web", "on", 1, ""), ("carol-api", "on", 4, "")]
 
 
-def test_a_restart_refilling_the_board_is_not_farm_news(grange):
-    grange.set_granges([entry("alice", agents=2), entry("bob", agents=1)])
+def test_a_statement_that_goes_within_seconds_of_its_time_expired(grange):
+    """The grange's clock and this Mac's are taken to be within a few seconds (R4.21)."""
+    grange.set_leads([lead("alice-web", 1, expires=WALL + 104.0), lead("bob-docs", 1, expires=WALL + 106.0)])
     src, clock = source(grange)
     src.poll_api()
-    src._lost()                                          # make down ...
-    clock.tick(20)
-    grange.set_granges([entry("alice", agents=2)], incarnation=2000, cursor=1)   # ... make up
+    clock.tick(100)
+    grange.set_leads([])
     src.poll_api()
-    clock.tick(1)
-    grange.set_granges([entry("alice", agents=2), entry("bob", agents=1)], cursor=2)
-    src.poll_api()
-    assert src.snapshot().farm_news == [], "bob's agent did not end and start: the board started over"
-    clock.tick(10)
-    grange.set_granges([entry("alice", agents=[("alice-pr-0 task", "idle"), ("alice-pr-1 task", "busy")]),
-                        entry("bob", agents=1)])
-    src.poll_api()
-    assert told(src.snapshot()) == [("alice", "state", "alice-pr-0 task", "busy", "idle")], "later changes are news again"
+    assert [(c.lead, c.note) for c in src.snapshot().news] == [("alice-web", "its statement expired"),
+                                                               ("bob-docs", "its key was replaced")]
 
 
-def test_this_grange_restarting_does_not_start_its_own_agents_again(grange):
-    """A grange that has just started has heard nothing from its farm: it lists it with nobody
-    in it and no farm age, until agent-farm next pushes, which can take 30 s (R5.2). That is
-    long after the board has refilled, and nobody started."""
-    mine = [("viz-pr-13 farm news", "busy"), ("viz-pr-9 docs", "idle")]
-    grange.set_farm(mine)
-    grange.set_granges([entry("alice", agents=2)])
+def test_a_restart_refilling_the_board_is_not_news(grange):
+    """A board is empty when its grange starts, until the first repair has refilled it (R5.31)."""
+    grange.set_leads([lead("alice-web", 2), lead("bob-docs", 1)])
     src, clock = source(grange)
     src.poll_api()
     src._lost()                                          # make down ...
     clock.tick(20)
     grange.restart(2000)                                 # ... make up
     src.poll_api()
-    snap = src.snapshot()
-    assert snap.farms == {"djp3": None}, "its farm has not reported: not known, which is not nobody"
+    assert src.snapshot().leads == [] and src.snapshot().news == []
     clock.tick(1)
-    grange.set_granges([entry("alice", agents=2)])       # the board refilling
+    grange.set_leads([lead("alice-web", 2)])
     src.poll_api()
-    clock.tick(24)
-    grange.set_farm(mine)                                # agent-farm's next push, long after the quiet
+    clock.tick(1)
+    grange.set_leads([lead("alice-web", 2), lead("bob-docs", 1)])
     src.poll_api()
-    snap = src.snapshot()
-    assert snap.farm_news == [] and [(a.name, a.state) for a in snap.farms["djp3"]] == mine
-    clock.tick(3)
-    grange.set_farm([("viz-pr-13 farm news", "waiting")])                # and now something did change
+    assert src.snapshot().news == [], "no lead agent went off the board and came back: the board started over"
+    clock.tick(10)
+    grange.set_leads([lead("alice-web", [("alice-web-pr-0 task", "idle"), ("alice-web-pr-1 task", "busy")],
+                           statement_serial=2), lead("bob-docs", 1)])
     src.poll_api()
-    assert told(src.snapshot()) == [("djp3", "state", "viz-pr-13 farm news", "busy", "waiting"),
-                                    ("djp3", "ended", "viz-pr-9 docs", "idle", "")]
+    assert told(src.snapshot()) == [("alice-web", "state", "alice-web-pr-0 task", "busy", "idle")], \
+        "later changes are news again"
 
 
-def test_an_agent_that_ended_while_this_grange_was_down_is_told_when_its_farm_reports(grange):
-    grange.set_farm([("a", "busy"), ("b", "idle")])
+def test_a_lead_agent_that_is_not_back_once_the_board_has_refilled_went_off_it(grange):
+    """Its statement expired while this grange was down, or no grange it has reached holds it.
+    Which, nothing says."""
+    grange.set_leads([lead("alice-web", 2), lead("bob-docs", 1)])
+    src, clock = source(grange)
+    src.poll_api()
+    src._lost()
+    clock.tick(20)
+    grange.restart(2000, [lead("alice-web", 2)])
+    src.poll_api()
+    assert src.snapshot().news == [], "not yet: the board is still refilling"
+    clock.tick(6)
+    src.poll_api()
+    assert [(c.lead, c.kind, c.agents, c.note) for c in src.snapshot().news] == [("bob-docs", "off", 1, "")]
+
+
+def test_an_agent_that_ended_while_this_grange_was_down_is_told_when_its_lead_agent_is_heard_again(grange):
+    grange.set_leads([lead("alice-web", [("a", "busy"), ("b", "idle")])])
     src, clock = source(grange)
     src.poll_api()
     src._lost()
@@ -452,120 +885,154 @@ def test_an_agent_that_ended_while_this_grange_was_down_is_told_when_its_farm_re
     grange.restart(2000)
     src.poll_api()
     clock.tick(2)                                        # inside the quiet: it is a change, not a refill
-    grange.set_farm([("a", "busy")])
+    grange.set_leads([lead("alice-web", [("a", "busy")], statement_serial=2)])
     src.poll_api()
-    assert told(src.snapshot()) == [("djp3", "ended", "b", "idle", "")]
+    assert told(src.snapshot()) == [("alice-web", "ended", "b", "idle", "")]
 
 
-def test_a_teammates_grange_restarting_does_not_end_and_start_its_agents(grange):
-    """Its record comes back with no agents and no farm age; its farm reports again within
-    30 s. In between, what its farm says is not known."""
-    hers = [("pr-7 docs", "busy"), ("pr-8 lint", "idle")]
-    grange.set_granges([entry("alice", agents=hers)])
+def test_the_news_stops_ageing_while_nothing_answers(grange):
+    grange.set_leads([lead("alice-web", 1)])
     src, clock = source(grange)
     src.poll_api()
-    clock.tick(5)
-    grange.set_granges([entry("alice", farm=None, agents=0)])            # her grange restarted
-    src.poll_api()
-    snap = src.snapshot()
-    assert snap.farm_news == [] and snap.farms["alice"] is None
-    assert by_name(snap)["alice"].record.agents == 0, "the Stack still draws what the record says"
-    clock.tick(12)
-    grange.set_granges([entry("alice", agents=hers)])
-    src.poll_api()
-    assert src.snapshot().farm_news == []
-    clock.tick(3)
-    grange.set_granges([entry("alice", agents=[("pr-7 docs", "waiting"), ("pr-8 lint", "idle")])])
-    src.poll_api()
-    assert told(src.snapshot()) == [("alice", "state", "pr-7 docs", "busy", "waiting")]
-
-
-def test_a_viewer_opened_just_after_the_grange_does_not_report_its_farms_first_push(grange):
-    grange.restart(1000)                                 # up a moment ago: nothing heard from its farm
-    src, clock = source(grange)
-    src.poll_api()
-    assert src.snapshot().farms == {"djp3": None}
-    clock.tick(18)
-    grange.set_farm([("a", "busy"), ("b", "idle"), ("c", "idle")])
-    src.poll_api()
-    snap = src.snapshot()
-    assert snap.farm_news == [] and len(snap.farms["djp3"]) == 3
-
-
-def test_a_grange_that_joins_is_told_once_its_farm_is_heard(grange):
-    grange.set_granges([entry("alice")])
-    src, clock = source(grange)
-    src.poll_api()
-    clock.tick(10)
-    grange.set_granges([entry("alice"), entry("carol", farm=None, agents=0)])
-    src.poll_api()
-    snap = src.snapshot()
-    assert kinds(snap) == [("join", "carol")] and snap.farm_news == [], "on the board; her farm not heard yet"
-    clock.tick(9)
-    grange.set_granges([entry("alice"), entry("carol", agents=4)])
-    src.poll_api()
-    assert [(c.grange, c.kind, c.agents, c.note) for c in src.snapshot().farm_news] == [("carol", "on", 4, "first record")]
-
-
-def test_the_farm_news_stops_ageing_while_nothing_answers(grange):
-    grange.set_granges([entry("alice", agents=1)])
-    src, clock = source(grange)
-    src.poll_api()
-    grange.set_granges([entry("alice", agents=2)])
+    grange.set_leads([lead("alice-web", 2, statement_serial=2)])
     src.poll_api()
     clock.tick(4)
     src._lost()
     clock.tick(30)
     snap = src.snapshot()
-    assert not snap.reachable and [c.age for c in snap.farm_news] == pytest.approx([4])
-    assert snap.farm_watched == pytest.approx(4) and len(snap.farms["alice"]) == 2, "the last picture, as it froze"
+    assert not snap.reachable and [c.age for c in snap.news] == pytest.approx([4])
+    assert snap.watched == pytest.approx(4) and snap.leads[0].count == 2, "the last picture, as it froze"
 
 
-def test_an_agent_reported_without_a_name_or_a_state_does_not_break_the_reading(grange):
-    grange.set_granges([{**entry("alice"), "agents": [{"owner": "alice"}, {"name": 7, "state": None}, "junk"]}])
-    src, _ = source(grange)
-    assert src.poll_api()
-    assert [(a.name, a.state) for a in src.snapshot().farms["alice"]] == [("?", "?"), ("7", "?")]
-
-
-def test_two_agents_reported_without_a_name_are_told_apart_by_what_they_do(grange):
+def test_two_agents_listed_without_a_name_are_told_apart_by_what_they_do(grange):
     """Each reads "?", so they share a name. The busy one ending is the busy one ending."""
     def alice(*states):
-        return {**entry("alice"), "agents": [{"owner": "alice", "state": state} for state in states]}
-    grange.set_granges([alice("busy", "idle")])
+        return {**lead("alice-web"), "agents": [{"github_account": "alice", "state": state} for state in states]}
+    grange.set_leads([alice("busy", "idle")])
     src, clock = source(grange)
     src.poll_api()
     clock.tick(2)
-    grange.set_granges([alice("idle")])
+    grange.set_leads([alice("idle")])
     src.poll_api()
-    assert told(src.snapshot()) == [("alice", "ended", "?", "busy", "")]
+    assert told(src.snapshot()) == [("alice-web", "ended", "?", "busy", "")]
 
 
-def test_names_and_states_come_in_as_one_line_with_no_control_character(grange):
+# ---- words from other machines ------------------------------------------------------------------------
+AS_AN_ID = r"\x1b]52;c;cHduZWQ=\x07\x1b[2J\x9b2J\x0ax"   # HOSTILE after an id: every character of it written out
+AS_A_WORD = "]52;c;cHduZWQ=[2J2J x"                        # and after any other word: one line, with what a
+                                                           # terminal would obey left out
+
+
+def unsafe(word: str) -> bool:
+    """It has a character a terminal would obey, or one that would end the row."""
+    return any(ch < " " or "\x7f" <= ch <= "\x9f" for ch in word)
+
+
+def words(value):
+    """Every text in a Snapshot, wherever it is."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from words(k)
+            yield from words(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from words(v)
+    elif isinstance(value, str):
+        yield value
+
+
+def test_names_states_and_accounts_come_in_as_one_line_with_no_control_character(grange):
     """They were typed on somebody else's Mac and are drawn on this one's terminal. A line
     break would split a row of the pane; an escape sequence would be an order to the terminal."""
-    grange.set_granges([entry("alice", agents=[("line one\nline two", "busy"),
-                                               ("red\x1b]0;owned\x07 name", "id\x1b[31mle"),
-                                               ("\x1b\x07", "\n")])])
+    def alice(state: str, serial: int) -> dict:
+        return lead("alice-web", [("line one\nline two", state), ("red\x1b]0;owned\x07 name", "id\x1b[31mle"),
+                                  ("\x1b\x07", "\n")], statement_serial=serial, account="al\x1b[2Jice\n")
+    grange.set_leads([alice("busy", 1)])
     src, clock = source(grange)
     src.poll_api()
-    assert [(a.name, a.state) for a in src.snapshot().farms["alice"]] == [
-        ("line one line two", "busy"), ("red]0;owned name", "id[31mle"), ("?", "?")]
+    assert [(a.name, a.state, a.account) for a in src.snapshot().leads[0].agents] == [
+        ("line one line two", "busy", "al[2Jice"), ("red]0;owned name", "id[31mle", "al[2Jice"), ("?", "?", "al[2Jice")]
     clock.tick(2)
-    grange.set_granges([entry("alice", agents=[("line one\nline two", "wait\x1bing"),
-                                               ("red\x1b]0;owned\x07 name", "id\x1b[31mle"), ("\x1b\x07", "\n")])])
+    grange.set_leads([alice("wait\x1bing", 2)])
     src.poll_api()
-    assert told(src.snapshot()) == [("alice", "state", "line one line two", "busy", "waiting")], "the news likewise"
+    assert told(src.snapshot()) == [("alice-web", "state", "line one line two", "busy", "waiting")], "the news likewise"
 
 
-def test_a_corrected_incarnation_is_not_a_restart(grange):
-    grange.set_granges([entry("alice")])
+def test_hostnames_and_what_a_refusal_said_come_in_as_one_line_with_no_control_character(grange):
+    """A sidecar's hostname and what a refusal said were typed on somebody else's machine."""
+    said = afternoon()
+    said["peers"][0].update(hostname="grange-ca\x1b[31mrol\n", last_error="group\x1b]0;owned\x07 'x'\nis not 'y'")
+    said["refusals"][1].update(source="100.64.0.40\n", note="no\ttag\x1b[2J")
+    grange.mesh = said
+    devices(grange, dev("ca\x1b[31mrol\n", 13, relay="hs\x1b[0m"), health=["warn\x07ing\nmore"])
+    src, _ = source(grange)
+    src.poll_api(), src.poll_tailnet()
+    snap = src.snapshot()
+    carol = next(p for p in snap.peers if p.address == "100.64.0.13:7789")
+    assert carol.hostname == "grange-ca[31mrol" and carol.name == "ca[31mrol"
+    assert carol.gossip.last_note == "group]0;owned 'x' is not 'y'" and carol.tailnet.relay == "hs[0m"
+    assert [(e.peer, e.note) for e in snap.strangers] == [("100.64.0.40", "no tag[2J")]
+    assert snap.sidecar.health == ("warning more",)
+
+
+def test_an_id_keeps_every_character_written_out_so_two_that_differ_still_differ(grange):
+    """A lead agent's id and a grange's. A grange holds every id to the rule for one (R5.28), so
+    none has such a character; whatever answers on the port is not trusted to be a grange."""
+    grange.set_leads([lead("bob-docs", 1), lead("bob-docs\x07", 2), lead("bob-docs\x1b[2J", 3)])
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0), peer("alice\x07", 7, seen=1.0)],
+                       [known("bob-docs"), known("bob-docs\x07"), known("carol-api\n")])
     src, _ = source(grange)
     src.poll_api()
-    grange.set_granges([entry("alice")], incarnation=1001)                 # R4.8: the cursor carries on
+    snap = src.snapshot()
+    assert [(la.name, la.count) for la in snap.leads] == [
+        ("bob-docs", 1), (r"bob-docs\x07", 2), (r"bob-docs\x1b[2J", 3), (r"carol-api\x0a", None)]
+    assert sorted(p.name for p in snap.peers) == ["alice", r"alice\x07"]
+
+
+def test_no_word_of_a_snapshot_can_tell_the_terminal_to_do_anything(grange):
+    """Every text of the board, the mesh and the tailnet with an escape sequence and a line
+    break after it: ids, agents' names, states and accounts, hostnames, what a refusal said.
+    The names of the group are left as they are, so that the mesh is still that of the group
+    shown."""
+    def board(state: str, serial: int) -> list:
+        return spoiled([lead("alice-web", [("pr-7 docs", state)], statement_serial=serial), lead("bob-docs", 1)])
+
+    def spoiled_mesh(*more) -> dict:
+        said = afternoon()
+        said["peers"] += more
+        return {**spoiled(said), "group": "default", "groups": ["default"]}
+    grange.picture["grange"] += HOSTILE
+    grange.set_leads(board("busy", 1))
+    grange.mesh, grange.tailnet = spoiled_mesh(), spoiled(team())
+    src, clock = source(grange)
+    assert src.poll_api() and src.poll_tailnet()
+    clock.tick(5)
+    grange.set_leads(board("idle", 2))                                   # something to tell: a change of state,
+    grange.mesh = spoiled_mesh(peer("frank", 9, seen=0.2, held_for=0.2))  # and a grange that joins
+    assert src.poll_api()
+    snap = src.snapshot()
+    assert snap.has_mesh and snap.has_tailnet and len(snap.peers) == 4 and len(snap.strangers) == 1
+    assert snap.me.gid == "djp3" + AS_AN_ID
+    assert [la.name for la in snap.leads] == ["alice-web" + AS_AN_ID, "bob-docs" + AS_AN_ID], \
+        "the same id on the board and in the mesh is still one lead agent"
+    assert [(c.lead, c.kind, c.name, c.before, c.after) for c in snap.news] == [
+        ("alice-web" + AS_AN_ID, "state", "pr-7 docs" + AS_A_WORD, "busy" + AS_A_WORD, "idle" + AS_A_WORD)]
+    assert kinds(snap) == [("join", "frank" + AS_AN_ID)]
+    said = list(words(dataclasses.asdict(snap)))
+    assert len(said) > 100 and [w for w in said if unsafe(w)] == []
+
+
+def test_a_groups_name_is_drawn_with_nothing_a_terminal_would_obey(grange):
+    """A grange holds its groups' names to the rule for an id when it starts (R5.39), so none has
+    such a character. Whatever answers on the port is not trusted to be a grange."""
+    grange.picture["groups"] = [{"name": "default" + HOSTILE, "lead_agents": [lead("alice-web", 1)]},
+                                {"name": "staging", "lead_agents": []}]
+    src, _ = source(grange)
     src.poll_api()
     snap = src.snapshot()
-    assert snap.me.incarnation == 1001 and snap.events == []
+    assert len(snap.me.groups) == 2 and snap.me.group == snap.me.groups[0] and snap.me.group.startswith("default")
+    assert [la.name for la in snap.leads] == ["alice-web"]
+    assert [w for w in words(dataclasses.asdict(snap)) if unsafe(w)] == []
 
 
 # ---- the sidecar, as the grange relays it (GET /v1/tailnet) -----------------------------------------
@@ -625,7 +1092,6 @@ def test_a_sidecar_the_grange_cannot_reach_leaves_its_devices_as_last_known(gran
 def test_a_tailnet_route_that_stops_answering_leaves_your_sidecar_as_last_known_too(grange):
     """The board goes on answering and GET /v1/tailnet does not. Past three rounds nothing
     vouches for the teammates' paths, nor for the state of your own sidecar."""
-    grange.set_granges([entry("alice")])
     devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
     src, clock = source(grange)
     src.poll_api(), src.poll_tailnet()
@@ -696,24 +1162,24 @@ def test_a_grange_with_no_sidecar_has_none_to_show(grange):
 
 
 def test_a_path_that_changes_is_an_event(grange):
-    devices(grange, dev("tobias", 11, cur_addr="192.168.51.31:41641"))
+    devices(grange, dev("frank", 9, cur_addr="192.168.51.31:41641"))
     src, clock = source(grange)
     src.poll_api(), src.poll_tailnet()
     clock.tick(5)
-    devices(grange, dev("tobias", 11, relay="headscale"))
+    devices(grange, dev("frank", 9, relay="headscale"))
     src.poll_tailnet()
     snap = src.snapshot()
-    assert by_name(snap)["tobias"].tailnet.path == "derp"
-    assert [(e.kind, e.peer, e.ok) for e in snap.events] == [("path", "tobias", False)]
+    assert by_name(snap)["frank"].tailnet.path == "derp"
+    assert [(e.kind, e.peer, e.ok) for e in snap.events] == [("path", "frank", False)]
     assert "headscale" in snap.events[0].note
     clock.tick(5)
-    devices(grange, dev("tobias", 11, relay="headscale", peer_relay="100.64.0.7:41641:vni:5"))
+    devices(grange, dev("frank", 9, relay="headscale", peer_relay="100.64.0.7:41641:vni:5"))
     src.poll_tailnet()
-    tobias = by_name(src.snapshot())["tobias"]
-    assert tobias.tailnet.path == "peer" and tobias.tailnet.relay == "100.64.0.7:41641:vni:5"
+    frank = by_name(src.snapshot())["frank"]
+    assert frank.tailnet.path == "peer" and frank.tailnet.relay == "100.64.0.7:41641:vni:5"
     assert len(src.snapshot().events) == 1, "one relay for another is not news"
     clock.tick(5)
-    devices(grange, dev("tobias", 11, cur_addr="192.168.51.31:41641"))
+    devices(grange, dev("frank", 9, cur_addr="192.168.51.31:41641"))
     src.poll_tailnet()
     assert [(e.kind, e.ok) for e in src.snapshot().events] == [("path", False), ("path", True)]
 
@@ -766,8 +1232,7 @@ def test_a_ping_with_no_pong_keeps_the_last_round_trip(grange):
     assert src.poll_ping()
     clock.tick(3)
     grange.pongs[a] = no_pong(a, peer="alice")
-    lost = {k: v for k, v in no_pong(a).items() if k not in ("peer", "address")}
-    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping={**lost, "age_s": 0.2}))
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping=kept(no_pong(a), 0.2)))
     src.poll_tailnet()
     assert src.poll_ping() is False
     alice = by_name(src.snapshot())["alice"]
@@ -779,10 +1244,8 @@ def test_a_ping_with_no_pong_keeps_the_last_round_trip(grange):
 
 
 def test_a_viewer_just_opened_takes_the_round_trip_the_grange_last_measured(grange):
-    def last(result: dict, age: float) -> dict:          # a device's ping: the answer without peer and address
-        return {**{k: v for k, v in result.items() if k not in ("peer", "address")}, "age_s": age}
-    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping=last(pong("100.64.0.6:7789", 2.9), 3.0)),
-            dev("bob", 1, ping=last(no_pong("100.64.0.1:7789"), 1.0)), dev("carol", 13))
+    devices(grange, dev("alice", 6, cur_addr="1.1.1.1:1", ping=kept(pong("100.64.0.6:7789", 2.9), 3.0)),
+            dev("bob", 1, ping=kept(no_pong("100.64.0.1:7789"), 1.0)), dev("carol", 13))
     src, clock = source(grange)
     src.poll_api(), src.poll_tailnet()
     clock.tick(1)
@@ -828,22 +1291,20 @@ def test_the_newest_pong_is_shown_whoever_asked_for_it(grange):
     assert alice.tailnet.rtt_ms == 5.0 and alice.tailnet.rtt_age == pytest.approx(1.0)
 
 
-# ---- a grange that does not have the routes ----------------------------------------------------------
-def test_a_grange_without_the_routes_still_shows_its_records(grange):
-    """An older grange answers 404 to GET /v1/mesh and GET /v1/tailnet. Its board is read as
-    ever; of its sidecar nothing is known, and nothing else is asked for it."""
-    grange.set_granges([entry("alice", seen=2.0)])
+# ---- a grange that answers 404 to the routes ----------------------------------------------------------
+def test_a_grange_that_does_not_answer_the_routes_still_shows_its_board(grange):
+    """It answers 404 to GET /v1/mesh and GET /v1/tailnet. Its board is read as ever; of the
+    granges and of its sidecar nothing is known, and nothing else is asked for them."""
+    grange.set_leads([lead("alice-web", 2)])
     src, clock = source(grange)
     assert src.poll_api() and src.poll_tailnet() is False and src.poll_ping() is False
     snap = src.snapshot()
-    alice = by_name(snap)["alice"]
-    assert alice.record.seen_age == pytest.approx(2.0) and alice.key == "alice"
-    assert alice.tailnet is None and alice.gossip is None and alice.bound is None
+    assert [(la.name, la.count) for la in snap.leads] == [("alice-web", 2)] and snap.peers == []
     assert not snap.has_tailnet and not snap.has_mesh and snap.sidecar.state == "unknown" and snap.me.address == ""
-    assert snap.note == ""
+    assert snap.me.proto is None and snap.note == ""
 
-    def asked(path: str) -> int:
-        return sum(1 for _, p in grange.requests if p == path)
+    def asked(route: str) -> int:
+        return sum(1 for _, path in grange.requests if path.split("?")[0] == route)
     assert (asked("/v1/mesh"), asked("/v1/tailnet")) == (1, 1) and grange.pinged() == []
     clock.tick(30)
     src.poll_api(), src.poll_tailnet()
@@ -857,8 +1318,7 @@ def test_a_grange_without_the_routes_still_shows_its_records(grange):
 def test_a_viewer_opened_before_the_grange_reads_its_routes_as_soon_as_it_answers(grange):
     """Nothing answering is no word on which routes a grange has. Only a grange that has said
     it lacks one is left alone for a minute."""
-    grange.set_granges([entry("alice")])
-    grange.mesh = MESH
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0)])
     devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
     src = LiveSource(port=closed_port(), agents_wait=0, clock=(clock := FakeClock()))
     src.api.timeout = 0.5
@@ -871,12 +1331,11 @@ def test_a_viewer_opened_before_the_grange_reads_its_routes_as_soon_as_it_answer
 
 
 def test_a_grange_that_drops_out_between_two_reads_is_asked_for_the_mesh_at_the_next_round(grange):
-    grange.set_granges([entry("alice")])
-    grange.mesh = MESH
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0)])
     src, clock = source(grange)
     real = src.api.mesh
 
-    def nobody():
+    def nobody(group=None):
         raise Unreachable("the grange went away after the board was read")
     src.api.mesh = nobody
     assert src.poll_api() is False and not src.snapshot().has_mesh
@@ -889,9 +1348,8 @@ def test_an_answer_asked_of_the_grange_before_it_restarted_is_not_taken(grange):
     """The tailnet is read on a thread of its own. An answer of the old grange's ("no such
     route") that lands after the board's thread has met the new one must not put the new
     grange off for a minute."""
-    grange.set_granges([entry("alice")])
     src, clock = source(grange)
-    src.poll_api(), src.poll_tailnet()                   # an old grange: no such route, asked again in a minute
+    src.poll_api(), src.poll_tailnet()                   # no such route: asked again in a minute
     clock.tick(61)
     real = src.api.tailnet
 
@@ -899,7 +1357,7 @@ def test_an_answer_asked_of_the_grange_before_it_restarted_is_not_taken(grange):
         reply = real()                                   # the old grange's answer is on its way ...
         src._lost()
         devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
-        grange.restart(2000, [entry("alice")])
+        grange.restart(2000)
         src.poll_api()                                   # ... and the board's thread meets the new grange first
         return reply
     src.api.tailnet = overtaken
@@ -911,16 +1369,15 @@ def test_an_answer_asked_of_the_grange_before_it_restarted_is_not_taken(grange):
 
 
 def test_a_grange_that_restarts_is_asked_at_once_what_it_serves(grange):
-    """make update: the new grange may have routes the old one had not."""
-    grange.set_granges([entry("alice")])
+    """make update: the new grange may answer routes the old one did not."""
     src, clock = source(grange)
     src.poll_api(), src.poll_tailnet()
     assert not src.snapshot().has_mesh and not src.snapshot().has_tailnet
     clock.tick(5)
     src._lost()                                          # make down ...
-    grange.mesh = MESH
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0)])
     devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
-    grange.restart(2000, [entry("alice")])               # ... make up, five seconds after the last time it was asked
+    grange.restart(2000)                                 # ... make up, five seconds after the last time it was asked
     src.poll_api()
     assert src.poll_tailnet()
     snap = src.snapshot()
@@ -928,105 +1385,122 @@ def test_a_grange_that_restarts_is_asked_at_once_what_it_serves(grange):
 
 
 # ---- GET /v1/mesh, joined to GET /v1/tailnet by address ----------------------------------------------
-MESH = {
-    "grange": "djp3", "address": "100.64.0.5:7789", "group": "default", "proto": 1, "incarnation": 1000, "rev": 14,
-    "counter": 912, "cursor": 2, "uptime_s": 5321.4,
-    "image": {"commit": "bf6e87e21b0775d37e39f5892a95d358f84f73d1", "tag": "agent-grange-latest",
-              "tag_commit": "bf6e87e21b0775d37e39f5892a95d358f84f73d1", "verdict": "fresh"},
-    "freshness": {"last_polled": None, "last_summary": "current", "recheck_seconds": 30.0, "polls": 3,
-                  "consecutive_unchanged_polls": 3},
-    "farm": {"last_push_age_s": 7.2, "pushes": 180, "stale": False, "agents": 1},
-    "local_api": {"long_polls": 1},
-    "gossip": {"sent": {"push": 812, "repair": 1774, "probe": 59}, "outstanding": 0,
-               "neighbours": ["100.64.0.6:7789"], "discovered": 2, "live": 1, "last_ok_age_s": 0.8,
-               "discovery_age_s": 12.0, "resumes": 0, "corrections": 0},
-    "duplicate_id": False, "duplicate_source": None,
-    "peers": [
-        {"address": "100.64.0.14:7789", "id": None, "hostname": "grange-judy", "hint": True, "failed": True,
-         "role": "outside", "last_ok_age_s": None, "last_status": 409, "fails": 3, "last_fail_age_s": 20.0,
-         "last_fail_status": 409, "last_error": "group 'default' is not 'proto-judy'",
-         "sent": {"push": 0, "repair": 3, "probe": 0}, "recv": {"push": 0, "repair": 0},
-         "bytes_out": 2574, "bytes_in": 6681, "lag": None, "record": None},
-        {"address": "100.64.0.6:7789", "id": "alice", "hostname": "grange-alice", "hint": True, "failed": False,
-         "role": "successor", "last_ok_age_s": 0.8, "last_status": 204, "fails": 1, "last_fail_age_s": 40.0,
-         "last_fail_status": None, "last_error": "timeout",
-         "sent": {"push": 61, "repair": 40, "probe": 0}, "recv": {"push": 58, "repair": 37},
-         "bytes_out": 74120, "bytes_in": 69311, "lag": 0,
-         "record": {"incarnation": 1795040000047, "rev": 9, "counter": 530, "seen_age_s": 0.8, "farm_age_s": 12.0,
-                    "farm_stale": False, "agents": 5, "held_for_s": 12.0, "admitted": "restart"}},
-    ],
-    "forgotten": [{"id": "frank", "why": "expired", "removed_age_s": 30.2, "forget_left_s": 569.8,
-                   "incarnation": 1795040000091, "counter": 418}],
-    "rejected": {"proto": 0, "group": 9, "identity": 1, "overflow": 0},
-    "refusals": [
-        {"source": "100.64.0.14", "address": "100.64.0.14:7789", "kind": "group", "status": 409, "count": 9,
-         "last_age_s": 2.0, "note": "group 'proto-judy' is not 'default'"},
-        {"source": "100.64.0.40", "address": None, "kind": "identity", "status": 403, "count": 1,
-         "last_age_s": 15.0, "note": "source device does not carry the grange tag"},
-    ],
-}
+def afternoon() -> dict:
+    """GET /v1/mesh of the group `default`, written out field by field as section 5.5 of
+    agent-grange's requirements gives it. Carol's grange answers, and refuses: it carries another
+    group. Alice's is the successor, and restarted twelve seconds ago. Frank's entry expired, and
+    his device is off the tailnet. A device without the tag was refused once."""
+    return {
+        "grange": "djp3", "address": "100.64.0.5:7789", "proto": 3, "group": "default", "groups": ["default"],
+        "group_superuser_public_key_hash": None, "incarnation": 1000, "counter": 912, "cursor": 2, "uptime_s": 5321.4,
+        "image": {"commit": "bf6e87e21b0775d37e39f5892a95d358f84f73d1", "tag": "agent-grange-latest",
+                  "tag_commit": "bf6e87e21b0775d37e39f5892a95d358f84f73d1", "verdict": "fresh"},
+        "freshness": {"last_polled": None, "last_summary": "current", "recheck_seconds": 30.0, "polls": 3,
+                      "consecutive_unchanged_polls": 3},
+        "local_api": {"long_polls": 1, "statements_put": 147, "last_put_age_s": 7.2},
+        "lead_agents": [
+            {"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 12, "expires_at": at(300), "agents": 2},
+            {"lead_agent": "bob-docs", "key_serial": 2, "statement_serial": 40, "expires_at": None, "agents": None}],
+        "gossip": {"sent": {"push": 812, "repair": 1774, "probe": 59}, "outstanding": 0,
+                   "neighbours": ["100.64.0.6:7789"], "discovered": 2, "live": 1, "last_ok_age_s": 0.8,
+                   "discovery_age_s": 12.0, "resumes": 0, "corrections": 0},
+        "duplicate_id": False, "duplicate_source": None,
+        "peers": [
+            {"address": "100.64.0.13:7789", "id": None, "hostname": "grange-carol", "hint": True, "failed": True,
+             "carries": False, "role": "outside", "last_ok_age_s": None, "last_status": 409, "fails": 3,
+             "last_fail_age_s": 20.0, "last_fail_status": 409,
+             "last_error": "this grange does not carry the group 'default'",
+             "sent": {"push": 0, "repair": 3, "probe": 0}, "recv": {"push": 0, "repair": 0},
+             "bytes_out": 2574, "bytes_in": 6681, "lag": None, "entry": None},
+            {"address": "100.64.0.6:7789", "id": "alice", "hostname": "grange-alice", "hint": True, "failed": False,
+             "carries": True, "role": "successor", "last_ok_age_s": 0.8, "last_status": 204, "fails": 1,
+             "last_fail_age_s": 40.0, "last_fail_status": None, "last_error": "timeout",
+             "sent": {"push": 61, "repair": 40, "probe": 0}, "recv": {"push": 58, "repair": 37},
+             "bytes_out": 74120, "bytes_in": 69311, "lag": 0,
+             "entry": {"incarnation": 1795040000047, "counter": 530, "seen_age_s": 0.8, "held_for_s": 12.0,
+                       "admitted": "restart"}},
+        ],
+        "forgotten": [{"id": "frank", "why": "expired", "removed_age_s": 30.2, "forget_left_s": 569.8,
+                       "incarnation": 1795040000091, "counter": 418}],
+        "rejected": {"proto": 0, "group": 9, "superuser": 0, "identity": 1, "key": 0, "statement": 0, "overflow": 0},
+        "refusals": [
+            {"source": "100.64.0.13", "address": "100.64.0.13:7789", "kind": "group", "status": 409, "count": 9,
+             "last_age_s": 2.0, "note": "this grange does not carry the group 'staging'"},
+            {"source": "100.64.0.40", "address": None, "kind": "identity", "status": 403, "count": 1,
+             "last_age_s": 15.0, "note": "source device does not carry the grange tag"},
+        ],
+    }
+
+
 ALICES_LAST_PING = {"ok": True, "latency_ms": 2.9, "path": "direct", "endpoint": "192.168.1.26:41641",
                     "derp_region_id": None, "derp_region_code": "", "error": "", "age_s": 3.0}
 
 
 def team() -> dict:
-    """GET /v1/tailnet beside MESH: judy and alice, whom the grange has discovered, and zoe,
-    whose device the sidecar lists and the grange's next discovery has yet to find."""
-    return tailnet([dev("judy", 14, active=False, relay="headscale"),
+    """GET /v1/tailnet beside `afternoon`: carol and alice, whom the grange has discovered, and
+    bob, whose device the sidecar lists and the grange's next discovery has yet to find."""
+    return tailnet([dev("carol", 13, active=False, relay="headscale"),
                     dev("alice", 6, cur_addr="192.168.1.26:41641", relay="headscale", rx=81233, tx=86010,
                         handshake=61.0, ping=ALICES_LAST_PING),
-                    dev("zoe", 20, cur_addr="10.9.9.9:41641", relay="headscale")],
+                    dev("bob", 7, cur_addr="10.9.9.9:41641", relay="headscale")],
                    relay="headscale", direct=1882113, derp=20211, peer_relay=100)
 
 
 def test_the_mesh_and_the_tailnet_are_joined_by_address(grange):
-    grange.set_granges([entry("alice", seen=0.8, agents=5)])
+    grange.set_leads([lead("alice-web", 2, statement_serial=12)])
     src, clock = source(grange)
     src.poll_api(), src.poll_tailnet()
     assert not src.snapshot().has_mesh and not src.snapshot().has_tailnet
-    grange.mesh, grange.tailnet = MESH, team()
+    grange.mesh, grange.tailnet = afternoon(), team()
     clock.tick(60)                                       # the next time each is asked
     src.poll_api(), src.poll_tailnet()
     clock.tick(2)
     snap = src.snapshot()
     assert snap.has_mesh and snap.has_tailnet
     peers = by_name(snap)
-    assert set(peers) == {"alice", "judy", "frank", "zoe"}
+    assert set(peers) == {"alice", "carol", "frank", "bob"}
 
     alice = peers["alice"]
-    assert alice.bound is True and alice.key == alice.address == "100.64.0.6:7789"
+    assert alice.bound is True and alice.carries is True and alice.key == alice.address == "100.64.0.6:7789"
     assert alice.gossip.role == "successor" and not alice.gossip.failing, "it failed once, and has answered since"
     assert alice.gossip.last_ok_age == pytest.approx(2.8) and alice.gossip.last_fail_age == pytest.approx(42.0)
     assert alice.gossip.last_status is None and alice.gossip.last_note == "timeout" and alice.gossip.fails == 1
     assert alice.gossip.sent == {"push": 61, "repair": 40, "probe": 0} and alice.gossip.bytes_out == 74120
-    assert (alice.record.rev, alice.record.counter, alice.record.incarnation) == (9, 530, 1795040000047)
-    assert alice.record.seen_age == pytest.approx(2.8) and alice.record.agents == 5
-    assert alice.record.held_for == pytest.approx(14.0) and (alice.back_kind, alice.back_age) == ("restart", pytest.approx(14.0))
+    assert (alice.report.counter, alice.report.incarnation) == (530, 1795040000047)
+    assert alice.report.seen_age == pytest.approx(2.8) and alice.report.held_for == pytest.approx(14.0)
+    assert (alice.back_kind, alice.back_age) == ("restart", pytest.approx(14.0))
     assert alice.tailnet.path == "direct" and alice.tailnet.endpoint == "192.168.1.26:41641" and not alice.tailnet.stale
     assert alice.tailnet.rtt_ms == 2.9 and alice.tailnet.rtt_age == pytest.approx(5.0)
     assert alice.tailnet.handshake_age == pytest.approx(63.0) and (alice.tailnet.rx, alice.tailnet.tx) == (81233, 86010)
 
-    judy = peers["judy"]                                 # answers, refused: never bound
-    assert judy.bound is False and judy.record is None and judy.hostname == "grange-judy"
-    assert judy.gossip.failing and judy.gossip.failed and judy.gossip.last_status == 409 and judy.gossip.fails == 3
-    assert "proto-judy" in judy.gossip.last_note
-    assert judy.tailnet.online and judy.tailnet.path is None and judy.tailnet.handshake_age is None
+    carol = peers["carol"]                               # answers, and refuses: never bound
+    assert carol.bound is False and carol.carries is False and carol.report is None
+    assert carol.hostname == "grange-carol" and carol.key == "100.64.0.13:7789"
+    assert carol.gossip.failing and carol.gossip.failed and carol.gossip.last_status == 409 and carol.gossip.fails == 3
+    assert "does not carry" in carol.gossip.last_note and carol.gossip.proto is None
+    assert carol.tailnet.online and carol.tailnet.path is None and carol.tailnet.handshake_age is None
 
     frank = peers["frank"]                               # in the forget map only
+    assert frank.key == "frank" and frank.address == "" and frank.gossip is None and frank.tailnet is None
     assert frank.gone.kind == "expired" and frank.gone.age == pytest.approx(32.2)
     assert frank.gone.forget_left == pytest.approx(567.8)
 
-    zoe = peers["zoe"]                                   # a device, and not yet an address of the grange's
-    assert zoe.key == zoe.address == "100.64.0.20:7789" and zoe.bound is False
-    assert zoe.gossip is None and zoe.record is None and zoe.tailnet.path == "direct"
+    bob = peers["bob"]                                   # a device, and not yet an address of the grange's
+    assert bob.key == bob.address == "100.64.0.7:7789" and bob.bound is False and bob.carries is None
+    assert bob.gossip is None and bob.report is None and bob.tailnet.path == "direct"
 
     me = snap.me
-    assert (me.rev, me.counter, me.group, me.address) == (14, 912, "default", "100.64.0.5:7789")
+    assert (me.proto, me.counter, me.group, me.address) == (3, 912, "default", "100.64.0.5:7789")
     assert me.sent == {"push": 812, "repair": 1774, "probe": 59} and me.neighbours == 1 and me.longpolls == 1
-    assert me.farm_pushes == 180 and me.farm_age == pytest.approx(9.2)
-    assert me.rejected == {"proto": 0, "group": 9, "identity": 1, "overflow": 0}
+    assert me.statements_put == 147 and me.last_put_age == pytest.approx(9.2)
+    assert me.last_gossip_age == pytest.approx(2.8), "of this group"
+    assert me.rejected == {"proto": 0, "group": 9, "superuser": 0, "identity": 1, "key": 0, "statement": 0,
+                           "overflow": 0}
     assert (me.peers_discovered, me.peers_live) == (2, 1)
-    assert [(e.peer, e.status) for e in snap.strangers] == [("100.64.0.40", 403)], "judy's refusals are hers, above"
+    assert [(la.name, la.key_serial, la.statement_serial, la.held) for la in snap.leads] == [
+        ("alice-web", 1, 12, True), ("bob-docs", 2, 40, False)]
+    assert [(e.peer, e.status, e.age) for e in snap.strangers] == [("100.64.0.40", 403, pytest.approx(17.0))], \
+        "carol's refusals are hers, above"
     sc = snap.sidecar
     assert sc.state == "ok" and (sc.home_derp, sc.home_region) == ("headscale", 999)
     assert sc.path_bytes == {"direct": 1882113, "derp": 20311}
@@ -1034,42 +1508,45 @@ def test_the_mesh_and_the_tailnet_are_joined_by_address(grange):
 
 
 def test_a_discovered_address_the_sidecar_does_not_list_has_only_the_hint(grange):
-    """The grange discovered judy's address at its last look (every 30 s) and the sidecar's
+    """The grange discovered carol's address at its last look (every 30 s) and the sidecar's
     list, read just now, has no device there. Nothing is wrong with the sidecar, and nothing
     of hers has gone stale: there is only no device to speak of."""
-    grange.mesh = MESH
+    grange.mesh = afternoon()
     devices(grange, dev("alice", 6, cur_addr="192.168.1.26:41641"))
     src, _ = source(grange)
     assert src.poll_api() and src.poll_tailnet()
     snap = src.snapshot()
-    judy, alice = by_name(snap)["judy"], by_name(snap)["alice"]
-    assert judy.tailnet.hint_only and judy.tailnet.online is True and not judy.tailnet.stale and judy.tailnet.path is None
+    carol, alice = by_name(snap)["carol"], by_name(snap)["alice"]
+    assert carol.tailnet.hint_only and carol.tailnet.online is True and not carol.tailnet.stale
+    assert carol.tailnet.path is None
     assert not alice.tailnet.hint_only and alice.tailnet.path == "direct"
     assert snap.sidecar.state == "ok" and not snap.sidecar.stale
 
 
 def test_a_stale_image_drops_what_the_mesh_and_the_tailnet_said(grange):
-    grange.set_granges([entry("alice", seen=0.8, agents=5)])
-    grange.mesh, grange.tailnet = MESH, team()
+    grange.set_leads([lead("alice-web", 2, statement_serial=12)])
+    grange.mesh, grange.tailnet = afternoon(), team()
     src, clock = source(grange)
     assert src.poll_api() and src.poll_tailnet()
     before = src.snapshot()
-    assert before.has_mesh and by_name(before)["judy"].gossip.failing and before.me.rev == 14
+    assert before.has_mesh and by_name(before)["carol"].gossip.failing and before.me.counter == 912
+    assert len(before.leads) == 2
     grange.stale = STALE_BODY
     assert src.poll_api() is False
     clock.tick(5)
     src.poll_tailnet()
     snap = src.snapshot()
     assert snap.refusing and not snap.has_mesh and not snap.has_tailnet and snap.peers == []
-    assert snap.me.rev is None and snap.me.sent is None and snap.me.group == "" and snap.strangers == []
+    assert snap.me.counter is None and snap.me.sent is None and snap.me.proto is None and snap.me.group == ""
+    assert snap.me.statements_put is None and snap.strangers == [] and snap.leads == []
     grange.stale = None                                  # make update
     assert src.poll_api() and src.poll_tailnet()
     snap = src.snapshot()
-    assert snap.has_mesh and snap.has_tailnet and by_name(snap)["alice"].gossip is not None
+    assert snap.has_mesh and snap.has_tailnet and by_name(snap)["alice"].gossip is not None and len(snap.leads) == 2
 
 
 def test_the_mesh_without_the_tailnet_has_the_hint_of_the_last_discovery(grange):
-    grange.mesh = MESH
+    grange.mesh = afternoon()
     src, _ = source(grange)
     assert src.poll_api() and src.poll_tailnet() is False
     snap = src.snapshot()
@@ -1079,26 +1556,14 @@ def test_the_mesh_without_the_tailnet_has_the_hint_of_the_last_discovery(grange)
     assert snap.sidecar.state == "unknown" and snap.me.address == "100.64.0.5:7789", "the grange says where it is"
 
 
-def test_words_from_other_machines_come_in_as_one_line_with_no_control_character(grange):
-    """A sidecar's hostname and what a refusal said were typed on somebody else's machine."""
-    mesh = copy.deepcopy(MESH)
-    mesh["peers"][0].update(hostname="grange-ju\x1b[31mdy\n", last_error="group\x1b]0;owned\x07 'x'\nis not 'y'")
-    mesh["refusals"][1].update(source="100.64.0.40\n", note="no\ttag\x1b[2J")
-    grange.mesh = mesh
-    devices(grange, dev("ju\x1b[31mdy\n", 14, relay="hs\x1b[0m"), health=["warn\x07ing\nmore"])
-    src, _ = source(grange)
-    src.poll_api(), src.poll_tailnet()
-    snap = src.snapshot()
-    judy = next(p for p in snap.peers if p.address == "100.64.0.14:7789")
-    assert judy.hostname == "grange-ju[31mdy" and judy.name == "ju[31mdy"
-    assert judy.gossip.last_note == "group]0;owned 'x' is not 'y'" and judy.tailnet.relay == "hs[0m"
-    assert [(e.peer, e.note) for e in snap.strangers] == [("100.64.0.40", "no tag[2J")]
-    assert snap.sidecar.health == ("warning more",)
-
-
-# ---- what a real grange's handler served (tests/answers) --------------------------------------------
-def test_the_answers_a_real_grange_gave_are_read(grange):
-    grange.mesh, grange.tailnet = answer("mesh-afternoon.json"), answer("tailnet-with-pings.json")
+# ---- the examples of the requirements, and what a real grange's handler served (tests/answers) ------
+def test_the_example_answers_of_the_requirements_are_read(grange):
+    """Section 5.5 of agent-grange's requirements, and the board of 5.2: the grange `djp3`, up
+    for 4063.5 seconds. Alice's grange is its successor, Frank shut his lid a minute and a half
+    ago, and a laptop without the tag was refused once. No real 1.2.0 grange has answered yet."""
+    grange.set_leads([lead("alice-web", [("acme-web-pr-98 fix tests", "busy"), ("acme-web-pr-102 review", "waiting")],
+                           statement_serial=12, expires=1798034700.0)])
+    grange.mesh, grange.tailnet = answer("mesh-1.2-example.json"), answer("tailnet-with-pings.json")
     src, _ = source(grange)
     assert src.poll_api() and src.poll_tailnet()
     snap = src.snapshot()
@@ -1106,46 +1571,73 @@ def test_the_answers_a_real_grange_gave_are_read(grange):
     peers = {p.address: p for p in snap.peers}
     assert set(peers) == {"100.64.0.6:7789", "100.64.0.9:7789", "100.64.0.10:7789"}
 
-    alice = peers["100.64.0.6:7789"]                     # bound and healthy, with a record, reached directly
-    assert alice.name == "alice" and alice.bound and alice.gossip.role == "successor" and not alice.gossip.failing
-    assert alice.gossip.last_ok_age == pytest.approx(3.0) and alice.gossip.sent == {"push": 2, "repair": 0, "probe": 0}
-    assert (alice.record.rev, alice.record.counter, alice.record.agents) == (2, 2, 1)
-    assert (alice.back_kind, alice.back_age) == ("join", pytest.approx(3.0))
-    assert alice.tailnet.path == "direct" and alice.tailnet.rtt_ms == 2.9 and alice.tailnet.rtt_age == pytest.approx(3.0)
+    alice = peers["100.64.0.6:7789"]                     # bound and healthy, with an entry, reached directly
+    assert alice.name == "alice" and alice.bound and alice.carries and not alice.gossip.failing
+    assert alice.gossip.role == "successor" and alice.gossip.last_ok_age == pytest.approx(0.8)
+    assert alice.gossip.sent == {"push": 96, "repair": 1, "probe": 0}
+    assert alice.gossip.recv == {"push": 88, "repair": 204}
+    assert (alice.report.counter, alice.report.incarnation) == (535, 1763322000047)
+    assert alice.report.seen_age == pytest.approx(0.8) and alice.report.held_for == pytest.approx(4061.9)
+    assert alice.back_kind == "", "admitted first, over an hour ago"
+    assert alice.tailnet.path == "direct" and alice.tailnet.rtt_ms == 2.9
+    assert alice.tailnet.rtt_age == pytest.approx(3.0)
 
-    frank = peers["100.64.0.9:7789"]                     # failed with a timeout; his record has expired
+    frank = peers["100.64.0.9:7789"]                     # failed with a timeout; his entry has expired
     assert frank.name == "frank" and frank.bound and frank.gossip.failing and frank.gossip.role == "outside"
-    assert frank.gossip.last_status is None and frank.gossip.last_note == "timeout" and frank.gossip.fails == 1
-    assert frank.record is None and frank.gone.kind == "expired" and frank.gone.forget_left == pytest.approx(566.8)
+    assert frank.gossip.last_status is None and frank.gossip.last_note == "timeout"
+    assert frank.gossip.last_fail_age == pytest.approx(11.0) and frank.gossip.sent["probe"] == 2
+    assert frank.report is None and frank.gone.kind == "expired" and frank.gone.age == pytest.approx(30.2)
+    assert frank.gone.forget_left == pytest.approx(569.8)
     assert frank.tailnet.online is False and frank.tailnet.path is None and frank.tailnet.handshake_age is None
 
-    ivan = peers["100.64.0.10:7789"]                     # discovered, never yet bound: named by his hostname
-    assert ivan.name == "ivan" and ivan.bound is False and ivan.record is None
-    assert ivan.gossip.role == "neighbour" and ivan.gossip.last_ok_age is None and not ivan.gossip.failing
-    assert ivan.tailnet.path == "derp" and ivan.tailnet.relay == "headscale"
-    assert ivan.tailnet.rtt_ms is None, "his last ping brought no pong"
+    other = peers["100.64.0.10:7789"]                    # one of the nine addresses the example does not write out
+    assert other.name == "ivan" and other.bound is False and other.gossip is None and other.tailnet.path == "derp"
 
     me = snap.me
-    assert (me.gid, me.address, me.group, me.rev, me.counter) == ("djp3", "100.64.0.5:7789", "default", 2, 2)
-    assert me.farm_pushes == 1 and me.neighbours == 2 and me.longpolls == 0
-    assert [(e.peer, e.status, e.note) for e in snap.strangers] == [
-        ("100.64.0.40", 403, "source device does not carry the grange tag")]
+    assert (me.gid, me.address, me.proto, me.counter) == ("djp3", "100.64.0.5:7789", 3, 418)
+    assert (me.group, me.groups) == ("default", ("default",))
+    assert me.statements_put == 147 and me.last_put_age == pytest.approx(7.2) and me.longpolls == 1
+    assert me.sent == {"push": 1630, "repair": 1359, "probe": 2} and me.neighbours == 5
+    assert (me.peers_discovered, me.peers_live) == (11, 10) and me.last_gossip_age == pytest.approx(0.3)
+    assert me.rejected == {**REJECTED, "identity": 1}
+
+    alice_web, bob_docs = snap.leads
+    assert (alice_web.name, alice_web.key_serial, alice_web.statement_serial) == ("alice-web", 1, 12)
+    assert alice_web.held and alice_web.count == 2
+    assert alice_web.left == pytest.approx(300.0), "it expires at 14:05:00 UTC, and the test starts at 14:00:00"
+    assert [a.name for a in alice_web.agents] == ["acme-web-pr-98 fix tests", "acme-web-pr-102 review"]
+    assert (bob_docs.name, bob_docs.key_serial, bob_docs.statement_serial, bob_docs.held) == ("bob-docs", 2, 40, False)
+    assert [(e.peer, e.status, e.note, e.age) for e in snap.strangers] == [
+        ("100.64.0.40", 403, "source device does not carry the grange tag", pytest.approx(815.0))]
     sc = snap.sidecar
     assert sc.state == "ok" and sc.backend == "Running" and (sc.home_derp, sc.home_region) == ("headscale", 999)
     assert sc.path_bytes == {"direct": 1882113, "derp": 20221}
+    assert grange.wrote() == []
 
 
-def test_a_real_grange_that_has_done_nothing_yet_is_all_unbound(grange):
-    grange.mesh, grange.tailnet = answer("mesh-empty.json"), answer("tailnet-first-read.json")
+def test_a_grange_that_has_done_nothing_yet_is_all_unbound(grange):
+    """Just started: three discovered addresses, and no exchange has named anyone or said whether
+    it carries the group. Every field that may be null is null. The sidecar's answer is one a
+    grange's handler served (tests/answers)."""
+    nothing = dict(carries=None, last_ok_age_s=None, last_status=None, lag=None)
+    grange.mesh = mesh("djp3", [mesh_peer("100.64.0.10:7789", role="neighbour", hostname="grange-ivan", **nothing),
+                                mesh_peer("100.64.0.6:7789", role="successor", hostname="grange-alice", **nothing),
+                                mesh_peer("100.64.0.9:7789", role="outside", hint=False, hostname="grange-frank",
+                                          **nothing)],
+                       local_api={"long_polls": 0, "statements_put": 0, "last_put_age_s": None})
+    grange.mesh["gossip"]["last_ok_age_s"] = None
+    grange.tailnet = answer("tailnet-first-read.json")
     src, _ = source(grange)
     assert src.poll_api() and src.poll_tailnet()
-    peers = {p.address: p for p in src.snapshot().peers}
+    snap = src.snapshot()
+    peers = {p.address: p for p in snap.peers}
     assert sorted(p.name for p in peers.values()) == ["alice", "frank", "ivan"], "by hostname: no exchange has named anyone"
-    assert all(p.bound is False and p.record is None and p.gone is None for p in peers.values())
+    assert all(p.bound is False and p.carries is None and p.report is None and p.gone is None for p in peers.values())
     assert all(p.gossip.last_ok_age is None and not p.gossip.failing for p in peers.values())
     assert {p.gossip.role for p in peers.values()} == {"successor", "neighbour", "outside"}
     assert all(p.tailnet.rtt_ms is None for p in peers.values())
     assert peers["100.64.0.6:7789"].tailnet.path == "direct" and peers["100.64.0.9:7789"].tailnet.online is False
+    assert snap.leads == [] and snap.me.statements_put == 0 and snap.me.last_put_age is None
 
 
 def test_a_real_granges_answers_without_a_sidecar_that_answers(grange):
@@ -1163,41 +1655,32 @@ def test_a_real_granges_answers_without_a_sidecar_that_answers(grange):
     assert snap.sidecar.state == "unknown" and snap.peers == [] and snap.sidecar.path_bytes == {}
 
 
-def test_the_answers_of_a_real_grange_with_a_real_sidecar_are_read(grange):
-    """tests/answers/*-real-*.json: a running grange with tailscale 1.104.7 behind it, names and
-    addresses replaced. One teammate is healthy. The other's device is listed online and never
-    answers: its address is bound to nobody, and the record once held under its id has expired."""
-    grange.mesh, grange.tailnet = answer("mesh-real-grange.json"), answer("tailnet-real-daemon.json")
+def test_the_answers_of_a_real_sidecar_are_read(grange):
+    """tests/answers/*-real-*.json: tailscale 1.104.7 behind a running grange, names and
+    addresses replaced. Both devices are reached through the relay, and one of them is listed
+    online and never answers. That grange's own answer of GET /v1/mesh is of the shape before
+    1.2.0 and is not read, so the columns are the devices alone."""
+    grange.tailnet = answer("tailnet-real-daemon.json")
     src, clock = source(grange)
     assert src.poll_api() and src.poll_tailnet()
     snap = src.snapshot()
-    assert snap.has_mesh and snap.has_tailnet and snap.note == "" and snap.strangers == []
+    assert snap.has_tailnet and not snap.has_mesh and snap.note == "" and snap.strangers == []
     peers = {p.key: p for p in snap.peers}
-    assert set(peers) == {"100.64.0.2:7789", "100.64.0.3:7789", "teammate-1"}
+    assert set(peers) == {"100.64.0.2:7789", "100.64.0.3:7789"}
 
-    well = peers["100.64.0.2:7789"]                      # bound, the successor, reached through the relay
-    assert well.name == "teammate-2" and well.bound and well.gossip.role == "successor" and not well.gossip.failing
-    assert (well.record.rev, well.record.counter, well.record.agents) == (994, 4479, 3)
+    well = peers["100.64.0.2:7789"]                      # reached through the relay
+    assert well.name == "teammate-2" and well.hostname == "grange-teammate-2"
     assert well.tailnet.path == "derp" and well.tailnet.relay == "headscale" and well.tailnet.endpoint == ""
     assert well.tailnet.rtt_ms == 192.1 and well.tailnet.rtt_age == pytest.approx(3.0)
     assert well.tailnet.handshake_age == pytest.approx(74.4) and not well.tailnet.stale
 
     silent = peers["100.64.0.3:7789"]                    # online and active by the daemon's list, and no answer
-    assert silent.name == "teammate-1" and silent.bound is False and silent.record is None
-    assert silent.gossip.role == "outside" and silent.gossip.failed and silent.gossip.failing
-    assert silent.gossip.fails == 4 and silent.gossip.last_status is None and silent.gossip.last_note == "timeout"
-    assert silent.tailnet.online and silent.tailnet.path == "derp", "what its traffic would go by"
+    assert silent.name == "teammate-1" and silent.tailnet.online and silent.tailnet.path == "derp", \
+        "what its traffic would go by"
     assert silent.tailnet.handshake_age is None and silent.tailnet.rtt_ms is None, "no handshake, and no pong"
     assert (silent.tailnet.rx, silent.tailnet.tx) == (0, 2496)
 
-    gone = peers["teammate-1"]                           # the record held under that id: expired, bound to no address
-    assert gone.gone.kind == "expired" and gone.gone.forget_left == pytest.approx(581.1)
-    assert gone.address == "" and gone.bound is None and gone.gossip is None and gone.tailnet is None
-
-    me = snap.me
-    assert (me.gid, me.address, me.group, me.rev, me.counter) == ("djp3", "100.64.0.1:7789", "default", 6, 14)
-    assert me.sent == {"push": 17, "repair": 28, "probe": 0} and me.neighbours == 1 and me.longpolls == 2
-    assert (me.peers_discovered, me.peers_live) == (2, 1) and me.farm_pushes == 6
+    assert snap.me.address == "100.64.0.1:7789"
     sc = snap.sidecar
     assert sc.state == "ok" and not sc.stale and sc.backend == "Running" and sc.health == ()
     assert (sc.home_derp, sc.home_region) == ("headscale", 999) and sc.path_bytes == {"direct": 0, "derp": 134976}
@@ -1214,20 +1697,22 @@ def test_the_answers_of_a_real_grange_with_a_real_sidecar_are_read(grange):
 
 # ---- the threads -----------------------------------------------------------------------------------
 def test_start_reads_and_stop_stops(grange):
-    grange.set_granges([entry("alice", seen=2.0)])
+    grange.set_leads([lead("alice-web", 2)])
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=2.0)])
     devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
-    src = LiveSource(port=grange.port, agents_wait=0.2, tailnet_every=0.2, ping_every=0.1)
+    src = LiveSource(port=grange.port, agents_wait=0.2, tailnet_every=0.2, ping_every=0.1, wall=FakeClock(WALL))
     src.start()
     try:
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             snap = src.snapshot()
             peers = by_name(snap)
-            if snap.reachable and snap.has_tailnet and "alice" in peers and peers["alice"].tailnet \
+            if snap.reachable and snap.has_mesh and snap.has_tailnet and "alice" in peers and peers["alice"].tailnet \
                     and peers["alice"].tailnet.rtt_ms is not None:
                 break
             time.sleep(0.05)
-        assert snap.reachable and peers["alice"].tailnet.rtt_ms == 7.0 and peers["alice"].record is not None
+        assert snap.reachable and peers["alice"].tailnet.rtt_ms == 7.0 and peers["alice"].report is not None
+        assert [(la.name, la.count) for la in snap.leads] == [("alice-web", 2)]
     finally:
         src.stop()
     time.sleep(0.5)
@@ -1238,143 +1723,181 @@ def test_start_reads_and_stop_stops(grange):
 
 
 # ---- a grange on another version of the protocol -----------------------------------------------------
+def refusing(address: str, **kw) -> dict:
+    """A discovered address that no exchange has gone well with."""
+    return mesh_peer(address, carries=None, failed=True, role="outside", last_ok_age_s=None, fails=3, **kw)
+
+
+def refused_here(note: str, ago: float = 4.0, **kw) -> dict:
+    """This grange's own refusal of what 100.64.0.3 sent it, as GET /v1/mesh lists it (R5.25)."""
+    return {"source": "100.64.0.3", "address": "100.64.0.3:7789", "kind": "proto", "status": 409, "count": 2,
+            "last_age_s": ago, "note": note, **kw}
+
+
 def test_the_version_a_teammates_grange_speaks_is_read_from_the_refusals(grange):
-    """A real grange alone on proto 2 (tests/answers). The teammate that answers refuses it with
-    "proto 2, this grange speaks 1", and is refused by it in the same words turned round. One
-    that is offline says nothing, so nothing is known of its version."""
-    grange.mesh, grange.tailnet = answer("mesh-real-alone-on-proto-2.json"), answer("tailnet-real-online-tagged.json")
-    src, _clock = source(grange)
-    src.poll_api(), src.poll_tailnet()
+    """A grange alone on proto 3. The teammate that answers refuses it with "proto 3, this grange
+    speaks 2", and is refused by it in the same words turned round. One that is offline says
+    nothing, so nothing is known of its version."""
+    grange.mesh = mesh("djp3", [refusing("100.64.0.2:7789", hint=False, last_status=None, last_fail_age_s=11.0,
+                                         last_fail_status=None, last_error="timeout"),
+                                refusing("100.64.0.3:7789", last_status=409, last_fail_age_s=20.0,
+                                         last_fail_status=409, last_error="proto 3, this grange speaks 2")],
+                       refusals=[refused_here("proto 2, this grange speaks 3")])
+    src, _ = source(grange)
+    src.poll_api()
     snap = src.snapshot()
-    assert snap.me.proto == 2
+    assert snap.me.proto == 3 and snap.note == ""
     by = {p.address: p for p in snap.peers}
     answers, silent = by["100.64.0.3:7789"], by["100.64.0.2:7789"]
-    assert (answers.gossip.last_status, answers.gossip.proto, answers.gossip.failing) == (409, 1, True)
+    assert (answers.gossip.last_status, answers.gossip.proto, answers.gossip.failing) == (409, 2, True)
     assert (silent.gossip.last_status, silent.gossip.proto) == (None, None)
-    assert [p.gossip.proto for p in snap.peers].count(1) == 1 and all(p.bound is False for p in snap.peers)
+    assert all(p.bound is False for p in snap.peers) and snap.strangers == [], "the refusal is that teammate's"
 
 
 def test_this_granges_own_refusal_says_the_version_too_while_it_is_fresh(grange):
     """Their request reached this grange and was refused for its version, while this grange's
     own requests to them time out. A refusal from long ago says nothing of now: they may have
     updated since. Nor does a refusal for another reason, or one from another address."""
-    mesh = answer("mesh-real-alone-on-proto-2.json")
-    peer = next(p for p in mesh["peers"] if p["address"] == "100.64.0.3:7789")
-    peer.update(last_status=None, last_fail_status=None, last_error="timeout")
-    grange.mesh = mesh
-    src, _clock = source(grange)
+    them = refusing("100.64.0.3:7789", last_status=None, last_fail_age_s=1.0, last_fail_status=None,
+                    last_error="timeout")
+    refusal = refused_here("proto 2, this grange speaks 3")
+    grange.mesh = mesh("djp3", [them], refusals=[refusal])
+    src, _ = source(grange)
 
     def speaks():
-        src._mesh_due = 0.0
         src.poll_api()
         return {p.address: p.gossip.proto for p in src.snapshot().peers}["100.64.0.3:7789"]
 
-    assert speaks() == 1, "refused here 4 s ago"
+    assert speaks() == 2, "refused here 4 s ago"
     # It has updated since: an exchange went well after that refusal, and the timeout that followed is
     # only a timeout. What the refusal said is past, though it is not a minute and a half old.
-    mesh["refusals"][0]["last_age_s"] = 60.0
-    peer.update(last_ok_age_s=10.0, last_fail_age_s=1.0)
+    refusal["last_age_s"] = 60.0
+    them.update(last_ok_age_s=10.0)
     assert speaks() is None, "refused 60 s ago, a good exchange 10 s ago"
-    peer.update(last_ok_age_s=70.0)
-    assert speaks() == 1, "the good exchange was before the refusal: it has gone back, or another grange answers there"
-    peer.update(last_ok_age_s=None)
-    mesh["refusals"][0]["last_age_s"] = 4.0
-    mesh["refusals"][0]["last_age_s"] = 600.0
+    them.update(last_ok_age_s=70.0)
+    assert speaks() == 2, "the good exchange was before the refusal: it has gone back, or another grange answers there"
+    them.update(last_ok_age_s=None)
+    refusal["last_age_s"] = 600.0
     assert speaks() is None, "ten minutes ago"
-    mesh["refusals"][0].update(last_age_s=4.0, kind="group", note="group 'x' is not 'default'")
+    refusal.update(last_age_s=4.0, kind="group", note="this grange does not carry the group 'staging'")
     assert speaks() is None, "another reason"
-    mesh["refusals"][0].update(kind="proto", note="proto 1, this grange speaks 2", address="100.64.0.9:7789")
+    refusal.update(kind="proto", note="proto 2, this grange speaks 3", address="100.64.0.9:7789")
     assert speaks() is None, "another address"
-    mesh["refusals"][0].update(address="100.64.0.3:7789", note="something a later grange words differently")
+    refusal.update(address="100.64.0.3:7789", note="something a later grange words differently")
     assert speaks() is None, "words this viewer does not know"
 
 
-def test_the_real_grange_alone_on_its_version_is_not_told_to_fix_itself(grange):
-    """The same two real answers, as the Stack draws them: one teammate answers on the older
-    version and four are offline, so nobody can be gossiped with and none of it is this grange's
-    to fix."""
-    import stack
-    grange.mesh, grange.tailnet = answer("mesh-real-alone-on-proto-2.json"), answer("tailnet-real-online-tagged.json")
-    grange.health["last_gossip_age_s"] = grange.mesh["gossip"]["last_ok_age_s"]       # null: it has had no good exchange
-    assert grange.health["last_gossip_age_s"] is None
-    src, _clock = source(grange)
-    src.poll_api(), src.poll_tailnet()
-    snap = src.snapshot()
-    cols = stack.build(snap)
-    assert stack.nobody_to_gossip_with(snap) == (4, 1, 0)
-    assert (cols[0].verdict, cols[0].brk) == ("you", None) and cols[0].at("gossip").lines[0] == ("fit", "nobody", "none")
-    assert sorted(c.verdict for c in cols[1:]) == ["offline"] * 4 + ["old proto"]
-    assert stack.tip_for(snap, cols, "gossip:me").plain.splitlines()[1] == (
-        "Of 5 teammates' granges, 4 are offline and 1 speaks an older protocol than yours.")
-
-
-# ---- one grange's gossip message, while a pane shows it ----------------------------------------------
-def test_a_watched_granges_gossip_message_is_kept_up_and_nobody_is_asked_about_otherwise(grange):
+# ---- one lead agent's gossip message, while a pane shows it -------------------------------------------
+def test_a_watched_lead_agents_gossip_message_is_kept_up_and_nobody_is_asked_about_otherwise(grange):
     """The raw gossip pane tells the source whom to watch. Nobody watched, nothing is asked.
     Watched, the grange is asked each round and the answer is in the Snapshot with its age."""
-    grange.gossip = {"alice": message("djp3", "alice", agents=[("docs", "idle")], djp3=[1000, 5, 2, 7.2], alice=[2000, 9, 3, 4.0])}
+    grange.gossip = {"alice-web": message("djp3", "alice-web", [("docs", "idle")], digest={"bob-docs": [2, 40]},
+                                          granges={"djp3": [1000, 5, False], "alice": [2000, 9, False]})}
     src, clock = source(grange)
     assert src.poll_api() and not src.poll_gossip()
     assert src.snapshot().raw is None and grange.asked_gossip() == []
 
-    src.watch("alice")
+    src.watch("alice-web")
     raw = src.snapshot().raw
-    assert (raw.gid, raw.state, raw.text, raw.age) == ("alice", "asking", "", None)
-    assert src.poll_gossip() and grange.asked_gossip() == ["alice"]
-    clock.t += 2.0
+    assert (raw.lead, raw.state, raw.text, raw.age) == ("alice-web", "asking", "", None)
+    assert src.poll_gossip() and grange.asked_gossip() == ["alice-web"]
+    assert grange.requests[-1] == ("GET", "/v1/mesh/gossip?lead_agent=alice-web&group=default"), "of the group shown"
+    clock.tick(2)
     raw = src.snapshot().raw
-    assert (raw.gid, raw.state, raw.age) == ("alice", "ok", 2.0)
-    assert json.loads(raw.text) == grange.gossip["alice"] and '  "alice": [2000, 9, 3, 4.0]' in raw.text.splitlines()
+    assert (raw.lead, raw.state, raw.age) == ("alice-web", "ok", 2.0)
+    assert json.loads(raw.text) == grange.gossip["alice-web"]
+    assert '   "alice": [2000, 9, false]' in raw.text.splitlines(), "an entry of the list of granges is one row"
 
-    grange.gossip["alice"]["records"][0]["rev"] = 4                       # the next round has what changed
-    assert src.poll_gossip() and '"rev": 4,' in src.snapshot().raw.text and src.snapshot().raw.age == 0.0
+    held = grange.gossip["alice-web"]["group"]["lead_agent_statements"][0]["signed"]
+    held["statement_serial"] = 4                                          # the next round has what changed
+    assert src.poll_gossip() and '"statement_serial": 4,' in src.snapshot().raw.text and src.snapshot().raw.age == 0.0
 
-    src.watch("frank")                                                    # another column: not alice's any more
-    assert src.snapshot().raw.state == "asking" and src.snapshot().raw.gid == "frank"
-    assert src.poll_gossip() and json.loads(src.snapshot().raw.text)["records"] == [], "no record held: the digest alone"
-    src.watch("frank")
+    src.watch("carol-api")                                                # another lead agent: not alice-web's any more
+    assert src.snapshot().raw.state == "asking" and src.snapshot().raw.lead == "carol-api"
+    assert src.poll_gossip()
+    said = json.loads(src.snapshot().raw.text)["group"]
+    assert said["key_entries"] == [] and said["lead_agent_statements"] == [], "no key is remembered for it:"
+    assert said["granges"] and said["lead_agent_digest"], "the list of granges and the digest alone"
+    src.watch("carol-api")
     assert src.snapshot().raw.state == "ok", "told the same again, it keeps what it has"
 
     src.watch(None)                                                       # the pane closed
-    assert src.snapshot().raw is None and not src.poll_gossip() and grange.asked_gossip() == ["alice", "alice", "frank"]
+    assert src.snapshot().raw is None and not src.poll_gossip()
+    assert grange.asked_gossip() == ["alice-web", "alice-web", "carol-api"]
 
 
-def test_an_answer_for_a_grange_no_longer_watched_is_not_kept(grange):
+def test_an_answer_for_a_lead_agent_no_longer_watched_is_not_kept(grange):
     """The selection can move while the grange is being asked. The answer that then comes back is
-    another grange's, and must not be drawn under the new one's name."""
-    grange.gossip = {"alice": message("djp3", "alice", djp3=[1000, 5, 2, 7.2], alice=[2000, 9, 3, 4.0])}
-    src, _clock = source(grange)
+    another lead agent's, and must not be drawn under the new one's name."""
+    grange.gossip = {"alice-web": message("djp3", "alice-web", [("docs", "idle")])}
+    src, _ = source(grange)
     src.poll_api()
-    src.watch("alice")
+    src.watch("alice-web")
     ask = src.api.gossip
-    src.api.gossip = lambda gid: (src.watch("bob"), ask(gid))[1]          # the selection moves mid-request
+    src.api.gossip = lambda who, group=None: (src.watch("bob-docs"), ask(who, group))[1]      # it moves mid-request
     assert not src.poll_gossip()
     raw = src.snapshot().raw
-    assert (raw.gid, raw.state, raw.text) == ("bob", "asking", "")
+    assert (raw.lead, raw.state, raw.text) == ("bob-docs", "asking", "")
+
+
+def test_the_gossip_message_is_that_of_the_group_shown(grange):
+    """A lead agent's key is signed for one group (R4.18), and the same id may have one in
+    another. The message asked for is the one of the group the Snapshot is of."""
+    two_groups(grange)
+    grange.gossip = {("default", "alice-web"): message("djp3", "alice-web", [("docs", "idle")]),
+                     ("staging", "alice-web"): message("djp3", "alice-web", group="staging", key_serial=2)}
+    src, _ = source(grange)
+    src.poll_api()
+    src.watch("alice-web")
+    assert src.poll_gossip() and json.loads(src.snapshot().raw.text)["group"]["name"] == "default"
+    src.choose("staging")
+    raw = src.snapshot().raw
+    assert (raw.lead, raw.state, raw.text) == ("alice-web", "asking", ""), "default's message is not shown as staging's"
+    assert src.poll_gossip()
+    assert grange.requests[-1] == ("GET", "/v1/mesh/gossip?lead_agent=alice-web&group=staging")
+    said = json.loads(src.snapshot().raw.text)["group"]
+    assert said["name"] == "staging" and said["lead_agent_statements"] == [], "a key there, and no statement"
+
+
+def test_an_answer_about_a_group_no_longer_shown_is_not_kept(grange):
+    """The group shown can change while the grange is being asked, as the selection can."""
+    two_groups(grange)
+    grange.gossip = {("default", "alice-web"): message("djp3", "alice-web", [("docs", "idle")]),
+                     ("staging", "alice-web"): message("djp3", "alice-web", group="staging", key_serial=2)}
+    src, _ = source(grange)
+    src.poll_api()
+    src.watch("alice-web")
+    ask = src.api.gossip
+    src.api.gossip = lambda who, group=None: (src.choose("staging"), ask(who, group))[1]      # it changes mid-request
+    assert not src.poll_gossip()
+    raw = src.snapshot().raw
+    assert (raw.lead, raw.state, raw.text) == ("alice-web", "asking", ""), "what came back is default's message"
+    src.api.gossip = ask
+    assert src.poll_gossip() and json.loads(src.snapshot().raw.text)["group"]["name"] == "staging"
 
 
 def test_a_grange_without_the_gossip_route_is_asked_again_in_a_minute_and_at_once_when_it_restarts(grange):
     src, clock = source(grange)
     src.poll_api()
-    src.watch("alice")
+    src.watch("alice-web")
     assert src.poll_gossip() and src.snapshot().raw.state == "no-route"
-    clock.t += 30.0
+    clock.tick(30)
     assert not src.poll_gossip() and len(grange.asked_gossip()) == 1, "its minute is not up"
-    src.watch("bob")
-    assert not src.poll_gossip() and len(grange.asked_gossip()) == 1, "nor for another grange: it is the route that is missing"
+    src.watch("bob-docs")
+    assert not src.poll_gossip() and len(grange.asked_gossip()) == 1, "nor for another: it is the route that is missing"
     raw = src.snapshot().raw
-    assert (raw.gid, raw.state) == ("bob", "no-route"), "and the pane says so, not that it is asking: nobody is being asked"
+    assert (raw.lead, raw.state) == ("bob-docs", "no-route"), "and the pane says so, not that it is asking"
     src.watch(None)
-    src.watch("alice")                                                    # the pane closed and opened again
+    src.watch("alice-web")                                                # the pane closed and opened again
     assert src.snapshot().raw.state == "no-route" and not src.poll_gossip()
-    src.watch("bob")
-    clock.t += 31.0
+    src.watch("bob-docs")
+    clock.tick(31)
     grange.gossip = {}
-    assert src.poll_gossip() and src.snapshot().raw.state == "ok" and grange.asked_gossip() == ["alice", "bob"]
+    assert src.poll_gossip() and src.snapshot().raw.state == "ok" and grange.asked_gossip() == ["alice-web", "bob-docs"]
 
     grange.gossip = None                                                  # an older image is started in its place
     assert src.poll_gossip() and src.snapshot().raw.state == "no-route"
-    grange.set_granges([entry("alice")])                                  # the board moves on, as a running one's does
+    grange.set_leads([lead("alice-web")])                                 # the board moves on, as a running one's does
     assert src.poll_api()
     grange.gossip = {}
     grange.restart(incarnation=2000)                                      # a new incarnation, the cursor from 1
@@ -1383,28 +1906,28 @@ def test_a_grange_without_the_gossip_route_is_asked_again_in_a_minute_and_at_onc
 
 
 def test_a_restarted_granges_pane_does_not_show_the_message_of_the_one_before(grange):
-    """The grange restarts with a column watched. What the old process answered is not the new
-    one's: the pane goes back to asking until the new one has answered."""
-    grange.gossip = {"alice": message("djp3", "alice", djp3=[1000, 5, 2, 7.2], alice=[2000, 9, 3, 4.0])}
-    src, _clock = source(grange)
+    """The grange restarts with a lead agent watched. What the old process answered is not the
+    new one's: the pane goes back to asking until the new one has answered."""
+    grange.gossip = {"alice-web": message("djp3", "alice-web", [("docs", "idle")], granges={"djp3": [1000, 5, False]})}
+    src, _ = source(grange)
     src.poll_api()
-    src.watch("alice")
+    src.watch("alice-web")
     assert src.poll_gossip() and src.snapshot().raw.state == "ok"
-    grange.set_granges([entry("alice")])                                  # the board moves on, as a running one's does
+    grange.set_leads([lead("alice-web")])                                 # the board moves on, as a running one's does
     assert src.poll_api() and src.snapshot().raw.state == "ok"
-    grange.gossip = {"alice": message("djp3", "alice", djp3=[5000, 1, 1, None], alice=[2000, 1, 3, 0.2])}
+    grange.gossip = {"alice-web": message("djp3", "alice-web", granges={"djp3": [5000, 1, False]})}
     grange.restart(incarnation=5000)
     assert src.poll_api()
     raw = src.snapshot().raw
-    assert (raw.gid, raw.state, raw.text) == ("alice", "asking", ""), "not the old grange's answer under the new one's Stack"
-    assert src.poll_gossip() and '"djp3": [5000, 1, 1, null]' in src.snapshot().raw.text
+    assert (raw.lead, raw.state, raw.text) == ("alice-web", "asking", ""), "not the old grange's answer, as if of now"
+    assert src.poll_gossip() and '"djp3": [5000, 1, false]' in src.snapshot().raw.text
 
 
 def test_no_gossip_message_is_asked_for_or_shown_while_the_grange_refuses_or_is_gone(grange):
-    grange.gossip = {"alice": message("djp3", "alice", djp3=[1000, 5, 2, 7.2], alice=[2000, 9, 3, 4.0])}
-    src, _clock = source(grange)
+    grange.gossip = {"alice-web": message("djp3", "alice-web", [("docs", "idle")])}
+    src, _ = source(grange)
     src.poll_api()
-    src.watch("alice")
+    src.watch("alice-web")
     assert src.poll_gossip() and src.snapshot().raw.state == "ok"
     grange.stale = STALE_BODY                                             # 503 to every route
     src.poll_api()
@@ -1413,28 +1936,48 @@ def test_no_gossip_message_is_asked_for_or_shown_while_the_grange_refuses_or_is_
     src.poll_api()
     assert src.snapshot().raw.state == "asking", "what it said before it stopped is not shown as of now"
     assert src.poll_gossip() and src.snapshot().raw.state == "ok"
-
-    src.watch("Not An Id")                                                # nothing a grange could hold a record under
-    assert not src.poll_gossip() and len(grange.asked_gossip()) == 2, "it is not asked"
-    raw = src.snapshot().raw
-    assert raw.state == "refused" and raw.note == "it is not a grange id"
+    src._lost()                                                           # and now nothing answers
+    assert not src.poll_gossip() and len(grange.asked_gossip()) == 2
 
 
-def test_the_real_gossip_answers_are_kept_whole(grange):
-    """Three answers a real grange gave (tests/answers): its own record, an id it holds no record
-    for, and the refusal of a request with no id."""
-    own, none = answer("gossip-real-own-id.json"), answer("gossip-real-no-record-held.json")
-    grange.gossip = {"djp3": own, "teammate-1": none}
-    src, _clock = source(grange)
+def test_an_id_no_grange_remembers_a_key_under_is_refused_without_asking(grange):
+    """A grange answers 400 to one (R5.36). So does this, before it asks: an id written out with
+    its control characters, as a spoiled board hands one on, is no id to ask about either."""
+    grange.gossip = {}
+    src, _ = source(grange)
     src.poll_api()
-    src.watch("djp3")
+    for not_an_id in ("Not An Id", r"bob-docs\x07", "-alice", "a" * 57):
+        src.watch(not_an_id)
+        assert not src.poll_gossip()
+        raw = src.snapshot().raw
+        assert (raw.lead, raw.state, raw.note) == (not_an_id, "refused", "it is not a lead agent id")
+    assert grange.asked_gossip() == [], "it is not asked"
+    src.watch("a" * 56)
+    assert src.poll_gossip() and src.snapshot().raw.state == "ok"
+
+
+def test_the_gossip_messages_of_the_requirements_are_kept_whole(grange):
+    """The three answers of example 8 in section 5.5 (tests/answers): a lead agent with a key
+    entry and a statement, one whose statement has expired, and one no key is remembered for."""
+    held, expired = answer("gossip-1.2-statement-held.json"), answer("gossip-1.2-key-and-no-statement.json")
+    grange.gossip = {"alice-web": held, "bob-docs": expired, "carol-api": answer("gossip-1.2-no-key.json")}
+    src, _ = source(grange)
+    src.poll_api()
+    src.watch("alice-web")
     assert src.poll_gossip()
     text = src.snapshot().raw.text
-    assert json.loads(text) == own and text.count('"name": "acme-web-pr-110 refactor the parser"') == 3
-    assert '  "djp3": [1797984356011, 12, 4, 8.4]' in text.splitlines()
-    body = own["records"][0]
-    assert own["digest"]["djp3"] == [body["incarnation"], body["counter"], body["rev"], body["farm_age_s"]], "one moment"
-    src.watch("teammate-1")
-    assert src.poll_gossip() and json.loads(src.snapshot().raw.text) == none and none["records"] == []
-    assert answer("gossip-real-400.json")["error"].startswith("grange must be a grange id")
+    assert json.loads(text) == held and text.count('"agent_name": "acme-web-pr-') == 2
+    assert '   "alice": [1763322000047, 535, false],' in text.splitlines()
+    assert '   "alice-web": [1, 12],' in text.splitlines()
+    assert '"public_key": "ml-dsa-44:24egYpRVKL0SEbyvJ0PmWY/j…"' in text, "as the requirements cut it short"
+    signed = held["group"]["lead_agent_statements"][0]["signed"]
+    assert held["group"]["lead_agent_digest"]["alice-web"] == [signed["key_serial"], signed["statement_serial"]]
 
+    src.watch("bob-docs")
+    assert src.poll_gossip() and json.loads(src.snapshot().raw.text) == expired
+    assert len(expired["group"]["key_entries"]) == 1 and expired["group"]["lead_agent_statements"] == []
+    src.watch("carol-api")
+    assert src.poll_gossip()
+    said = json.loads(src.snapshot().raw.text)["group"]
+    assert said["key_entries"] == [] and said["lead_agent_statements"] == []
+    assert said["granges"] == held["group"]["granges"], "the list of granges whole, all the same"

@@ -1,92 +1,122 @@
 openapi: 3.1.0
 info:
   title: agent-grange local API
-  version: 1.3.0
-  summary: The grange's loopback API as it is today, plus the agreed routes agent-grange-viz reads the mesh, one grange's gossip message and the tailnet from.
+  version: 2.0.0
+  summary: The loopback API of a grange of agent-grange release 1.2.0, the four routes agent-grange-viz reads the mesh, one lead agent's gossip and the tailnet from among them.
   license:
     name: GPL-3.0-or-later
     identifier: GPL-3.0-or-later
   description: |
     One grange runs on each developer's machine, beside a Tailscale sidecar. This document
-    describes the API it serves on `127.0.0.1:${GRANGE_PORT}`.
+    describes the API it serves on `127.0.0.1:${GRANGE_PORT}` in agent-grange release 1.2.0,
+    in which a lead agent signs what a board shows.
 
-    Every operation carries `x-status`:
+    The contract is agent-grange's requirements (`docs/requirements.md`, as revised on
+    2026-12-23 for release 1.2.0). Where this document and they disagree, they are right and
+    this document is to be corrected.
 
-    - **`implemented`**: served today (agent-grange `docker/content/grange/api_local.py`).
-      Documented from the code; nothing here asks for a change.
-    - **`agreed`**: in agent-grange's requirements (`docs/requirements.md`, section 5.5,
-      rules R5.19 to R5.27, approved 2026-12-03) and being built. No released grange serves
-      it yet. These are the three routes agent-grange-viz ("grange-viz") shows the
-      communication plane from, with no access to Docker or to the sidecar (R3.10):
+    Every operation carries `x-status`. All nine have the same value today:
 
-      | route | what it answers |
-      |---|---|
-      | `GET /v1/mesh` | what this grange knows itself: every discovered address, how each exchange with it went, the record held for it, what was forgotten and what was refused |
-      | `GET /v1/tailnet` | what the Tailscale sidecar reports, relayed: its state, its traffic by path, and every grange device with its path, its bytes and its last ping |
-      | `POST /v1/tailnet/ping` | one ping to one grange device, on demand |
+    - **`agreed`**: in the requirements and being built. No released grange serves release
+      1.2.0 yet, so nothing here was read from a grange that runs it.
 
-    For an agreed route the requirements are the contract. Where this document and they
-    disagree, they are right and this document is to be corrected.
+    ## What a grange holds
+
+    | term | meaning |
+    |---|---|
+    | grange | one instance of the service, on one user's machine, named by its grange id |
+    | group | a mesh by name: the granges that carry it, its super user, and the lead agents whose key entries name it (R5.39). A grange carries at least one group and at most 16, and each is a mesh of its own |
+    | lead agent | the agent that speaks for a set of agents: it holds a private key and signs the list of them. It has no grange of its own, and puts what it signs to any grange that carries its group (R3.12) |
+    | agent | one session as its lead agent reports it: `github_account`, `agent_name` and `state` (4.1) |
+    | super user | the person whose key signs each lead agent's key; one for a group |
+    | key entry | a lead agent's public key together with the signature of its group's super user over it (4.4) |
+    | statement | a lead agent's list of its agents, with the time it expires at and its signature over both (4.5) |
+    | entry in `granges` | all a grange says of itself: its incarnation, its counter, and whether it is leaving (4.2). It holds no agents and no key |
+
+    A grange checks signatures and makes none (R3.11). In each group it carries it holds an
+    entry for each grange of the group it has heard of, the newest key entry it has taken for
+    each lead agent (R4.14), and at most one statement of each lead agent: the newest it has
+    taken, until that expires (R4.19, R4.20).
+
+    ## The routes
+
+    A lead agent puts its statements with `PUT /v1/statement`, and a group's super user puts
+    key entries with `PUT /v1/key`. agent-frolic long-polls the board, `GET /v1/agents`.
+    `GET /health` and `GET /version` say how the grange itself is. agent-grange-viz
+    ("grange-viz") shows the communication plane from four routes (requirements section 5.5,
+    rules R5.19 to R5.27 and R5.36), with no access to Docker or to the sidecar (R3.10):
+
+    | route | what it answers |
+    |---|---|
+    | `GET /v1/mesh` | what this grange knows itself of one group: the lead agents it remembers a key entry for, every discovered address, how each exchange with it went, the entry held for it, what was forgotten and what was refused |
+    | `GET /v1/mesh/gossip` | what this grange holds of one lead agent, as the gossip message that carries it |
+    | `GET /v1/tailnet` | what the Tailscale sidecar reports, relayed: its state, its traffic by path, and every grange device with its path, its bytes and its last ping |
+    | `POST /v1/tailnet/ping` | one ping to one grange device, on demand |
 
     ## Rules that hold for every route
 
     - **Loopback only.** Bound to `127.0.0.1` and the container's bridge address that the
       published port reaches; never to the tailnet, never to all interfaces (R3.3). There is
-      no authentication: any process on the machine may call it, the trust level R9.9 already
-      accepts for `/v1/agents`. The agreed routes show, at that same trust level, the tailnet
-      addresses and hostnames of the team's granges, which of them this grange talks to, and
-      how (R9.15).
-    - **JSON only**, compact UTF-8. Errors are `{"error": "..."}`. A method a route does not
-      accept is refused with 405.
-    - **Nothing on disk, no history.** What the grange counts itself for the agreed routes
-      (the exchange ledgers, the refusals, the last ping kept for each device) is held in
-      memory only and begins again at each start of the grange. What `/v1/tailnet` relays
-      from the sidecar is the sidecar's own: its byte counts run from when the sidecar
+      no authentication (R9.9): any process on the machine may read the board, and may put a
+      statement or a key entry, but only a signed one is taken (R5.1, R5.29). The four views
+      show, at that same trust level, the tailnet addresses and hostnames of the team's
+      granges, which of them this grange talks to, and how (R9.15).
+    - **JSON only.** A refusal is `{"error": "..."}`, with `groups` beside `error` where a
+      route says so. A method that one of the four views does not accept is refused with 405
+      (R5.19).
+    - **Nothing on disk, no history.** What a grange holds, and what it counts itself for the
+      views (the exchange ledgers, the refusals, the last ping kept for each device), is held
+      in memory only and begins again at each start of the grange (R6.17). What `/v1/tailnet`
+      relays from the sidecar is the sidecar's own: its byte counts run from when the sidecar
       started, and a restart of the grange alone does not reset them.
     - **Ages, not timestamps.** Every `*_age_s`, `*_for_s` and `*_left_s` field is seconds as
-      of the moment the response is built (R5.19), on the serving grange's monotonic clock.
+      of the moment the response is built (R5.19), worked out by the grange that serves it.
       In `/v1/tailnet` an age includes the age of the daemon read it was built from (R5.26).
-      The two exceptions are inherited from the freshness check: `freshness.last_polled` and
-      the 503 body's `checked` are ISO 8601 times on the grange's own wall clock.
-    - **The routes change nothing of gossip.** No field crosses the tailnet because of the
-      agreed routes, and no timer of gossip runs differently (R5.19). The protocol itself has
-      moved on since they were agreed: a grange of agent-grange's `develop` speaks `proto` 2,
-      and `/v1/mesh/gossip` is described here as such a grange answers it. `/v1/mesh` and
-      `/v1/tailnet` are still described as a `proto` 1 grange answers them. What `proto` 2
-      added to those two (a `key` flag, `superuser_public_key_hash`, a `key_entries` list,
-      two more refusal counts, and `online` and `tagged` for the sidecar) is in agent-grange's
-      requirements (4.4, 5.5, 5.6) and not yet here.
-    - **Nothing unasked.** A grange whose agreed routes are never called does nothing it
-      would not do without them, apart from keeping a few counts in memory: it reads its
-      sidecar no more often, and it sends no pings (R5.19).
+      One time comes from another machine: `expires_at`, which a lead agent signs into a
+      statement, in milliseconds since the start of 1970, UTC, by the lead agent's clock
+      (R4.20, R4.21). Two more are the grange's own, inherited from the freshness check:
+      `freshness.last_polled` and the 503 body's `checked` are ISO 8601 times on the grange's
+      wall clock.
+    - **Groups.** `/v1/agents` shows every group this grange carries. `/v1/mesh` and
+      `/v1/mesh/gossip` are each about one group, since a group is a mesh of its own (R5.39),
+      and take its name as `group=<name>` (R5.19). A grange that carries one group takes that
+      one when the parameter is left out. Leaving it out when the grange carries several is
+      refused with 400, and the refusal lists the groups carried; a name that breaks the rule
+      for one is refused with 400 as well. A group this grange does not carry is answered
+      404. The counts of `/health` are over all the groups carried (R5.14). `/v1/tailnet` and
+      the ping are about the sidecar, and name no group.
+    - **Ids.** A grange id, a lead agent id and a group's name follow one rule, the rule for
+      `GRANGE_ID` (requirements section 7): 1 to 56 characters from lowercase letters, digits
+      and hyphens, neither starting nor ending with a hyphen. The schema `Id` is that rule.
+      A grange holds no id that breaks it (R5.28).
+    - **Text from elsewhere is served as it came** (R9.16). That is an agent's
+      `github_account`, `agent_name` and `state`, a hostname, a health warning, and what
+      another grange said when it refused (`last_error`, `note`). Any of these may hold
+      control characters, and the grange neither removes them nor rejects them: a program
+      that shows such text makes it safe for the place it shows it in. An id needs no such
+      care, nor do the `public_key` and `sig` of a key entry and the `sig` of a statement,
+      each of which has a fixed alphabet.
+    - **The views change nothing of gossip.** No field crosses the tailnet because of the
+      four views, `proto` is what it would be without them, and no timer of gossip runs
+      differently (R5.19). In release 1.2.0 `proto` is 3.
+    - **Nothing unasked.** A grange whose four views are never called does nothing it would
+      not do without them, apart from keeping a few counts in memory: it reads its sidecar no
+      more often, and it sends no pings (R5.19).
     - **Each answer is whole.** Every field a schema marks required is present, and is null
-      only where its type allows. A grange that does not have a route answers 404
-      `{"error": "no route <path>"}`, so a reader can tell a route that is not served from
-      one that is. `/v1/mesh` and `/v1/tailnet` are joined on `address`, the same string in
-      both.
-    - **Privacy.** In `/v1/mesh` an agent list appears as a count only, never as
-      `owner`/`name`/`state`: `/v1/agents` remains the one place they are served (R5.20), and
-      it is where grange-viz's farm news reads names and states.
-    - **While the image is stale** (the kill-switch tag moved, R5.16) every route, the agreed
-      ones included (R5.19), answers `503` with the body in `StaleImage`,
+      only where its type allows. `/v1/mesh` and `/v1/tailnet` are joined on `address`, the
+      same string in both.
+    - **Privacy.** Of a session only `github_account`, `agent_name` and `state` ever leave a
+      machine (R9.11). `/v1/agents` and `/v1/mesh/gossip` are the two routes that serve them
+      (R5.20). In `/v1/mesh` a list of agents appears as a count only. Nothing the four views
+      serve leaves the machine (R5.19).
+    - **While the image is stale** (the kill-switch tag moved, R5.16) every route, the four
+      views included (R5.19), answers `503` with the body in `StaleImage`,
       `Connection: close` and `Retry-After: 60`.
 
-    ## What changed from 1.1.0-proposal
+    ## Extensions used on the operations and the schemas
 
-    Version 1.1.0-proposal of this document proposed one answer, `GET /v1/mesh`, that carried
-    the sidecar's view as well, beside `GET /v1/mesh/events` and `POST /v1/mesh/ping`. As
-    agreed, the sidecar's view is a route of its own (`/v1/tailnet`), the ping is
-    `POST /v1/tailnet/ping`, and there is no event feed: no grange serves `/v1/mesh/events`
-    and grange-viz does not ask for it.
-
-    agent-grange-viz up to 0.1.7 reads `/v1/mesh` as version 1.1.0-proposal described it. It
-    takes an answer with no `tailnet` block to mean that the grange has lost its sidecar,
-    and then shows no path for any peer. A grange that serves these routes is therefore
-    misread by a viewer that old: a viewer that reads this version has to be in use first.
-
-    ## Extensions used on the agreed schemas
-
-    - `x-rule`: the rule of agent-grange's requirements the field follows.
+    - `x-status`: on an operation, as above.
+    - `x-rule`: the rule of agent-grange's requirements the route or the field follows.
     - `x-source`: for a value relayed from the sidecar's daemon, where the daemon gives it: a
       field of its `status`, a counter of its user metrics, or a field of its ping result.
 servers:
@@ -97,35 +127,62 @@ servers:
         default: "7788"
         description: GRANGE_PORT
 tags:
-  - name: farm
-    description: agent-farm reports this machine's agents.
+  - name: statement
+    description: A lead agent puts its signed list of agents.
+  - name: key
+    description: A group's super user puts a lead agent's signed key.
   - name: board
     description: agent-frolic reads the team's merged picture.
   - name: health
     description: Freshness, mesh summary and build metadata.
   - name: mesh
-    description: Agreed. What this grange knows of the communication plane itself, and what it holds of one grange as a gossip message. Read-only.
+    description: What this grange knows of one group of the communication plane itself, and what it holds of one lead agent as a gossip message. Read-only.
   - name: tailnet
-    description: Agreed. What the Tailscale sidecar reports, relayed by the grange, and one ping on demand.
+    description: What the Tailscale sidecar reports, relayed by the grange, and one ping on demand.
 
 paths:
-  /v1/farm:
+  /v1/statement:
     put:
-      tags: [farm]
-      operationId: putFarm
-      x-status: implemented
-      summary: Farm's complete list of sessions.
+      tags: [statement]
+      operationId: putStatement
+      x-status: agreed
+      x-rule: R5.1
+      summary: One statement, a lead agent's signed list of its agents.
       description: |
-        The body is the complete list farm chooses to report; the grange replaces its agent
-        list with it (R5.1). Farm sends on every change and at least every 30 seconds (R5.2).
-        A list that differs from the previous one, or any push while `farm_stale` is true, is
-        a content change: `rev` and `counter` increase and the record is pushed to the
-        neighbours at once. Two lists are the same when they hold the same entries the same
-        number of times, in any order (R5.3).
+        The body is one statement (requirements 4.5), of any lead agent, for a group this
+        grange carries. It is the one way an agent comes onto a board: nothing unsigned puts
+        one there. Which grange a statement is put to does not matter, since a lead agent has
+        no grange of its own (R3.12).
 
-        `Content-Length` is required and chunked bodies are refused (400). A declared length
-        over 1 MiB is refused with 413 before anything is read. Unknown fields are dropped,
-        never rejected (R4.4).
+        **What is taken (R5.1).** The grange takes the statement only when all of these hold.
+        It checks them in this order. A refusal says which of them failed, and changes
+        nothing.
+
+        | what must hold | otherwise |
+        |---|---|
+        | the body is at most 1 MiB | 413, before the body is read |
+        | it is a well-formed statement (R4.16) | 400 |
+        | this grange carries the statement's group, with a super user key for it | 409 |
+        | it remembers, in that group, a key entry for the lead agent with the statement's `key_serial` | 409; the refusal says which serial it remembers, or that it remembers none |
+        | the statement is verified (R4.17) | 403 |
+        | by this grange's clock it has not expired, and does not expire more than 72 hours ahead (R4.20) | 409; the refusal gives the statement's time and this grange's clock |
+        | it is newer than the newest this grange has taken of the lead agent (R4.19) | 409; the refusal gives the serials on both sides |
+
+        **Taking it (R5.3).** The grange answers 204 and holds the statement in place of the
+        one it held, whole: an agent disappears when its lead agent stops listing it (R4.19).
+        If its `agents` differ from those of the statement it replaces, or it is the first
+        this grange holds of the lead agent, that is a change: the cursor of `/v1/agents`
+        moves, and the statement is pushed at once to all neighbours (R6.23). If the agents
+        are the same it is a refresh: the cursor does not move and nothing is pushed, and the
+        statement spreads by repair (R5.40). Two lists of agents are the same when they hold
+        the same agents the same number of times, in any order.
+
+        **When a lead agent puts (R5.2).** At every change in its agents, and again before
+        the statement that stands expires, with the same agents if nothing has changed
+        (R4.20). The grange asks for nothing, keeps no timer for it, and applies no filter of
+        its own to the list (R5.4).
+
+        A field that the signed text does not hold is dropped, never rejected (R4.4, R4.16).
 
         **A viewer must never call this route.**
       requestBody:
@@ -133,24 +190,185 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/FarmPush'
+              $ref: '#/components/schemas/Statement'
             examples:
               two-agents:
-                summary: Two sessions
-                value:
-                  agents:
-                    - {owner: djp3, name: proj-86-pr-98 fix tests, state: busy}
-                    - {owner: djp3, name: proj-12-pr-7 docs, state: idle}
-              nothing:
-                summary: Farm has nothing to report
-                value: {agents: []}
+                $ref: '#/components/examples/StatementTwoAgents'
+              no-agents:
+                $ref: '#/components/examples/StatementNoAgents'
       responses:
         '204':
-          description: Accepted. No body.
+          description: Taken. No body.
         '400':
-          $ref: '#/components/responses/BadRequest'
+          description: |
+            The body is not valid JSON, or is not a well-formed statement (R4.16, R9.10): a
+            field is missing, has the wrong type, or is outside what the rule for it allows.
+            More than 200 agents, and a string of an agent longer than 256 bytes, are of
+            that kind (R4.3). An unknown field is dropped, not refused.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                bad-field:
+                  value: {error: 'body.signed.agents[0].state must be a string'}
+                too-many-agents:
+                  value: {error: 'body.signed.agents has 201 agents; at most 200'}
+        '403':
+          description: The statement is not verified (R4.17). Its signature does not check against the key entry this grange remembers for the lead agent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                signature:
+                  value: {error: 'the signature does not check against the key of alice-web, serial 1'}
+        '409':
+          description: |
+            The statement is well formed and cannot be taken here, or cannot be taken now
+            (R5.1): this grange does not carry its group with a super user key; it remembers
+            no key entry for the lead agent, or one with another serial; the statement has
+            expired, or expires more than 72 hours ahead; or it is not newer than the newest
+            taken.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                group-not-carried:
+                  value: {error: "this grange does not carry the group 'staging' with a super user key, so it takes no statement for it"}
+                no-key-entry:
+                  summary: The key entry has to be put first
+                  value: {error: 'this grange remembers no key entry for alice-web in default; the entry has to be put first'}
+                another-key-serial:
+                  summary: The lead agent has to sign with the newer key
+                  value: {error: 'the statement names key serial 1, and this grange remembers key serial 2 for alice-web'}
+                expired:
+                  value: {error: "the statement expired at 1798034700000, and this grange's clock reads 1798034731402 (milliseconds since 1970)"}
+                too-far-ahead:
+                  value: {error: "the statement expires at 1798380300000, more than 72 hours ahead of this grange's clock, which reads 1798034431402 (milliseconds since 1970)"}
+                not-newer:
+                  value: {error: 'the statement has key serial 1 and statement serial 14; the newest this grange has taken for alice-web has 1 and 15'}
         '413':
-          $ref: '#/components/responses/TooLarge'
+          description: The body is over 1 MiB (R5.1). It is refused before it is read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                too-large:
+                  value: {error: body of 2097152 bytes exceeds the 1048576-byte limit}
+        '503':
+          $ref: '#/components/responses/StaleImage'
+
+  /v1/key:
+    put:
+      tags: [key]
+      operationId: putKey
+      x-status: agreed
+      x-rule: R5.29
+      summary: One key entry, a lead agent's public key signed by its group's super user.
+      description: |
+        The body is one key entry (requirements 4.4), for any lead agent of a group this
+        grange carries. A group's super user puts every entry to one grange, their own, and
+        gossip takes each to every grange of the group. Which lead agent the entry is for
+        does not matter.
+
+        **What is taken (R5.29).** The grange takes the entry only when all of these hold. It
+        checks them in this order. A refusal says which of them failed, and changes nothing.
+
+        | what must hold | otherwise |
+        |---|---|
+        | the body is at most 8 KiB | 413, before the body is read |
+        | it is a well-formed entry (R4.11) | 400 |
+        | this grange carries the entry's group, with a super user key for it | 409 |
+        | the entry is verified (R4.12) | 403 |
+        | its serial is not lower than that of the entry this grange remembers for the same lead agent (R4.14) | 409 |
+        | it is for a lead agent this grange remembers an entry for, or there is room for one more under the cap of 1000 lead agents in a group (R5.17) | 409 |
+
+        **Taking it (R5.30).** The grange answers 204 and remembers the entry: one for a lead
+        agent, a newer one in place of the one remembered. If its serial is higher than that
+        of the entry remembered, or none was remembered, the statement held under the older
+        key is dropped, so the cursor of `/v1/agents` moves and the lead agent is off this
+        board until it signs with the new key (R4.14), and the entry is pushed at once to all
+        neighbours (R6.23). The same entry put again changes nothing here and is pushed again
+        all the same. No route removes an entry (R9.17).
+
+        An entry with the serial of the one remembered and another key is taken in its place,
+        and the statement held is dropped as for a higher serial. The other granges keep the
+        first key, since gossip carries an entry on only for a higher serial; an entry with a
+        higher serial is the way out (R4.14).
+
+        **Not kept (R5.31).** Entries are held in memory. After a restart a grange remembers
+        none, and its first repair brings it every entry and every statement the other grange
+        has (R5.40).
+
+        **Where an entry shows (R5.33).** `/v1/agents` gives each lead agent on the board its
+        `key`. `/v1/mesh` lists every lead agent this grange remembers an entry for, with the
+        entry's serial. `/v1/mesh/gossip` gives one entry whole.
+
+        **A viewer must never call this route.**
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KeyEntry'
+            examples:
+              alice-web:
+                $ref: '#/components/examples/KeyEntryAliceWeb'
+      responses:
+        '204':
+          description: Taken. No body.
+        '400':
+          description: |
+            The body is not valid JSON, or is not a well-formed key entry (R4.11, R9.10): a
+            field is missing, has the wrong type, or is outside what the rule for it allows.
+            An unknown field is dropped, not refused.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                bad-field:
+                  value: {error: 'body.signed.key_serial must be an integer from 1 to 9007199254740991'}
+                bad-key:
+                  value: {error: 'body.signed.public_key must be ml-dsa-44: and 1752 characters of base64'}
+        '403':
+          description: The entry is not verified (R4.12). Its signature does not check against the key this grange has for the super user of the entry's group.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                signature:
+                  value: {error: "the entry is not signed by that group's super user"}
+        '409':
+          description: |
+            The entry is well formed and cannot be taken here (R5.29): this grange does not
+            carry its group with a super user key; it remembers an entry with a higher serial
+            for the same lead agent; or it remembers entries for as many lead agents of the
+            group as it holds, and this would be one more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                group-not-carried:
+                  value: {error: "this grange does not carry the group 'staging' with a super user key, so it takes no key entry for it"}
+                older-serial:
+                  value: {error: 'the entry has serial 1, and this grange remembers serial 2 for alice-web'}
+                no-room:
+                  value: {error: 'this grange remembers key entries for 1000 lead agents in default, the most it holds, and carol-api would be one more'}
+        '413':
+          description: The body is over 8 KiB (R5.29). It is refused before it is read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                too-large:
+                  value: {error: body of 9216 bytes exceeds the 8192-byte limit}
         '503':
           $ref: '#/components/responses/StaleImage'
 
@@ -158,11 +376,15 @@ paths:
     get:
       tags: [board]
       operationId: getAgents
-      x-status: implemented
+      x-status: agreed
+      x-rule: R5.5
       summary: The whole merged picture, long-polled.
       description: |
-        Always the whole picture, never a difference (R3.7, R5.5): this grange first, then
-        every unexpired peer in order of grange id.
+        Always the whole picture, never a difference (R3.7, R5.5): every group this grange
+        carries, in order of name, and in each every lead agent this grange holds a statement
+        of, in order of id. A group with no statement is listed with an empty `lead_agents`.
+        A lead agent with a key entry and no statement is not on the board (R5.33). Granges
+        are not on the board either: `/v1/mesh` lists them.
 
         **Waiting (R5.7, R5.8).** Only an `after` equal to the current cursor waits, up to
         `wait` seconds, and then answers with the current picture either way. Without
@@ -170,10 +392,22 @@ paths:
         something changed; greater: the grange restarted and its cursor began again from 1)
         the answer is immediate. Clients compare cursors for equality only.
 
-        **What moves the cursor (R5.6).** The local agent list changes; the local
-        `farm_stale` flips; a peer body is accepted with a new `(incarnation, rev)`; a peer
-        expires, leaves or is readmitted. Heartbeats, digest liveness refreshes and the
-        ticking of the age fields do not.
+        **What moves the cursor (R5.6).** A statement is taken that is a change (R5.3),
+        whether it was put to this grange or came by gossip, the first held of a lead agent
+        included; a statement expires (R4.20); a statement is dropped because a newer key
+        entry was taken (R4.14). Several of these at once may move it by one or by more. A
+        refresh does not move it, and neither does anything a grange says of itself or learns
+        of another grange (4.2). A reader sees a refreshed `expires_at` with its next answer,
+        which is at most `wait` seconds away.
+
+        **When a statement expires (R4.20).** No route shows a statement once this grange's
+        clock has reached its `expires_at`. The drop itself, and with it the move of the
+        cursor, comes with the grange's next tick or the next thing it takes, within a
+        second.
+
+        **A lead agent that goes quiet (R5.9).** The board gives the one time, `expires_at`,
+        and no count of the seconds left. A reader that wants to show a lead agent going
+        quiet holds `expires_at` against the clock of the machine it shares with the grange.
       parameters:
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/wait'
@@ -183,42 +417,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Picture'
+                $ref: '#/components/schemas/Board'
               examples:
                 team:
-                  summary: This grange and two peers
-                  value:
-                    cursor: 381
-                    grange: djp3
-                    incarnation: 1795040341941
-                    granges:
-                      - grange: djp3
-                        seen_age_s: 0.0
-                        farm_age_s: 7.2
-                        farm_stale: false
-                        agents:
-                          - {owner: djp3, name: proj-86-pr-98 fix tests, state: busy}
-                      - grange: alice
-                        seen_age_s: 0.8
-                        farm_age_s: 12.0
-                        farm_stale: false
-                        agents:
-                          - {owner: alice, name: proj-12-pr-7 docs, state: idle}
-                      - grange: kenji
-                        seen_age_s: 2.4
-                        farm_age_s: 95.0
-                        farm_stale: true
-                        agents: []
+                  $ref: '#/components/examples/BoardTeam'
+                two-groups:
+                  $ref: '#/components/examples/BoardTwoGroups'
                 just-started:
-                  summary: No farm push yet, no peers
-                  value:
-                    cursor: 1
-                    grange: djp3
-                    incarnation: 1795040341941
-                    granges:
-                      - {grange: djp3, seen_age_s: 0.0, farm_age_s: null, farm_stale: false, agents: []}
+                  $ref: '#/components/examples/BoardJustStarted'
         '400':
-          $ref: '#/components/responses/BadRequest'
+          description: '`after` is not a non-negative integer, or `wait` is not a non-negative number (R5.7).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                bad-after:
+                  value: {error: after must be a non-negative integer}
+                bad-wait:
+                  value: {error: wait must be a non-negative number of seconds}
         '503':
           $ref: '#/components/responses/StaleImage'
 
@@ -226,11 +443,13 @@ paths:
     get:
       tags: [health]
       operationId: getHealth
-      x-status: implemented
+      x-status: agreed
+      x-rule: R5.14
       summary: Freshness plus the mesh summary.
       description: |
-        200 while the image is current, 503 with `StaleImage` while it is stale (R5.14). The
-        Docker healthcheck calls this every two seconds.
+        200 while the image is current, 503 with `StaleImage` while it is stale (R5.14), which
+        is when the Docker healthcheck fails (R6.18). The counts are over all the groups this
+        grange carries.
       responses:
         '200':
           description: The grange is serving.
@@ -240,21 +459,22 @@ paths:
                 $ref: '#/components/schemas/Health'
               examples:
                 serving:
+                  summary: The moment of `MeshTeam`
                   value:
                     status: ok
                     grange: djp3
                     freshness:
-                      last_polled: '2026-11-18T22:19:41+00:00'
-                      last_summary: image is current (tag agent-grange-latest at bf6e87e)
+                      last_polled: '2026-12-03T22:19:41+00:00'
+                      last_summary: "tag 'agent-grange-latest' points at 4f1c9a2, same as this image"
                       recheck_seconds: 30.0
-                      polls: 8
-                      consecutive_unchanged_polls: 7
+                      polls: 135
+                      consecutive_unchanged_polls: 134
                     cursor: 381
-                    incarnation: 1795040341941
-                    peers_discovered: 13
-                    peers_live: 11
+                    incarnation: 1763323200123
+                    peers_discovered: 4
+                    peers_live: 2
                     last_gossip_age_s: 0.8
-                    rejected: {proto: 0, group: 9, identity: 1, overflow: 0}
+                    rejected: {proto: 0, group: 1, superuser: 0, identity: 1, key: 0, statement: 0, overflow: 0}
                     duplicate_id: false
                 first-seconds:
                   summary: Before the first poll and the first exchange
@@ -268,11 +488,11 @@ paths:
                       polls: 0
                       consecutive_unchanged_polls: 0
                     cursor: 1
-                    incarnation: 1795040341941
+                    incarnation: 1763323200123
                     peers_discovered: 0
                     peers_live: 0
                     last_gossip_age_s: null
-                    rejected: {proto: 0, group: 0, identity: 0, overflow: 0}
+                    rejected: {proto: 0, group: 0, superuser: 0, identity: 0, key: 0, statement: 0, overflow: 0}
                     duplicate_id: false
         '503':
           $ref: '#/components/responses/StaleImage'
@@ -281,7 +501,8 @@ paths:
     get:
       tags: [health]
       operationId: getVersion
-      x-status: implemented
+      x-status: agreed
+      x-rule: R5.15
       summary: The git metadata baked into the image (R5.15).
       responses:
         '200':
@@ -305,20 +526,28 @@ paths:
       operationId: getMesh
       x-status: agreed
       x-rule: R5.20
-      summary: What this grange knows itself, in one answer.
+      summary: What this grange knows itself of one group, in one answer.
       description: |
-        This grange's own record and counts; every discovered address with its binding, mark
-        and role, the ledger of exchanges with it, and the record held for it; the forget
-        map; and what was refused. Nothing of the sidecar's: that is `/v1/tailnet`.
+        This grange's own entry and counts; the lead agents of the group that it remembers a
+        key entry for; every discovered address with its binding, mark and role, the ledger
+        of exchanges with it, and the entry held for it; the forget map; and what was
+        refused. Nothing of the sidecar's: that is `/v1/tailnet`.
+
+        It is about one group (R5.19): the one `group` names, or the one group this grange
+        carries. The lead agents, the roles, the ledgers, the entries held and the forget map
+        are that group's. `groups` lists every group carried, so a reader that wants them all
+        asks once for each.
 
         It answers at once and is built from memory: answering it never contacts the sidecar,
         a peer or GitHub (R5.20). It does not long-poll. grange-viz reads it every second or
         two.
 
-        Agents appear as a count only, for this grange and in every record.
+        Agents appear as a count only.
+      parameters:
+        - $ref: '#/components/parameters/group'
       responses:
         '200':
-          description: What the grange knows.
+          description: What the grange knows of the group.
           content:
             application/json:
               schema:
@@ -328,6 +557,10 @@ paths:
                   $ref: '#/components/examples/MeshTeam'
                 just-started:
                   $ref: '#/components/examples/MeshJustStarted'
+        '400':
+          $ref: '#/components/responses/GroupRefused'
+        '404':
+          $ref: '#/components/responses/GroupNotCarried'
         '503':
           $ref: '#/components/responses/StaleImage'
 
@@ -337,55 +570,52 @@ paths:
       operationId: getMeshGossip
       x-status: agreed
       x-rule: R5.36
-      summary: What this grange holds of one grange, as the gossip message it would send.
+      summary: What this grange holds of one lead agent, as the gossip message that carries it.
       description: |
         One gossip message in the schema grange sends to grange (requirements 5.3), and
-        nothing else: the fields a message has, with the same rounding of ages, and no others.
-        It is for looking at what the protocol carries about one grange. Nothing is sent
-        because of it.
+        nothing else: the fields a message has, and no others. It is for looking at what the
+        protocol carries about one lead agent. Nothing is sent because of it.
 
-        `proto`, `group`, `superuser_public_key_hash` and `from` are what this grange puts on
-        every message. `digest` is its full digest, as in a repair: one entry for every grange
-        it holds a record for, its own included. `records` holds one body, the record held
-        for `grange`, written as it would be sent: its `key` and its `agents` in full, the
-        stored `counter`, and `farm_age_s` aged to the moment of the answer. The digest and
-        the body are taken together, so the digest's entry for `grange` has the body's
-        `incarnation`, `counter`, `rev` and `farm_age_s`. `grange` may be this grange's own
-        id; the body is then its own record as it pushes it.
+        **What it holds.** `proto`, and in the group object `name`,
+        `group_superuser_public_key_hash` and `sending_grange`, are what this grange puts on
+        every message it sends for that group. `granges` is its whole list, its own entry
+        included, and `lead_agent_digest` its whole digest, as it would send them in a repair
+        (R5.10). `key_entries` holds the key entry this grange remembers for `lead_agent`,
+        and `lead_agent_statements` the statement it holds of it, each written whole, as it
+        would be sent.
 
-        `key_entries` holds the key entry this grange would add to a message it sent to
-        `grange` (R5.38): the entry it remembers for that grange, while nothing shows that the
-        grange holds it yet. So it has one entry or none. It is empty for this grange's own id,
-        and when the record shown already carries the entry remembered. While an entry is on
-        its way, the record can still carry an older one; that is as it should be. A grange
-        built before the field (agent-grange before `2ce8d7c`) answers without it.
-
-        When no record is held for `grange` (it was never heard of, or its record expired or
-        left), the answer is still 200: `records` is empty and the digest has no entry for
-        it. `forgotten` in `/v1/mesh` says why a record is gone.
+        **Less than that held.** When this grange remembers an entry for the lead agent and
+        holds no statement of it, because none has come or the last has expired (R4.20),
+        `lead_agent_statements` is empty. When it remembers no entry for the lead agent, both
+        lists are empty. Either way the answer is 200, with the list of granges and the
+        digest whole. `lead_agents` in `/v1/mesh` says which it is.
 
         Asking changes nothing. The answer is built from memory; nothing is merged, no counter
         and no cursor moves, no ledger counts it, and nothing is kept. It is not trimmed to
-        the caps a message on the tailnet has. Text from elsewhere is in it as it came, so a
-        reader makes it safe before drawing it (R9.16).
+        the caps a message on the tailnet has (R5.17): it has at most one key entry and one
+        statement, and is served whole. Text from elsewhere is in it as it came, so a reader
+        makes it safe before drawing it (R9.16).
 
-        This is the one route beside `/v1/agents` that serves an agent's `owner`, `name` and
-        `state`. grange-viz asks it only while its raw gossip pane is open, for the column
-        selected there, about once a second.
+        This is the one route beside `/v1/agents` that serves an agent's `github_account`,
+        `agent_name` and `state` (R5.20). grange-viz asks it about one lead agent at a time.
       parameters:
-        - name: grange
+        - name: lead_agent
           in: query
           required: true
           description: |
-            The grange id whose record is wanted: 1 to 56 lowercase letters, digits or hyphens,
-            not starting or ending with a hyphen, the rule for `GRANGE_ID`. Given twice, the
-            last counts.
+            The id of the lead agent whose key entry and statement are wanted, under the rule
+            for a lead agent id (requirements section 7). No grange remembers an entry under
+            an id that breaks the rule (R5.28).
           schema:
-            type: string
-            pattern: '^[a-z0-9]([a-z0-9-]{0,54}[a-z0-9])?$'
+            $ref: '#/components/schemas/Id'
+          examples:
+            statement-held: {value: alice-web}
+            statement-expired: {value: bob-docs}
+            no-key-entry: {value: carol-api}
+        - $ref: '#/components/parameters/group'
       responses:
         '200':
-          description: The message, with one body or none.
+          description: The message, with the lead agent's key entry and statement, the key entry alone, or neither.
           content:
             application/json:
               schema:
@@ -393,19 +623,27 @@ paths:
               examples:
                 held:
                   $ref: '#/components/examples/GossipHeld'
-                key-on-its-way:
-                  $ref: '#/components/examples/GossipKeyOnItsWay'
-                no-record:
-                  $ref: '#/components/examples/GossipNoRecord'
+                no-statement:
+                  $ref: '#/components/examples/GossipNoStatement'
+                no-key-entry:
+                  $ref: '#/components/examples/GossipNoKeyEntry'
         '400':
-          description: '`grange` is missing, empty, or not a grange id. The refusal does not repeat it.'
+          description: |
+            `lead_agent` is missing, empty, or not a lead agent id; the refusal does not
+            repeat it (R5.36). Or `group` is refused as `/v1/mesh` refuses it (R5.19): left
+            out while this grange carries several groups, with the groups carried in the
+            refusal, or not a group's name.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/GroupRefusal'
               examples:
                 not-an-id:
-                  value: {error: 'grange must be a grange id: 1 to 56 lowercase letters, digits, or hyphens, not starting or ending with a hyphen'}
+                  value: {error: 'lead_agent must be a lead agent id: 1 to 56 lowercase letters, digits, or hyphens, not starting or ending with a hyphen'}
+                group-not-named:
+                  value: {error: 'this grange carries several groups; name one with group=<name>', groups: [default, staging]}
+        '404':
+          $ref: '#/components/responses/GroupNotCarried'
         '503':
           $ref: '#/components/responses/StaleImage'
 
@@ -437,11 +675,15 @@ paths:
         false, `state` is `no-socket`, and every other field is what the grange last read,
         however old; `status_age_s` says how old.
 
+        **When the control server is out of reach** the daemon still answers: `reachable` is
+        true, `online` is false, and `state` is `no-control`. Every device keeps the `online`
+        it last had, because nothing is telling the sidecar otherwise.
+
         **In plain mode** there is no sidecar and the route answers at once: `state` is
         `unknown`, `reachable` is false, and the rest is as with nothing ever read.
 
-        grange-viz reads it about every 2 seconds. A grange nobody asks reads its sidecar for
-        discovery only, as before this route existed.
+        grange-viz reads it every second or two. A grange nobody asks reads its sidecar for
+        discovery only.
       responses:
         '200':
           description: What the sidecar reports, or what it last reported.
@@ -454,6 +696,8 @@ paths:
                   $ref: '#/components/examples/TailnetTeam'
                 daemon-silent:
                   $ref: '#/components/examples/TailnetDaemonSilent'
+                no-control:
+                  $ref: '#/components/examples/TailnetNoControl'
                 plain:
                   $ref: '#/components/examples/TailnetPlain'
         '503':
@@ -488,7 +732,7 @@ paths:
           description: A grange id bound to a discovered address (R6.19), or a discovered address with or without its port.
           schema: {type: string, minLength: 1, maxLength: 256}
           examples:
-            by-id: {value: ivan}
+            by-id: {value: bob}
             by-address: {value: '100.64.0.8:7789'}
             by-ip: {value: 100.64.0.8}
       responses:
@@ -502,12 +746,12 @@ paths:
                 direct:
                   value: {peer: alice, address: '100.64.0.6:7789', ok: true, latency_ms: 2.9, path: direct, endpoint: '192.168.1.26:41641', derp_region_id: null, derp_region_code: '', error: ''}
                 relayed:
-                  value: {peer: ivan, address: '100.64.0.8:7789', ok: true, latency_ms: 140.3, path: derp, endpoint: '', derp_region_id: 999, derp_region_code: headscale, error: ''}
+                  value: {peer: bob, address: '100.64.0.8:7789', ok: true, latency_ms: 140.3, path: derp, endpoint: '', derp_region_id: 999, derp_region_code: headscale, error: ''}
                 through-another-device:
-                  value: {peer: ivan, address: '100.64.0.8:7789', ok: true, latency_ms: 31.4, path: peer_relay, endpoint: '', derp_region_id: null, derp_region_code: '', error: ''}
+                  value: {peer: bob, address: '100.64.0.8:7789', ok: true, latency_ms: 31.4, path: peer_relay, endpoint: '', derp_region_id: null, derp_region_code: '', error: ''}
                 unbound:
-                  summary: A discovered address no exchange has bound to an id yet
-                  value: {peer: null, address: '100.64.0.14:7789', ok: true, latency_ms: 5.6, path: direct, endpoint: '192.168.1.34:41641', derp_region_id: null, derp_region_code: '', error: ''}
+                  summary: A discovered address no exchange has bound to an id
+                  value: {peer: null, address: '100.64.0.13:7789', ok: true, latency_ms: 5.6, path: direct, endpoint: '192.168.1.33:41641', derp_region_id: null, derp_region_code: '', error: ''}
                 no-pong:
                   value: {peer: frank, address: '100.64.0.9:7789', ok: false, latency_ms: null, path: null, endpoint: '', derp_region_id: null, derp_region_code: '', error: no pong within 2 seconds}
         '400':
@@ -567,30 +811,45 @@ components:
         How long to hold the request, in seconds. Default and maximum 30; a larger value is
         treated as 30, and 0 answers at once. Not a non-negative number: 400.
       schema: {type: number, minimum: 0, default: 30}
+    group:
+      name: group
+      in: query
+      x-rule: R5.19
+      description: |
+        The name of the group the answer is to be about. A grange that carries one group
+        takes that one when the parameter is left out. Left out while the grange carries
+        several: 400, and the refusal lists the groups carried. A name that breaks the rule
+        for one (requirements section 7): 400. A group this grange does not carry: 404.
+      schema:
+        $ref: '#/components/schemas/Id'
+      examples:
+        default: {value: default}
+        staging: {value: staging}
 
   responses:
-    BadRequest:
-      description: Malformed JSON, a known field of the wrong type, or a bad query parameter (R9.10).
+    GroupRefused:
+      description: |
+        `group` is left out while this grange carries several groups, or it is not a group's
+        name (R5.19). Where it is left out, the refusal lists the groups carried, as
+        `groups`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GroupRefusal'
+          examples:
+            not-named:
+              value: {error: 'this grange carries several groups; name one with group=<name>', groups: [default, staging]}
+            not-a-name:
+              value: {error: "group must be a group's name: 1 to 56 lowercase letters, digits, or hyphens, not starting or ending with a hyphen"}
+    GroupNotCarried:
+      description: This grange does not carry the group that `group` names (R5.19).
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
           examples:
-            bad-after:
-              value: {error: after must be a non-negative integer}
-            bad-field:
-              value: {error: 'agents[0].state must be a string'}
-    TooLarge:
-      description: A size or count limit was exceeded (R4.3, R5.1). The connection is closed.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          examples:
-            body:
-              value: {error: body of 2097152 bytes exceeds the 1048576-byte limit}
-            agents:
-              value: {error: agents has 201 entries; at most 200}
+            not-carried:
+              value: {error: "this grange does not carry the group 'testing'"}
     StaleImage:
       description: |
         The image is out of date: the kill-switch tag has moved past the commit this image
@@ -622,69 +881,254 @@ components:
                 checked: '2026-11-18T22:31:07+00:00'
 
   schemas:
-    # ------------------------------------------------------------------ implemented
+    # ------------------------------------------------------------------ shared
     Error:
       type: object
+      description: |
+        A refusal. `error` says in words what was refused and why. The words are for a person
+        to read, and a program goes by the status. The requirements say what each refusal has
+        to tell, not how it is worded, so the refusals shown in this document are examples of
+        wording.
       required: [error]
       properties:
         error: {type: string}
 
+    GroupRefusal:
+      type: object
+      x-rule: R5.19
+      description: |
+        A refusal of `/v1/mesh` or `/v1/mesh/gossip` with status 400: an `Error`, with the
+        groups this grange carries beside it when the request named none and the grange
+        carries several.
+      required: [error]
+      properties:
+        error: {type: string}
+        groups:
+          type: array
+          minItems: 1
+          maxItems: 16
+          description: The names of the groups this grange carries. One of them is to be named with `group=<name>`.
+          items:
+            $ref: '#/components/schemas/Id'
+
+    Id:
+      type: string
+      pattern: '^[a-z0-9]([a-z0-9-]{0,54}[a-z0-9])?$'
+      description: |
+        A grange id, a lead agent id, or a group's name. All three follow the rule for
+        `GRANGE_ID` (requirements section 7): 1 to 56 characters from lowercase letters,
+        digits and hyphens, neither starting nor ending with a hyphen. A grange holds none
+        that breaks the rule (R5.28), so an id needs no care where it is shown (R9.16).
+
+    Serial:
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+      description: A key serial or a statement serial, an integer from 1 to 9007199254740991, the largest that every JSON reader keeps exact (R4.11, R4.16).
+
+    ExpiresAt:
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+      x-rule: R4.20
+      description: |
+        When a statement stops standing: milliseconds since the start of 1970, UTC, by the
+        clock of the lead agent that signed it. It is the one time from another machine that
+        a grange holds against its own clock (R4.21). An integer from 1 to 9007199254740991
+        (R4.16).
+
+    # ------------------------------------------------------------------ what is signed
     Agent:
       type: object
+      x-rule: R4.1
       description: |
-        One Claude Code session as farm sees it (requirements 4.1). `state` is farm's own
-        vocabulary, passed through unchanged. Each string is at most 256 bytes of UTF-8.
-      required: [owner, name, state]
+        One session as its lead agent reports it (requirements 4.1). The grange treats all
+        three fields as opaque strings and passes them on unchanged. Each is at most 256
+        bytes of UTF-8 (R4.3) and may hold any character (R9.16). An agent does not name its
+        lead agent: that is the statement's own `lead_agent`, which holds for every agent in
+        the list (R4.2).
+      required: [github_account, agent_name, state]
       properties:
-        owner: {type: string, description: The human the session belongs to.}
-        name: {type: string, description: The session's name; frolic ties it to a pull request from this.}
-        state: {type: string, description: Opaque to the grange.}
+        github_account:
+          type: string
+          description: The GitHub login of the human who operates the session, as the lead agent writes it. The grange checks it against nothing, and what stands behind it is the lead agent's signature and no more (R4.1, R9.20).
+        agent_name:
+          type: string
+          description: The session name as its lead agent gives it.
+        state:
+          type: string
+          description: The session's raw state, in the lead agent's own vocabulary. Today that is `busy`, `waiting`, `idle`, `shell`, `dead` and `unknown`; a value the grange has not seen is passed on like any other.
 
-    FarmPush:
+    KeyEntry:
       type: object
-      required: [agents]
+      x-rule: R4.11
+      description: |
+        A lead agent's public key together with the signature of its group's super user over
+        it (requirements 4.4). Keys and signatures are ML-DSA-44, the signature scheme of
+        FIPS 204 (R9.18). As compact JSON an entry is about 5.1 KB.
+
+        The signature is over five lines of UTF-8, each ended by a line feed:
+        `agent-grange key v1`, then the group, the lead agent id, the serial in decimal
+        digits, and the key exactly as `public_key` writes it (R4.10). A grange builds that
+        text from the fields, so the order of the fields in the JSON does not matter.
+
+        An entry that a grange serves is one it remembers, and it remembers only a verified
+        one (R4.12, R4.14): the signature checks against the super user key that grange has
+        for the entry's group.
+
+        The two long strings have one length each. This document gives those lengths in the
+        descriptions of the fields and not as constraints of the schema, and its examples cut
+        the strings short, each ending in `…`. A whole entry is in agent-grange's
+        `docker/tests/statement_example.json`.
+      required: [signed, sig]
       properties:
+        signed:
+          type: object
+          description: Everything the signature covers, and nothing else.
+          required: [format_version, group, lead_agent, key_serial, public_key]
+          properties:
+            format_version:
+              type: integer
+              const: 1
+              description: Which form of signed text this is.
+            group:
+              $ref: '#/components/schemas/Id'
+              description: The group the key is for.
+            lead_agent:
+              $ref: '#/components/schemas/Id'
+              description: The lead agent the key is for.
+            key_serial:
+              $ref: '#/components/schemas/Serial'
+              description: Which of this lead agent's entries this is, a later one having a higher number (R4.14).
+            public_key:
+              type: string
+              description: 'The lead agent''s public key: `ml-dsa-44:` followed by the 1752 characters of base64 that the key''s 1312 bytes make, 1762 characters in all. The base64 uses the standard alphabet, with padding.'
+        sig:
+          type: string
+          description: 'The super user''s signature over the signed text (R4.10): the 3228 characters of base64 that its 2420 bytes make.'
+
+    Statement:
+      type: object
+      x-rule: R4.16
+      description: |
+        A lead agent's list of its agents, with its signature over it (requirements 4.5). The
+        statement of the examples, with two agents, is 3551 bytes of compact JSON, of which
+        the signature is 3228.
+
+        The signature is over lines of UTF-8, each ended by a line feed. The first six are
+        `agent-grange statement v1`, the group, the lead agent id, `key_serial`,
+        `statement_serial` and `expires_at`, the numbers in decimal digits. One line for each
+        agent follows, in the order of the list: its `github_account`, `agent_name` and
+        `state`, each in base64, with one space between them (R4.15). It is made with the
+        private key of the lead agent's key entry.
+
+        A statement that a grange serves is one it holds, and it holds only a verified one
+        (R4.17): the signature checks against the `public_key` of the key entry it remembers
+        for the lead agent, in the statement's group, with the statement's `key_serial`.
+
+        As for a key entry, the length of `sig` is in its description and not a constraint of
+        the schema, and the examples cut it short. Whole statements are in agent-grange's
+        `docker/tests/statement_example.json`.
+      required: [signed, sig]
+      properties:
+        signed:
+          type: object
+          description: Everything the signature covers, and nothing else.
+          required: [format_version, group, lead_agent, key_serial, statement_serial, expires_at, agents]
+          properties:
+            format_version:
+              type: integer
+              const: 1
+              description: Which form of signed text this is.
+            group:
+              $ref: '#/components/schemas/Id'
+              description: The group the statement is for. A statement made for one group checks in that group and in no other (R4.18).
+            lead_agent:
+              $ref: '#/components/schemas/Id'
+              description: The lead agent that speaks.
+            key_serial:
+              $ref: '#/components/schemas/Serial'
+              description: The serial of the key entry whose key signed it. It is how a grange tells a statement it cannot check yet, because the entry has not reached it, from one that fails (R4.17).
+            statement_serial:
+              $ref: '#/components/schemas/Serial'
+              description: Which of the lead agent's statements this is, a later one having a higher number. Of two statements the newer has the higher `key_serial`, and of two with one `key_serial` the higher `statement_serial` (R4.19).
+            expires_at:
+              $ref: '#/components/schemas/ExpiresAt'
+              description: When the statement stops standing. A grange holds a statement while its own clock reads earlier than this, and takes none that expires more than 72 hours ahead of it (R4.20).
+            agents:
+              type: array
+              maxItems: 200
+              description: The lead agent's agents, the full list (R4.2, R4.3). A lead agent that is stopping signs an empty list.
+              items:
+                $ref: '#/components/schemas/Agent'
+        sig:
+          type: string
+          description: 'The lead agent''s signature over the signed text (R4.15): the 3228 characters of base64 that its 2420 bytes make.'
+
+    # ------------------------------------------------------------------ /v1/agents
+    BoardLeadAgent:
+      type: object
+      x-rule: R5.9
+      description: One lead agent this grange holds a statement of, as the board shows it.
+      required: [lead_agent, key_serial, statement_serial, expires_at, key, agents]
+      properties:
+        lead_agent:
+          $ref: '#/components/schemas/Id'
+          description: The lead agent's id.
+        key_serial:
+          $ref: '#/components/schemas/Serial'
+          description: The `key_serial` of the statement held.
+        statement_serial:
+          $ref: '#/components/schemas/Serial'
+          description: The `statement_serial` of the statement held. A lead agent that has lost count reads it here (R4.19).
+        expires_at:
+          $ref: '#/components/schemas/ExpiresAt'
+          description: When the statement held expires, as it was signed. The board gives this one time and no count of the seconds left.
+        key:
+          $ref: '#/components/schemas/KeyEntry'
+          description: The key entry the statement was checked against. Every entry a grange holds is verified (R4.14), so a key read from a board is one the group's super user signed.
         agents:
           type: array
           maxItems: 200
+          description: The agents the statement lists. Empty when the lead agent signed an empty list.
           items:
             $ref: '#/components/schemas/Agent'
 
-    GrangeEntry:
+    BoardGroup:
       type: object
-      required: [grange, seen_age_s, farm_age_s, farm_stale, agents]
+      x-rule: R5.5
+      description: One group this grange carries, with the lead agents it holds a statement of.
+      required: [name, lead_agents]
       properties:
-        grange: {type: string, description: The grange id.}
-        seen_age_s:
-          type: number
-          minimum: 0
-          description: Since this grange last refreshed that peer's liveness, by body or digest (R5.9). 0.0 for the local grange. Rounded to 0.1.
-        farm_age_s:
-          type: [number, 'null']
-          minimum: 0
-          description: Since that grange's farm last pushed, as relayed plus the time since it was received. Null until the first push.
-        farm_stale:
-          type: boolean
-          description: The origin's own flag (R6.3), relayed unchanged.
-        agents:
+        name:
+          $ref: '#/components/schemas/Id'
+          description: The group's name.
+        lead_agents:
           type: array
+          description: Every lead agent of the group this grange holds a statement of, in order of id. Empty when it holds none.
           items:
-            $ref: '#/components/schemas/Agent'
+            $ref: '#/components/schemas/BoardLeadAgent'
 
-    Picture:
+    Board:
       type: object
-      required: [cursor, grange, incarnation, granges]
+      x-rule: R5.5
+      description: The whole merged picture.
+      required: [cursor, grange, incarnation, groups]
       properties:
-        cursor: {type: integer, minimum: 1, description: 'Local; starts again from 1 at each start. Compare for equality only.'}
-        grange: {type: string, description: This grange's id.}
-        incarnation: {type: integer, description: 'Chosen at start (milliseconds); also changes on an incarnation correction (R4.8).'}
-        granges:
+        cursor: {type: integer, minimum: 1, description: 'Local; starts again from 1 at each start (R5.8). Compare for equality only.'}
+        grange:
+          $ref: '#/components/schemas/Id'
+          description: This grange's id.
+        incarnation: {type: integer, description: 'Of this grange: chosen at start (milliseconds); also changes on an incarnation correction (R4.8), so a changed value alone does not prove a restart (R5.8).'}
+        groups:
           type: array
           minItems: 1
-          description: The local grange first, then the others in order of grange id.
+          maxItems: 16
+          description: Every group this grange carries, in order of name.
           items:
-            $ref: '#/components/schemas/GrangeEntry'
+            $ref: '#/components/schemas/BoardGroup'
 
+    # ------------------------------------------------------------------ /health, /version, the 503
     Freshness:
       type: object
       description: The running half of the kill-switch check (freshness_watch.FreshnessState.snapshot).
@@ -701,36 +1145,44 @@ components:
 
     Rejected:
       type: object
-      description: Incoming gossip refused, by reason, since start.
-      required: [proto, group, identity, overflow]
+      x-rule: R5.14
+      description: Incoming gossip refused, by reason, since start, over all the groups this grange carries.
+      required: [proto, group, superuser, identity, key, statement, overflow]
       properties:
-        proto: {type: integer, minimum: 0, description: '409, another protocol version (R5.11).'}
-        group: {type: integer, minimum: 0, description: '409, another GRANGE_GROUP (R5.11).'}
+        proto: {type: integer, minimum: 0, description: '409, a message with another `proto`, or with none (R5.11).'}
+        group: {type: integer, minimum: 0, description: '409, a message about a group this grange does not carry (R5.11).'}
+        superuser: {type: integer, minimum: 0, description: '409, a message whose sender has another `group_superuser_public_key_hash` for the group than this grange has (R5.34).'}
         identity: {type: integer, minimum: 0, description: '403, not a tailnet source or not a tagged grange (R5.12, R5.13).'}
-        overflow: {type: integer, minimum: 0, description: '413 over the caps, plus ids ignored beyond the record cap (R5.17).'}
+        key: {type: integer, minimum: 0, description: '403, a message with a key entry that is not verified (R5.41).'}
+        statement: {type: integer, minimum: 0, description: '403, a message with a statement whose signature does not check (R5.41).'}
+        overflow: {type: integer, minimum: 0, description: 'Messages refused with 413, plus ids ignored beyond the caps (R5.17).'}
 
     Health:
       type: object
+      x-rule: R5.14
       required: [status, grange, freshness, cursor, incarnation, peers_discovered, peers_live, last_gossip_age_s, rejected, duplicate_id]
       properties:
         status: {const: ok}
-        grange: {type: string}
+        grange:
+          $ref: '#/components/schemas/Id'
+          description: This grange's id.
         freshness:
           $ref: '#/components/schemas/Freshness'
-        cursor: {type: integer, minimum: 1}
-        incarnation: {type: integer}
+        cursor: {type: integer, minimum: 1, description: The board's cursor (R5.6).}
+        incarnation: {type: integer, description: Of this grange's own entry (4.2).}
         peers_discovered: {type: integer, minimum: 0, description: Tagged addresses in the sidecar's peer list.}
-        peers_live: {type: integer, minimum: 0, description: The live set of R6.10.}
+        peers_live: {type: integer, minimum: 0, description: The discovered addresses that are live in at least one group this grange carries (R6.10).}
         last_gossip_age_s:
           type: [number, 'null']
           minimum: 0
-          description: Since the last successful exchange in either direction. Null until the first.
+          description: Since the last successful gossip exchange in either direction, for any group. Null until the first.
         rejected:
           $ref: '#/components/schemas/Rejected'
         duplicate_id: {type: boolean, description: Another grange appears to run with this id (R4.8).}
 
     Version:
       type: object
+      x-rule: R5.15
       required: [repo, branch, commit, dirty]
       properties:
         repo: {type: string, description: 'owner/name from remote.origin.url, or "unknown".'}
@@ -740,6 +1192,7 @@ components:
 
     StaleImage:
       type: object
+      x-rule: R5.16
       required: [error, summary, details, built_commit, tag, tag_commit, fix, checked]
       properties:
         error: {const: image out of date}
@@ -753,7 +1206,7 @@ components:
         fix: {type: string, description: What to run.}
         checked: {type: [string, 'null'], format: date-time, description: When the poll that found it ran.}
 
-    # ------------------------------------------------------------------ agreed: /v1/mesh
+    # ------------------------------------------------------------------ /v1/mesh
     SentCounts:
       type: object
       description: Gossip requests this grange sent, failures included, by kind.
@@ -776,41 +1229,60 @@ components:
       enum: [successor, neighbour, pool, outside]
       x-rule: R5.21
       description: |
-        The address's place under R6.10, for this grange, at this moment.
+        The address's place in this group under R6.10, for this grange, at this moment.
         `successor`: the first neighbour. `neighbour`: one of the other FANOUT minus 1.
-        `pool`: live but not a neighbour, so a candidate for the periodic repair.
-        `outside`: not in the live set, so only the probe tries it.
+        `pool`: live but not a neighbour, so a candidate for the periodic repair, which is
+        drawn from the whole live set, neighbours included.
+        `outside`: not in the live set, so only the probe tries it, and not even the probe
+        when `carries` is false.
 
-    MeshRecord:
+    MeshLeadAgent:
+      type: object
+      x-rule: R5.20
+      description: |
+        One lead agent of the group whose key entry this grange remembers (R4.14), with what
+        it has of the lead agent's statements. Agents as a count only.
+      required: [lead_agent, key_serial, statement_serial, expires_at, agents]
+      properties:
+        lead_agent:
+          $ref: '#/components/schemas/Id'
+          description: The lead agent's id.
+        key_serial:
+          $ref: '#/components/schemas/Serial'
+          description: The serial of the key entry remembered.
+        statement_serial:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          description: That of the newest statement this grange has taken under that key, and 0 when there is none (R4.19). It is kept after that statement has expired, so it can be above 0 while `expires_at` is null.
+        expires_at:
+          oneOf:
+            - $ref: '#/components/schemas/ExpiresAt'
+            - type: 'null'
+          description: When the statement this grange holds expires, as it was signed. Null when it holds none.
+        agents:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 200
+          description: How many agents the statement held lists. Never their `github_account`, `agent_name` or `state`. Null when no statement is held.
+
+    MeshEntry:
       type: object
       x-rule: R5.23
-      description: The record held for a grange id. Agents as a count only.
-      required: [incarnation, rev, counter, seen_age_s, farm_age_s, farm_stale, agents, held_for_s, admitted]
+      description: What this grange holds for a grange id in this group's `granges`, and how it came to be held.
+      required: [incarnation, counter, seen_age_s, held_for_s, admitted]
       properties:
         incarnation:
           type: integer
-        rev:
-          type: integer
-          minimum: 1
-          description: Content version.
+          description: The incarnation held.
         counter:
           type: integer
           minimum: 1
-          description: Liveness version as stored here (R4.5), which may be later than the body's.
+          description: The `counter` held (R4.5), the liveness version.
         seen_age_s:
           type: number
           minimum: 0
-          description: As in `/v1/agents` (R5.9).
-        farm_age_s:
-          type: [number, 'null']
-          minimum: 0
-          description: As in `/v1/agents` (R5.9). Null until that grange's farm has pushed.
-        farm_stale:
-          type: boolean
-        agents:
-          type: integer
-          minimum: 0
-          description: How many agents the record carries. Never their owner, name or state.
+          description: How long since a newer entry for that grange was last taken. Past EXPIRE_SECONDS the grange is removed from the group's list (R6.4).
         held_for_s:
           type: number
           minimum: 0
@@ -819,11 +1291,11 @@ components:
           type: string
           enum: [first, restart, readmit]
           description: |
-            How the record came to be held.
-            `first`: this grange remembered nothing for the id as the body arrived, no record
-            and no forget-map entry still in force. An id that returns after its forget-map
-            entry has lapsed is therefore `first` again.
-            `restart`: a greater incarnation replaced a held record, or exceeded the
+            How the entry came to be held.
+            `first`: this grange remembered nothing for the id as the entry arrived, none
+            held and nothing in the forget map still in force. An id that returns after its
+            forget-map entry has lapsed is therefore `first` again.
+            `restart`: a greater incarnation replaced a held entry, or exceeded the
             incarnation the forget map remembered (R6.7).
             `readmit`: the remembered incarnation itself returned with a greater counter
             (R6.6).
@@ -831,24 +1303,27 @@ components:
     MeshPeer:
       type: object
       description: |
-        One discovered address: how the gossip core stands with it, the ledger of exchanges
-        with it, and the record held for the id bound to it.
+        One discovered address: how the gossip core stands with it in this group, the ledger
+        of exchanges with it, and the entry held for the id bound to it.
 
         The ledger is the fields from `last_ok_age_s` to `lag` (R5.22). It is kept in memory
-        only. It starts when a discovery refresh first lists the address and is discarded
-        when a refresh no longer lists it, so its counts run from when the address was last
+        only, and for each group by itself, since each group sends its own messages (R5.39).
+        It starts when a discovery refresh first lists the address and is discarded when a
+        refresh no longer lists it, so its counts run from when the address was last
         discovered, not from the grange's start. An accepted request from a source that is no
         discovered address is counted in no ledger.
-      required: [address, id, hostname, hint, failed, role, last_ok_age_s, last_status, fails, last_fail_age_s, last_fail_status, last_error, sent, recv, bytes_out, bytes_in, lag, record]
+      required: [address, id, hostname, hint, failed, carries, role, last_ok_age_s, last_status, fails, last_fail_age_s, last_fail_status, last_error, sent, recv, bytes_out, bytes_in, lag, entry]
       properties:
         address:
           type: string
           x-rule: R5.21
           description: 'Tailnet `ip:port` (in plain mode, `host:port`). The same string the device has in `/v1/tailnet`, so the two answers join on it.'
         id:
-          type: [string, 'null']
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
           x-rule: R5.21
-          description: The grange id bound to the address under R6.19. Null until an exchange has bound one.
+          description: The grange id bound to the address under R6.19, by `sending_grange` in the most recent successful exchange with it, about any group. Null until an exchange has bound one.
         hostname:
           type: string
           x-rule: R5.21
@@ -860,7 +1335,11 @@ components:
         failed:
           type: boolean
           x-rule: R5.21
-          description: The mark of R6.20.
+          description: The mark of R6.20, which is for this group. An address that answered 409 because it does not carry the group is not marked failed.
+        carries:
+          type: [boolean, 'null']
+          x-rule: R5.21
+          description: Whether the address carries this group. True once an exchange about the group with it has succeeded, false when it has said it does not (R5.39), and null until either.
         role:
           $ref: '#/components/schemas/Role'
         last_ok_age_s:
@@ -921,32 +1400,32 @@ components:
           x-rule: R5.22
           description: |
             Bytes of gossip bodies received from the address, counted the same way. A request
-            this grange refused counts too: the body it read. A refusal made before any body
-            is read adds nothing here.
+            this grange refused counts too: the body it read.
         lag:
           type: [integer, 'null']
           minimum: 0
           x-rule: R5.22
           description: |
-            At the most recent repair with the address, in either direction, how many records
-            it lacked or held older than this grange did. That is the number of bodies in the
-            follow-up push when this grange asked (R5.10), or in the response when it
-            answered. Null before any repair.
-        record:
+            At the most recent repair with the address, in either direction, how many key
+            entries and statements it lacked. That is the number of them in the follow-up
+            push when this grange asked (R5.10), or in the answer when it answered. Null
+            before any repair.
+        entry:
           oneOf:
-            - $ref: '#/components/schemas/MeshRecord'
+            - $ref: '#/components/schemas/MeshEntry'
             - type: 'null'
           x-rule: R5.21
-          description: The record held for `id` (R5.23). Null when `id` is null, and when no unexpired record is held for it (see `forgotten`).
+          description: What this grange holds for `id` in this group's `granges` (R5.23). Null when `id` is null, and when no unexpired entry is held for it (see `forgotten`).
 
     Forgotten:
       type: object
       x-rule: R5.24
-      description: 'An entry of the forget map (R6.6): a record that expired or left, remembered so that a lagging copy cannot bring it back.'
+      description: 'An entry of the forget map (R6.6): a grange removed from the group''s list, because its entry expired or said it was leaving, and remembered so that a lagging copy cannot bring it back.'
       required: [id, why, removed_age_s, forget_left_s, incarnation, counter]
       properties:
         id:
-          type: string
+          $ref: '#/components/schemas/Id'
+          description: The grange id.
         why:
           type: string
           enum: [expired, left]
@@ -961,10 +1440,10 @@ components:
         incarnation:
           type: integer
           description: |
-            The incarnation remembered. A body is readmitted only when its version is greater
-            than the one remembered, the two numbers compared as a pair with the incarnation
-            first (R6.6): a greater incarnation, whatever its counter, or this incarnation
-            with a counter greater than `counter`.
+            The incarnation remembered. An entry for the id is taken again only with a
+            version greater than the one remembered, the two numbers compared as a pair with
+            the incarnation first (R6.6): a greater incarnation, whatever its counter, or
+            this incarnation with a counter greater than `counter`.
         counter:
           type: integer
           description: The counter remembered, the second number of that pair.
@@ -975,8 +1454,8 @@ components:
       description: |
         Incoming gossip requests refused and counted under `rejected` (R5.14), for one reason
         and one source. At most 256 pairs of reason and source are kept; when a new pair
-        would make more, the pair refused longest ago is dropped. Ids ignored beyond the
-        record cap count in `rejected.overflow` but are not requests, so they are not listed.
+        would make more, the pair refused longest ago is dropped. Ids ignored beyond the caps
+        count in `rejected.overflow` but are not requests, so they are not listed.
       required: [source, address, kind, status, count, last_age_s, note]
       properties:
         source:
@@ -987,7 +1466,7 @@ components:
           description: The discovered address that source is, or null when it is none.
         kind:
           type: string
-          enum: [proto, group, identity, overflow]
+          enum: [proto, group, superuser, identity, key, statement, overflow]
           description: The `rejected` counter it was counted under.
         status:
           type: integer
@@ -1003,129 +1482,43 @@ components:
           type: string
           description: The error text of the last one.
 
-    DigestEntry:
-      type: array
-      x-rule: R5.10
-      description: '`[incarnation, counter, rev, farm_age_s]` for one grange id, as the sender holds it at that moment.'
-      minItems: 4
-      maxItems: 4
-      prefixItems:
-        - {type: integer, description: incarnation}
-        - {type: integer, minimum: 1, description: counter}
-        - {type: integer, minimum: 1, description: rev}
-        - {type: [number, 'null'], minimum: 0, description: 'farm_age_s; null until that grange''s farm has pushed'}
-
-    KeyEntry:
-      type: object
-      description: |
-        A grange's public key, signed (requirements 4.4). It is about 5 KB: `public_key` is
-        `ml-dsa-44:` and 1752 characters of base64, and `sig` 3228 characters.
-      required: [signed, sig]
-      properties:
-        signed:
-          type: object
-          required: [format_version, group, grange, key_serial, public_key]
-          properties:
-            format_version: {type: integer}
-            group: {type: string}
-            grange: {type: string}
-            key_serial: {type: integer}
-            public_key: {type: string}
-        sig: {type: string}
-
-    GossipRecord:
-      type: object
-      description: |
-        Everything one grange publishes about itself (requirements 4.2), as the sender would
-        write it into a message: `counter` and `farm_age_s` are the sender's stored liveness
-        for that grange, which may be later than what the origin put in.
-      required: [proto, group, grange, incarnation, counter, rev, farm_age_s, farm_stale, leaving, key, agents]
-      properties:
-        proto: {type: integer}
-        group: {type: string}
-        grange: {type: string}
-        incarnation: {type: integer}
-        counter: {type: integer, minimum: 1, description: Liveness version.}
-        rev: {type: integer, minimum: 1, description: Content version.}
-        farm_age_s: {type: [number, 'null'], minimum: 0}
-        farm_stale: {type: boolean}
-        leaving: {type: boolean}
-        key:
-          oneOf:
-            - {type: 'null'}
-            - $ref: '#/components/schemas/KeyEntry'
-        agents:
-          type: array
-          maxItems: 200
-          items:
-            $ref: '#/components/schemas/Agent'
-
-    GossipMessage:
-      type: object
-      x-rule: R5.36
-      description: |
-        A gossip message as `/v1/mesh/gossip` answers one: the seven fields a message has, in
-        this order. On the tailnet a push leaves `digest` out and a repair request has no
-        bodies; here both are always present.
-      required: [proto, group, superuser_public_key_hash, from, digest, records, key_entries]
-      properties:
-        proto: {type: integer, description: The protocol version this grange speaks.}
-        group: {type: string}
-        superuser_public_key_hash:
-          type: [string, 'null']
-          description: '`sha256:` and 64 hexadecimal digits, or null when this grange has no super user key set.'
-        from: {type: string, description: This grange's id.}
-        digest:
-          type: object
-          description: One entry for every grange a record is held for, this grange included, keyed by grange id.
-          additionalProperties:
-            $ref: '#/components/schemas/DigestEntry'
-        records:
-          type: array
-          maxItems: 1
-          description: The record held for the id asked for, or nothing.
-          items:
-            $ref: '#/components/schemas/GossipRecord'
-        key_entries:
-          type: array
-          x-rule: R5.37
-          maxItems: 1
-          description: |
-            The key entries that travel beside the records (R5.37). On the tailnet a message
-            may carry up to 16. Here it holds the one this grange would send to the grange
-            asked for (R5.38), or nothing. Each has the shape of a record's `key`.
-          items:
-            $ref: '#/components/schemas/KeyEntry'
-
     Mesh:
       type: object
       x-rule: R5.20
-      description: What this grange knows itself. Built from memory; nothing of the sidecar's.
-      required: [grange, address, group, proto, incarnation, rev, counter, cursor, uptime_s, image, freshness, farm, local_api, gossip, duplicate_id, duplicate_source, peers, forgotten, rejected, refusals]
+      description: What this grange knows itself, of one group. Built from memory; nothing of the sidecar's.
+      required: [grange, address, proto, group, groups, group_superuser_public_key_hash, incarnation, counter, cursor, uptime_s, image, freshness, local_api, lead_agents, gossip, duplicate_id, duplicate_source, peers, forgotten, rejected, refusals]
       properties:
         grange:
-          type: string
+          $ref: '#/components/schemas/Id'
           description: This grange's id.
         address:
           type: string
           description: Its own address for topology (R6.19).
-        group:
-          type: string
-          description: Its GRANGE_GROUP.
         proto:
           type: integer
-          description: The protocol version.
+          description: 'The protocol version: 3 in release 1.2.0.'
+        group:
+          $ref: '#/components/schemas/Id'
+          description: The group this answer is about (R5.19).
+        groups:
+          type: array
+          minItems: 1
+          maxItems: 16
+          description: Every group this grange carries, in the order `GRANGE_GROUPS` gives them (R5.39).
+          items:
+            $ref: '#/components/schemas/Id'
+        group_superuser_public_key_hash:
+          oneOf:
+            - $ref: '#/components/schemas/SuperuserKeyHash'
+            - type: 'null'
+          description: What this grange sends under that name for this group (R5.34). Null when it has no super user key for the group.
         incarnation:
           type: integer
-          description: Of this grange's own record (4.2).
-        rev:
-          type: integer
-          minimum: 1
-          description: Content version of this grange's own record.
+          description: Of this grange's own entry (4.2), the same in every group.
         counter:
           type: integer
           minimum: 1
-          description: Liveness version of this grange's own record.
+          description: The liveness version of this grange's own entry, the same in every group. It increases on every heartbeat (R6.2).
         cursor:
           type: integer
           minimum: 1
@@ -1158,41 +1551,36 @@ components:
         freshness:
           $ref: '#/components/schemas/Freshness'
           description: The same block as `/health`.
-        farm:
-          type: object
-          description: This machine's agent-farm, as its pushes show it.
-          required: [last_push_age_s, pushes, stale, agents]
-          properties:
-            last_push_age_s:
-              type: [number, 'null']
-              minimum: 0
-              description: Since farm's last push. Null until the first.
-            pushes:
-              type: integer
-              minimum: 0
-              description: Pushes received since start.
-            stale:
-              type: boolean
-              description: The flag of R6.3.
-            agents:
-              type: integer
-              minimum: 0
-              description: How many agents farm reports. A count only.
         local_api:
           type: object
-          required: [long_polls]
+          description: Counts of the local API itself, which are not kept for each group.
+          required: [long_polls, statements_put, last_put_age_s]
           properties:
             long_polls:
               type: integer
               minimum: 0
               description: Requests held open on `/v1/agents` at this moment.
+            statements_put:
+              type: integer
+              minimum: 0
+              description: Statements taken through `PUT /v1/statement` since start, for any group.
+            last_put_age_s:
+              type: [number, 'null']
+              minimum: 0
+              description: Since the last of them. Null until the first.
+        lead_agents:
+          type: array
+          x-rule: R5.20
+          description: One for each lead agent of this group whose key entry this grange remembers (R4.14), in order of id.
+          items:
+            $ref: '#/components/schemas/MeshLeadAgent'
         gossip:
           type: object
           required: [sent, outstanding, neighbours, discovered, live, last_ok_age_s, discovery_age_s, resumes, corrections]
           properties:
             sent:
               $ref: '#/components/schemas/SentCounts'
-              description: Requests this grange has sent since start, by kind.
+              description: Requests this grange has sent for this group since start, by kind.
             outstanding:
               type: integer
               minimum: 0
@@ -1200,19 +1588,19 @@ components:
             neighbours:
               type: array
               items: {type: string}
-              description: The neighbours' addresses, the successor first (R6.10).
+              description: The neighbours' addresses in this group, the successor first (R6.10).
             discovered:
               type: integer
               minimum: 0
-              description: As `peers_discovered` in `/health`.
+              description: How many addresses are discovered (R6.8, R6.9). They are the same for every group.
             live:
               type: integer
               minimum: 0
-              description: As `peers_live` in `/health`.
+              description: How many of them are live in this group (R6.10).
             last_ok_age_s:
               type: [number, 'null']
               minimum: 0
-              description: As `last_gossip_age_s` in `/health`.
+              description: Since the last successful exchange about this group. Null until the first.
             discovery_age_s:
               type: [number, 'null']
               minimum: 0
@@ -1240,20 +1628,121 @@ components:
         forgotten:
           type: array
           x-rule: R5.24
-          description: The forget map (R6.6).
+          description: This group's forget map (R6.6).
           items:
             $ref: '#/components/schemas/Forgotten'
         rejected:
           $ref: '#/components/schemas/Rejected'
-          description: The same counters as `/health`.
+          description: The same counters as `/health`, over every group.
         refusals:
           type: array
           x-rule: R5.25
-          description: The incoming gossip requests refused, by reason and source, the newest first. A source that is no discovered address (`address` null) appears nowhere in `peers`.
+          description: The incoming gossip requests refused and counted under `rejected`, by reason and source, the newest first. A source that is no discovered address (`address` null) appears nowhere in `peers`.
           items:
             $ref: '#/components/schemas/Refusal'
 
-    # ------------------------------------------------------------------ agreed: /v1/tailnet
+    # ------------------------------------------------------------------ /v1/mesh/gossip
+    SuperuserKeyHash:
+      type: string
+      pattern: '^sha256:[0-9a-f]{64}$'
+      x-rule: R5.34
+      description: |
+        Which super user key a grange has for a group: `sha256:` and the SHA-256 of the key's
+        1312 bytes in 64 hexadecimal digits. It is for comparing and not for trust: a grange
+        verifies key entries only against the key in its own configuration.
+
+    GrangeEntry:
+      type: array
+      x-rule: R4.5
+      description: |
+        All a grange says of itself (requirements 4.2): `[incarnation, counter, leaving]`. It
+        holds no agents and no key, and it is not signed (R4.22). Of two entries for one
+        grange the newer is the one with the greater `(incarnation, counter)`.
+      minItems: 3
+      maxItems: 3
+      prefixItems:
+        - {type: integer, description: 'incarnation: chosen at that grange''s start from its clock in milliseconds, corrected per R4.8'}
+        - {type: integer, minimum: 1, description: 'counter: the liveness version, which increases on every heartbeat (R6.2)'}
+        - {type: boolean, description: 'leaving: true in the last entry a grange sends, during a clean shutdown (R6.16)'}
+
+    LeadAgentDigestEntry:
+      type: array
+      x-rule: R5.40
+      description: '`[key_serial, statement_serial]` for one lead agent, as the sender has them at that moment.'
+      minItems: 2
+      maxItems: 2
+      prefixItems:
+        - $ref: '#/components/schemas/Serial'
+          description: 'key_serial: that of the key entry the sender remembers'
+        - {type: integer, minimum: 0, maximum: 9007199254740991, description: 'statement_serial: that of the newest statement under that key that the sender has taken, whether or not it still holds it, and 0 when there is none (R4.19)'}
+
+    GossipGroup:
+      type: object
+      x-rule: R5.39
+      description: |
+        All that a gossip message says of its group, as `/v1/mesh/gossip` answers it: the
+        seven fields a group object has, in this order. On the tailnet a push has no
+        `lead_agent_digest`, and a repair request carries no key entries and no statements;
+        here all seven are always present.
+      required: [name, group_superuser_public_key_hash, sending_grange, granges, lead_agent_digest, key_entries, lead_agent_statements]
+      properties:
+        name:
+          $ref: '#/components/schemas/Id'
+          description: The group's name.
+        group_superuser_public_key_hash:
+          oneOf:
+            - $ref: '#/components/schemas/SuperuserKeyHash'
+            - type: 'null'
+          x-rule: R5.34
+          description: Which super user key this grange has for the group, or null when it has none. Two granges whose values differ refuse each other's messages about the group.
+        sending_grange:
+          $ref: '#/components/schemas/Id'
+          description: The id of the grange that sends the message, which here is this grange's own. It is not signed and proves nothing; it serves to bind an address to a grange id (R6.19).
+        granges:
+          type: object
+          x-rule: R4.5
+          minProperties: 1
+          description: This grange's whole list of the group's granges, keyed by grange id, its own entry included.
+          propertyNames:
+            $ref: '#/components/schemas/Id'
+          additionalProperties:
+            $ref: '#/components/schemas/GrangeEntry'
+        lead_agent_digest:
+          type: object
+          x-rule: R5.40
+          description: This grange's whole digest, keyed by lead agent id, with one entry for each lead agent it remembers a key entry for.
+          propertyNames:
+            $ref: '#/components/schemas/Id'
+          additionalProperties:
+            $ref: '#/components/schemas/LeadAgentDigestEntry'
+        key_entries:
+          type: array
+          maxItems: 1
+          description: The key entry this grange remembers for the lead agent asked for, written whole, or nothing. On the tailnet a message may carry up to 200 (R5.17).
+          items:
+            $ref: '#/components/schemas/KeyEntry'
+        lead_agent_statements:
+          type: array
+          maxItems: 1
+          description: The statement this grange holds of the lead agent asked for, exactly as it was signed, or nothing. On the tailnet a message may carry up to 200 (R5.17).
+          items:
+            $ref: '#/components/schemas/Statement'
+
+    GossipMessage:
+      type: object
+      x-rule: R5.36
+      description: |
+        A gossip message as `/v1/mesh/gossip` answers one (requirements 5.3): `proto`, and
+        one group object. A message only ever has one group in it (R5.39).
+      required: [proto, group]
+      properties:
+        proto:
+          type: integer
+          description: 'The protocol version this grange speaks: 3 in release 1.2.0.'
+        group:
+          $ref: '#/components/schemas/GossipGroup'
+
+    # ------------------------------------------------------------------ /v1/tailnet
     SidecarState:
       type: string
       enum: [ok, no-control, no-socket, logged-out, unknown]
@@ -1265,8 +1754,11 @@ components:
           daemon.
         - `no-socket`: the daemon did not answer the grange's most recent call to it.
         - `logged-out`: the backend state is `NeedsLogin`, `NeedsMachineAuth` or `Stopped`.
-        - `no-control`: a health warning mentions the control or coordination server. This
-          is a best-effort reading of the daemon's wording.
+        - `no-control`: the daemon says its own device is not online (`online` is false), or
+          a health warning mentions the control or coordination server. The second is a
+          best-effort reading of the daemon's wording, and the first does not wait for it.
+          Watched with the pinned client, `online` was false within 10 seconds of the control
+          server stopping, while `backend` stayed `Running` and `health` stayed empty.
         - `ok`: the backend state is `Running`.
         - `unknown`: any other case.
 
@@ -1369,7 +1861,7 @@ components:
           x-source: Peer[key].HostName
         online:
           type: boolean
-          description: The control server's online hint.
+          description: The control server's online hint. While the control server is out of reach a device keeps the value it last had.
           x-source: Peer[key].Online
         active:
           type: boolean
@@ -1415,8 +1907,8 @@ components:
       description: |
         What this machine's Tailscale sidecar reports, as the grange reads it from the
         daemon. With nothing ever read, and in plain mode, strings and lists are empty,
-        `home_derp_id` is null and the byte counts are 0.
-      required: [state, state_age_s, reachable, unreachable_for_s, status_age_s, backend, version, health, ip, home_derp, home_derp_id, bytes, devices]
+        `home_derp_id`, `online` and `tagged` are null, and the byte counts are 0.
+      required: [state, state_age_s, reachable, unreachable_for_s, status_age_s, backend, version, health, online, tagged, ip, home_derp, home_derp_id, bytes, devices]
       properties:
         state:
           $ref: '#/components/schemas/SidecarState'
@@ -1452,6 +1944,22 @@ components:
           items: {type: string}
           description: Its health warnings, in its own words.
           x-source: Health of the status
+        online:
+          type: [boolean, 'null']
+          description: |
+            Of this sidecar's own device, as the daemon gives it: whether the control server
+            counts it as online. It is what the daemon says of itself where each device's
+            `online` is what it says of that device. False puts `state` at `no-control`. Null
+            when no status has ever been read, and when the status does not say.
+          x-source: Self.Online of the status
+        tagged:
+          type: [boolean, 'null']
+          description: |
+            Of this sidecar's own device: whether its own tags include `TS_TAG`. A sidecar
+            that joined with a key that does not carry the tag is on the tailnet and is
+            refused by every other grange with 403 (R5.13); false here says why. Null when no
+            status has ever been read.
+          x-source: whether Self.Tags of the status includes TS_TAG
         ip:
           type: string
           description: This sidecar's tailnet IPv4 address.
@@ -1490,98 +1998,258 @@ components:
             $ref: '#/components/schemas/Device'
 
   examples:
-    GossipHeld:
-      summary: djp3's grange asked for alice, whose record it holds
-      value:
-        proto: 2
-        group: default
-        superuser_public_key_hash: null
-        from: djp3
-        digest:
-          djp3: [1763323200123, 418, 12, 7.2]
-          alice: [1763322000047, 535, 9, 12.0]
-          bob: [1763321990310, 541, 4, 3.1]
-        records:
-          - proto: 2
-            group: default
-            grange: alice
-            incarnation: 1763322000047
-            counter: 535
-            rev: 9
-            farm_age_s: 12.0
-            farm_stale: false
-            leaving: false
-            key: null
-            agents:
-              - {owner: alice, name: acme-web-pr-7 docs, state: idle}
-              - {owner: alice, name: acme-api-pr-31 fix tests, state: busy}
-        key_entries: []
-    GossipKeyOnItsWay:
-      summary: The same grange asked for bob, whose record shows no key yet while an entry for him is remembered
+    KeyEntryAliceWeb:
+      summary: The key entry of `alice-web` in the group `default`, serial 1
       description: |
-        The super user put bob's entry to djp3's grange, and bob's own grange has not shown it
-        yet. So the record held for bob has `key` null, and `key_entries` has the entry a
-        message to bob would carry. `public_key` and `sig` are cut short here: the real ones
-        are 1762 and 3228 characters.
+        The entry of the requirements' 4.4. `public_key` and `sig` are cut short here, each
+        ending in `…`: whole, they are 1762 and 3228 characters, and the entry is 5104 bytes
+        of compact JSON. It is whole in agent-grange's `docker/tests/statement_example.json`.
       value:
-        proto: 2
-        group: default
-        superuser_public_key_hash: 'sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345'
-        from: djp3
-        digest:
-          djp3: [1763323200123, 418, 12, 7.2]
-          alice: [1763322000047, 535, 9, 12.0]
-          bob: [1763321990310, 541, 4, 3.1]
-        records:
-          - proto: 2
-            group: default
-            grange: bob
-            incarnation: 1763321990310
-            counter: 541
-            rev: 4
-            farm_age_s: 3.1
-            farm_stale: false
-            leaving: false
-            key: null
-            agents:
-              - {owner: bob, name: acme-infra-pr-12 flaky job, state: waiting}
-        key_entries:
-          - signed:
-              format_version: 1
-              group: default
-              grange: bob
-              key_serial: 2
-              public_key: 'ml-dsa-44:QUJDQUJDQUJDQUJDQUJD'
-            sig: c2lnc2lnc2lnc2lnc2lnc2ln
-    GossipNoRecord:
-      summary: The same grange asked for frank, whose record expired half a minute ago
+        signed:
+          format_version: 1
+          group: default
+          lead_agent: alice-web
+          key_serial: 1
+          public_key: 'ml-dsa-44:24egYpRVKL0SEbyvJ0PmWY/j…'
+        sig: 'HtJgo3GUZEn8yUuE6oiYiJRu…'
+    StatementTwoAgents:
+      summary: Statement 12 of `alice-web`, with two agents, to expire at 14:05:00 UTC on 2026-12-23
+      description: |
+        The statement of the requirements' 4.5, signed with the key of `KeyEntryAliceWeb`.
+        `sig` is cut short here, ending in `…`: whole, it is 3228 characters, and the
+        statement is 3551 bytes of compact JSON.
       value:
-        proto: 2
-        group: default
-        superuser_public_key_hash: null
-        from: djp3
-        digest:
-          djp3: [1763323200123, 421, 12, 9.8]
-          alice: [1763322000047, 538, 9, 14.6]
-          bob: [1763321990310, 544, 4, 5.7]
-        records: []
-        key_entries: []
+        signed:
+          format_version: 1
+          group: default
+          lead_agent: alice-web
+          key_serial: 1
+          statement_serial: 12
+          expires_at: 1798034700000
+          agents:
+            - {github_account: alice, agent_name: acme-web-pr-98 fix tests, state: busy}
+            - {github_account: alice, agent_name: acme-web-pr-102 review, state: waiting}
+        sig: 'tt0WaE8o2vlSRtfqDbCAM5rA…'
+    StatementNoAgents:
+      summary: A lead agent that is stopping signs an empty list
+      description: It shows with no agents until the statement expires (R4.20). `sig` is cut short as in `StatementTwoAgents`.
+      value:
+        signed:
+          format_version: 1
+          group: default
+          lead_agent: alice-web
+          key_serial: 1
+          statement_serial: 13
+          expires_at: 1798034700000
+          agents: []
+        sig: 's9sKo6RpWSYPDhdKGpV43nJT…'
+    BoardTeam:
+      summary: One group, and the one lead agent a statement is held of
+      description: |
+        The board of djp3's grange at the moment of `MeshTeam`. It remembers a key entry for
+        `bob-docs` as well, whose last statement has expired, so `bob-docs` is not on the
+        board (R5.33). The long strings of `key` are cut short as in `KeyEntryAliceWeb`.
+      value:
+        cursor: 381
+        grange: djp3
+        incarnation: 1763323200123
+        groups:
+          - name: default
+            lead_agents:
+              - lead_agent: alice-web
+                key_serial: 1
+                statement_serial: 12
+                expires_at: 1798034700000
+                key:
+                  signed:
+                    format_version: 1
+                    group: default
+                    lead_agent: alice-web
+                    key_serial: 1
+                    public_key: 'ml-dsa-44:24egYpRVKL0SEbyvJ0PmWY/j…'
+                  sig: 'HtJgo3GUZEn8yUuE6oiYiJRu…'
+                agents:
+                  - {github_account: alice, agent_name: acme-web-pr-98 fix tests, state: busy}
+                  - {github_account: alice, agent_name: acme-web-pr-102 review, state: waiting}
+    BoardTwoGroups:
+      summary: A grange that carries two groups, with a lead agent in both and one that has signed an empty list
+      description: |
+        djp3's grange carries `default` and `staging`, as in step 11 of the requirements'
+        4.6. `alice-web` has a key entry in each group and a statement in each, signed for
+        that group. `bob-docs` is stopping: it has signed an empty list, and shows with no
+        agents until that expires (R4.20). The key entries of `bob-docs` and of `alice-web`
+        in `staging` are made up for this example, and every long string is cut short as in
+        `KeyEntryAliceWeb`.
+      value:
+        cursor: 412
+        grange: djp3
+        incarnation: 1763323200123
+        groups:
+          - name: default
+            lead_agents:
+              - lead_agent: alice-web
+                key_serial: 1
+                statement_serial: 12
+                expires_at: 1798034700000
+                key:
+                  signed:
+                    format_version: 1
+                    group: default
+                    lead_agent: alice-web
+                    key_serial: 1
+                    public_key: 'ml-dsa-44:24egYpRVKL0SEbyvJ0PmWY/j…'
+                  sig: 'HtJgo3GUZEn8yUuE6oiYiJRu…'
+                agents:
+                  - {github_account: alice, agent_name: acme-web-pr-98 fix tests, state: busy}
+                  - {github_account: alice, agent_name: acme-web-pr-102 review, state: waiting}
+              - lead_agent: bob-docs
+                key_serial: 2
+                statement_serial: 41
+                expires_at: 1798034940000
+                key:
+                  signed:
+                    format_version: 1
+                    group: default
+                    lead_agent: bob-docs
+                    key_serial: 2
+                    public_key: 'ml-dsa-44:bWFkZS11cCBrZXkgb2YgYm9i…'
+                  sig: 'bWFkZS11cCBzaWduYXR1cmUg…'
+                agents: []
+          - name: staging
+            lead_agents:
+              - lead_agent: alice-web
+                key_serial: 1
+                statement_serial: 3
+                expires_at: 1798034760000
+                key:
+                  signed:
+                    format_version: 1
+                    group: staging
+                    lead_agent: alice-web
+                    key_serial: 1
+                    public_key: 'ml-dsa-44:bWFkZS11cCBrZXkgb2YgYWxp…'
+                  sig: 'bWFkZS11cCBzaWduYXR1cmUs…'
+                agents:
+                  - {github_account: alice, agent_name: acme-web-pr-110 try the new build, state: idle}
+    BoardJustStarted:
+      summary: The first seconds, with no statement held yet
+      description: A group with no statement is listed with an empty `lead_agents` (R5.5).
+      value:
+        cursor: 1
+        grange: djp3
+        incarnation: 1763323200123
+        groups:
+          - name: default
+            lead_agents: []
+    GossipHeld:
+      summary: djp3's grange asked for `alice-web`, whose key entry it remembers and whose statement it holds
+      description: |
+        The moment of `MeshTeam`: three granges in the list, frank's entry having expired,
+        and two lead agents in the digest. The key entry and the statement are those of
+        `KeyEntryAliceWeb` and `StatementTwoAgents`, their long strings cut short in the same
+        way.
+      value:
+        proto: 3
+        group:
+          name: default
+          group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
+          sending_grange: djp3
+          granges:
+            djp3: [1763323200123, 418, false]
+            alice: [1763322000047, 535, false]
+            bob: [1763327231433, 4, false]
+          lead_agent_digest:
+            alice-web: [1, 12]
+            bob-docs: [2, 40]
+          key_entries:
+            - signed:
+                format_version: 1
+                group: default
+                lead_agent: alice-web
+                key_serial: 1
+                public_key: 'ml-dsa-44:24egYpRVKL0SEbyvJ0PmWY/j…'
+              sig: 'HtJgo3GUZEn8yUuE6oiYiJRu…'
+          lead_agent_statements:
+            - signed:
+                format_version: 1
+                group: default
+                lead_agent: alice-web
+                key_serial: 1
+                statement_serial: 12
+                expires_at: 1798034700000
+                agents:
+                  - {github_account: alice, agent_name: acme-web-pr-98 fix tests, state: busy}
+                  - {github_account: alice, agent_name: acme-web-pr-102 review, state: waiting}
+              sig: 'tt0WaE8o2vlSRtfqDbCAM5rA…'
+    GossipNoStatement:
+      summary: The same grange asked for `bob-docs`, whose last statement has expired
+      description: |
+        The same list and the same digest, the key entry of `bob-docs`, and no statement. The
+        digest still gives 40, the serial of the newest statement taken under that key. The
+        key entry is made up for this example, and its long strings are cut short as in
+        `KeyEntryAliceWeb`.
+      value:
+        proto: 3
+        group:
+          name: default
+          group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
+          sending_grange: djp3
+          granges:
+            djp3: [1763323200123, 418, false]
+            alice: [1763322000047, 535, false]
+            bob: [1763327231433, 4, false]
+          lead_agent_digest:
+            alice-web: [1, 12]
+            bob-docs: [2, 40]
+          key_entries:
+            - signed:
+                format_version: 1
+                group: default
+                lead_agent: bob-docs
+                key_serial: 2
+                public_key: 'ml-dsa-44:bWFkZS11cCBrZXkgb2YgYm9i…'
+              sig: 'bWFkZS11cCBzaWduYXR1cmUg…'
+          lead_agent_statements: []
+    GossipNoKeyEntry:
+      summary: The same grange asked for `carol-api`, for which it remembers no key entry
+      description: Both lists are empty, and the list of granges and the digest are whole all the same.
+      value:
+        proto: 3
+        group:
+          name: default
+          group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
+          sending_grange: djp3
+          granges:
+            djp3: [1763323200123, 418, false]
+            alice: [1763322000047, 535, false]
+            bob: [1763327231433, 4, false]
+          lead_agent_digest:
+            alice-web: [1, 12]
+            bob-docs: [2, 40]
+          key_entries: []
+          lead_agent_statements: []
     MeshTeam:
-      summary: A team of five as djp3 sees it; alice is as in the requirements' example, frank's lid is shut, judy runs another group, ivan restarted half a minute ago
+      summary: A team of five as djp3's grange sees it in the group `default`; alice is its successor, bob restarted half a minute ago, frank's lid is shut, and carol's grange does not carry the group
       description: |
         A smaller team than the twelve of the requirements' examples, so that every peer can
-        be shown. With two live addresses there is no pool: both are neighbours, and the
-        periodic repair goes to either of them. judy's grange runs another group: each side
-        refuses the other's requests with 409, and her ledger counts the bytes of both, the
-        two repairs sent to her with her refusals, and her nine requests with the refusals
-        this grange answered. `TailnetTeam` is the same moment as the sidecar reports it.
+        be shown. djp3's grange carries the one group `default`. With two live addresses
+        there is no pool: both are neighbours, and the periodic repair goes to either of them.
+        The grange at `100.64.0.13`, carol's by its hostname, does not carry `default`: it
+        answered this grange's one repair to it with 409 and said so. So `carries` is false,
+        the address is not marked failed, nothing more is sent to it, and no exchange has
+        bound an id to it. Its own request, about a group this grange does not carry, is
+        under `refusals`. Of the two lead agents a key entry is remembered for, `alice-web`
+        has a statement held, and the last statement of `bob-docs` has expired.
+        `TailnetTeam` is the same moment as the sidecar reports it, `BoardTeam` as the board
+        shows it, and `GossipHeld` as gossip carries it.
       value:
         grange: djp3
         address: '100.64.0.5:7789'
+        proto: 3
         group: default
-        proto: 1
+        groups: [default]
+        group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
         incarnation: 1763323200123
-        rev: 12
         counter: 418
         cursor: 381
         uptime_s: 4063.5
@@ -1596,10 +2264,12 @@ components:
           recheck_seconds: 30.0
           polls: 135
           consecutive_unchanged_polls: 134
-        farm: {last_push_age_s: 7.2, pushes: 147, stale: false, agents: 2}
-        local_api: {long_polls: 1}
+        local_api: {long_polls: 1, statements_put: 147, last_put_age_s: 7.2}
+        lead_agents:
+          - {lead_agent: alice-web, key_serial: 1, statement_serial: 12, expires_at: 1798034700000, agents: 2}
+          - {lead_agent: bob-docs, key_serial: 2, statement_serial: 40, expires_at: null, agents: null}
         gossip:
-          sent: {push: 189, repair: 1348, probe: 2}
+          sent: {push: 189, repair: 1347, probe: 2}
           outstanding: 0
           neighbours: ['100.64.0.6:7789', '100.64.0.8:7789']
           discovered: 4
@@ -1611,29 +2281,31 @@ components:
         duplicate_id: false
         duplicate_source: null
         peers:
-          - address: '100.64.0.14:7789'
+          - address: '100.64.0.13:7789'
             id: null
-            hostname: grange-judy
+            hostname: grange-carol
             hint: true
-            failed: true
+            failed: false
+            carries: false
             role: outside
             last_ok_age_s: null
             last_status: 409
-            fails: 2
-            last_fail_age_s: 9.0
+            fails: 1
+            last_fail_age_s: 4061.7
             last_fail_status: 409
-            last_error: "group 'default' is not 'proto-judy'"
-            sent: {push: 0, repair: 2, probe: 0}
+            last_error: "this grange does not carry the group 'default'"
+            sent: {push: 0, repair: 1, probe: 0}
             recv: {push: 0, repair: 0}
-            bytes_out: 1854
-            bytes_in: 6626
+            bytes_out: 428
+            bytes_in: 83
             lag: null
-            record: null
+            entry: null
           - address: '100.64.0.6:7789'
             id: alice
             hostname: grange-alice
             hint: true
             failed: false
+            carries: true
             role: successor
             last_ok_age_s: 0.8
             last_status: 204
@@ -1646,12 +2318,13 @@ components:
             bytes_out: 409120
             bytes_in: 402311
             lag: 0
-            record: {incarnation: 1763322000047, rev: 9, counter: 535, seen_age_s: 0.8, farm_age_s: 12.0, farm_stale: false, agents: 5, held_for_s: 4061.9, admitted: first}
+            entry: {incarnation: 1763322000047, counter: 535, seen_age_s: 0.8, held_for_s: 4061.9, admitted: first}
           - address: '100.64.0.8:7789'
-            id: ivan
-            hostname: grange-ivan
+            id: bob
+            hostname: grange-bob
             hint: true
             failed: false
+            carries: true
             role: neighbour
             last_ok_age_s: 1.9
             last_status: 200
@@ -1664,12 +2337,13 @@ components:
             bytes_out: 371210
             bytes_in: 365702
             lag: 0
-            record: {incarnation: 1763327231433, rev: 4, counter: 21, seen_age_s: 1.9, farm_age_s: 26.0, farm_stale: false, agents: 2, held_for_s: 32.0, admitted: restart}
+            entry: {incarnation: 1763327231433, counter: 4, seen_age_s: 1.9, held_for_s: 32.0, admitted: restart}
           - address: '100.64.0.9:7789'
             id: frank
             hostname: grange-frank
             hint: false
             failed: true
+            carries: true
             role: outside
             last_ok_age_s: 95.3
             last_status: null
@@ -1682,22 +2356,23 @@ components:
             bytes_out: 384110
             bytes_in: 379004
             lag: 0
-            record: null
+            entry: null
         forgotten:
           - {id: frank, why: expired, removed_age_s: 30.2, forget_left_s: 569.8, incarnation: 1763322960091, counter: 423}
-        rejected: {proto: 0, group: 9, identity: 1, overflow: 0}
+        rejected: {proto: 0, group: 1, superuser: 0, identity: 1, key: 0, statement: 0, overflow: 0}
         refusals:
-          - {source: 100.64.0.14, address: '100.64.0.14:7789', kind: group, status: 409, count: 9, last_age_s: 2.0, note: "group 'proto-judy' is not 'default'"}
           - {source: 100.64.0.40, address: null, kind: identity, status: 403, count: 1, last_age_s: 815.0, note: source device does not carry the grange tag}
+          - {source: 100.64.0.13, address: '100.64.0.13:7789', kind: group, status: 409, count: 1, last_age_s: 4060.2, note: "this grange does not carry the group 'staging'"}
     MeshJustStarted:
       summary: The first seconds, before discovery has answered and before the first freshness poll
       value:
         grange: djp3
         address: '100.64.0.5:7789'
+        proto: 3
         group: default
-        proto: 1
+        groups: [default]
+        group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
         incarnation: 1763323200123
-        rev: 1
         counter: 1
         cursor: 1
         uptime_s: 0.4
@@ -1712,8 +2387,8 @@ components:
           recheck_seconds: 30.0
           polls: 0
           consecutive_unchanged_polls: 0
-        farm: {last_push_age_s: null, pushes: 0, stale: false, agents: 0}
-        local_api: {long_polls: 0}
+        local_api: {long_polls: 0, statements_put: 0, last_put_age_s: null}
+        lead_agents: []
         gossip:
           sent: {push: 0, repair: 0, probe: 0}
           outstanding: 0
@@ -1728,10 +2403,10 @@ components:
         duplicate_source: null
         peers: []
         forgotten: []
-        rejected: {proto: 0, group: 0, identity: 0, overflow: 0}
+        rejected: {proto: 0, group: 0, superuser: 0, identity: 0, key: 0, statement: 0, overflow: 0}
         refusals: []
     TailnetTeam:
-      summary: The same team as the sidecar reports it; alice direct, ivan relayed, frank offline and his last ping unanswered
+      summary: The same team as the sidecar reports it; alice direct, bob relayed, frank offline and his last ping unanswered
       value:
         state: ok
         state_age_s: 4061.0
@@ -1741,23 +2416,25 @@ components:
         backend: Running
         version: '1.104.7'
         health: []
+        online: true
+        tagged: true
         ip: 100.64.0.5
         home_derp: headscale
         home_derp_id: 999
         bytes: {direct: 1882113, derp: 20211, peer_relay: 0}
         devices:
-          - ip: 100.64.0.14
-            address: '100.64.0.14:7789'
-            hostname: grange-judy
+          - ip: 100.64.0.13
+            address: '100.64.0.13:7789'
+            hostname: grange-carol
             online: true
             active: true
-            cur_addr: '192.168.1.34:41641'
+            cur_addr: '192.168.1.33:41641'
             relay: headscale
             peer_relay: ''
             rx: 3120
             tx: 3644
             last_handshake_age_s: 121.0
-            ping: {ok: true, latency_ms: 5.6, path: direct, endpoint: '192.168.1.34:41641', derp_region_id: null, derp_region_code: '', error: '', age_s: 2.0}
+            ping: {ok: true, latency_ms: 5.6, path: direct, endpoint: '192.168.1.33:41641', derp_region_id: null, derp_region_code: '', error: '', age_s: 2.0}
           - ip: 100.64.0.6
             address: '100.64.0.6:7789'
             hostname: grange-alice
@@ -1772,7 +2449,7 @@ components:
             ping: {ok: true, latency_ms: 2.9, path: direct, endpoint: '192.168.1.26:41641', derp_region_id: null, derp_region_code: '', error: '', age_s: 3.0}
           - ip: 100.64.0.8
             address: '100.64.0.8:7789'
-            hostname: grange-ivan
+            hostname: grange-bob
             online: true
             active: true
             cur_addr: ''
@@ -1806,6 +2483,8 @@ components:
         backend: Running
         version: '1.104.7'
         health: []
+        online: true
+        tagged: true
         ip: 100.64.0.5
         home_derp: headscale
         home_derp_id: 999
@@ -1823,6 +2502,40 @@ components:
             tx: 86010
             last_handshake_age_s: 77.0
             ping: {ok: true, latency_ms: 2.9, path: direct, endpoint: '192.168.1.26:41641', derp_region_id: null, derp_region_code: '', error: '', age_s: 19.0}
+    TailnetNoControl:
+      summary: The control server stopped 40 seconds ago; the daemon still answers, and says its own device is not online
+      description: |
+        The requirements' example 10 at 11:00:40, the state first seen by the read at
+        11:00:10. `backend` is still `Running`, `health` is still empty and `tagged` is still
+        true. The device keeps the `online` it last had.
+      value:
+        state: no-control
+        state_age_s: 30.0
+        reachable: true
+        unreachable_for_s: null
+        status_age_s: 0.6
+        backend: Running
+        version: '1.104.7'
+        health: []
+        online: false
+        tagged: true
+        ip: 100.64.0.5
+        home_derp: headscale
+        home_derp_id: 999
+        bytes: {direct: 1882113, derp: 20211, peer_relay: 0}
+        devices:
+          - ip: 100.64.0.6
+            address: '100.64.0.6:7789'
+            hostname: grange-alice
+            online: true
+            active: true
+            cur_addr: '192.168.1.26:41641'
+            relay: headscale
+            peer_relay: ''
+            rx: 81233
+            tx: 86010
+            last_handshake_age_s: 48.0
+            ping: {ok: true, latency_ms: 2.9, path: direct, endpoint: '192.168.1.26:41641', derp_region_id: null, derp_region_code: '', error: '', age_s: 6.0}
     TailnetPlain:
       summary: Plain mode, where there is no sidecar; also what nothing ever read looks like
       value:
@@ -1834,6 +2547,8 @@ components:
         backend: ''
         version: ''
         health: []
+        online: null
+        tagged: null
         ip: ''
         home_derp: ''
         home_derp_id: null

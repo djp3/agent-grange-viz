@@ -4,9 +4,9 @@
 The two panels above the Stack. Each is a function of a model.Snapshot and a size that returns
 lines of rich Text, title line first; `Panel` is the widget that draws one.
 
-  liveness   R6.4: every record's seen age as a dot on a 0–60 s axis with the expiry wall, the
-             laggards named, what has no record and why, lifecycle counts for five minutes,
-             the oldest farm age and who is farm_stale
+  liveness   R6.4: how long ago each grange was last heard from, as a dot on a 0–60 s axis with
+             the expiry wall, the laggards named, who is not heard from and why, lifecycle counts
+             for five minutes, and how the lead agents' statements stand
   tailnet    the sidecars' paths: direct vs relayed by peers and by bytes, the home relay, round
              trips on a log axis with the slowest named, path changes, tailscaled's health
 """
@@ -107,19 +107,22 @@ def _label(p) -> str:
 
 # ---- liveness --------------------------------------------------------------------------------------
 def liveness(snap: Snapshot, w: int, h: int) -> list:
-    if snap.refusing:                                 # no record is drawn: nothing keeps any of them up
+    if snap.refusing:                                 # no report is drawn: nothing keeps any of them up
         return [_title("liveness", T(mark("crit"), ("not known", INK)), w),
                 T(("  your grange is not running: it answers 503 to every request", INK2)),
-                T(("  its records are not shown: it gossips with nobody, so nothing", MUTED)),
-                T(("  keeps them up and every age would stand still", MUTED)),
+                T(("  what it held is not shown: it gossips with nobody, so nothing", MUTED)),
+                T(("  keeps it up and every age would stand still", MUTED)),
                 T(("  cd docker && make update, in agent-grange", MUTED))]
-    seen = {_label(p): p.record.seen_age for p in snap.peers if p.record is not None}
+    if not snap.has_mesh:                             # who is heard from, and how long ago, is the mesh's to say;
+        return [_title("liveness", T(mark("none"), ("not known", INK)), w),      # the board says who is on it
+                T(("  this grange has not answered GET /v1/mesh", MUTED))] + _statements(snap)
+    seen = {_label(p): p.report.seen_age for p in snap.peers if p.report is not None}
     worst = max(seen.values(), default=0)
     ok = "good" if worst < 20 else ("warn" if worst < 45 else "serious")
     live = snap.me.peers_live
     found = snap.me.peers_discovered if snap.me.peers_discovered is not None else len(snap.peers)
     right = T(mark(ok), (f"{live} live" if live is not None else f"{len(seen)} held", INK),
-              (f" of {found} found · {len(seen)} records", MUTED))
+              (f" of {found} found · {len(seen)} report{'' if len(seen) == 1 else 's'}", MUTED))
     out = [_title("liveness", right, w)]
     h -= 1
     aw = max(10, w - 16)
@@ -154,20 +157,22 @@ def liveness(snap: Snapshot, w: int, h: int) -> list:
     elif seen:
         out.append(T(("  every heartbeat within 13 s: repairs every 3 s carry them", MUTED)))
     else:
-        out.append(T(("  no records held: this grange is alone on the board", MUTED)))
-    no_record = []
+        out.append(T(("  no reports held: this grange hears from no other", MUTED)))
+    no_report = []
     for p in snap.peers:
-        if p.record is not None:
+        if p.report is not None:
             continue
         if p.gone is not None:
-            no_record.append((_label(p), f"{p.gone.kind} {age(p.gone.age)} ago"))
+            no_report.append((_label(p), f"{p.gone.kind} {age(p.gone.age)} ago"))
+        elif p.carries is False:                      # none is owed: its grange is not of this group
+            no_report.append((_label(p), "other group"))
         elif p.gossip is not None and p.gossip.last_fail_age is not None and p.gossip.last_ok_age is None:
             code = "timeout" if p.gossip.last_status is None else p.gossip.last_status
-            no_record.append((_label(p), f"never answered ({code})"))
+            no_report.append((_label(p), f"never answered ({code})"))
         else:
-            no_record.append((_label(p), "no record"))
-    if no_record:
-        out.append(T(("no record   ", MUTED), *[x for name, why in no_record
+            no_report.append((_label(p), "no report"))
+    if no_report:
+        out.append(T(("no report   ", MUTED), *[x for name, why in no_report
                                                 for x in ((name, INK2), (f" {why}   ", MUTED))]))
     life = Counter(e.kind for e in snap.events if e.age <= 300)
     words = {"expire": "expired", "leave": "left", "gone": "gone", "restart": "restarted",
@@ -176,15 +181,20 @@ def liveness(snap: Snapshot, w: int, h: int) -> list:
     out.append(T(("last 5 min  ", MUTED), *[x for i, k in enumerate(shown) for x in
                                             ((" · " if i else "", MUTED), (str(life[k]), INK if life[k] else MUTED),
                                              (f" {words[k]}", INK2 if life[k] else MUTED))]))
-    farm = [(_label(p), p.record.farm_age, p.record.farm_stale) for p in snap.peers
-            if p.record is not None and p.record.farm_age is not None]
-    if farm:
-        name, fa, _ = max(farm, key=lambda f: f[1])
-        stale = [n for n, _, st in farm if st]
-        out.append(T(("farm ages   ", MUTED), ("oldest ", MUTED), (f"{name} {age(fa)}", INK2), ("  ", ""),
-                     mark("warn") if stale else ("", ""),
-                     (f"farm_stale: {', '.join(stale)}" if stale else "none stale", MUTED)))
-    return out
+    return out + _statements(snap)
+
+
+def _statements(snap: Snapshot) -> list:
+    """The liveness panel's last row: how many of the lead agents have a statement standing, and
+    which statement is the next to expire. No row where no lead agent is known."""
+    if not snap.leads:
+        return []
+    held = [lead for lead in snap.leads if lead.held]
+    some = f"{len(held)} of {len(snap.leads)} lead agent{'' if len(snap.leads) == 1 else 's'} on the board"
+    soonest = min((lead for lead in held if lead.left is not None), key=lambda lead: lead.left, default=None)
+    return [T(("statements  ", MUTED), (some, INK2),
+              *((("  next to expire ", MUTED), (f"{soonest.name} in {age(soonest.left)}", INK2))
+                if soonest is not None else ()))]
 
 
 # ---- tailnet ---------------------------------------------------------------------------------------

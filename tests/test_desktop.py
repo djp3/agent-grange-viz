@@ -88,13 +88,16 @@ def test_the_packaged_app_loads_and_keeps_its_files_where_the_platform_says(tmp_
     assert done.stdout.splitlines() == [str(tmp_path / logs), str(tmp_path / data)]
 
 
-@pytest.mark.parametrize("kind, named", [(mac_desktop.MacDesktop, "Mac"), (linux_desktop.LinuxDesktop, "computer")])
-def test_the_screen_calls_the_computer_what_it_is(monkeypatch, kind, named):
-    monkeypatch.setattr(desktop, "current", kind)
-    snap = today([healthy("alice")])
+def test_nothing_on_the_screen_calls_a_computer_a_mac_where_it_is_not_one(monkeypatch):
+    """What the window says of the computer it runs on comes from desktop.here(). No tip, no
+    diagnosis and no pane names a Mac by itself."""
+    monkeypatch.setattr(desktop, "current", linux_desktop.LinuxDesktop)
+    snap = today([healthy("alice", bound=True)], has_mesh=True)
     columns = stack.build(snap, False)
-    said = " ".join(stack.tip_for(snap, columns, key).plain for key in ("farm:me", "layer:farm"))
-    assert f"his {named}" in said and (named == "Mac" or "Mac" not in said)
+    keys = [f"layer:{layer}" for layer in ("headscale", *stack.LAYERS, "verdict")] + \
+           [f"{kind}:{c.key}" for kind in ("head", *stack.LAYERS, "verdict") for c in columns]
+    said = " ".join(stack.tip_for(snap, columns, key).plain for key in keys) + stack.diagnosis(columns, snap, 300).plain
+    assert said and "Mac" not in said
 
 
 def test_a_system_without_sighup_is_left_with_the_signals_it_has(monkeypatch):

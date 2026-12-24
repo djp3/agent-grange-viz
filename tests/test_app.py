@@ -11,12 +11,13 @@ from pathlib import Path
 
 import pytest
 
+import agentrow
 import main
 import stack
 from demo import DemoSource
-from model import Snapshot
+from model import Agent, Change, Lead, Report, Snapshot
 from live import LiveSource
-from standins import Breaks, FakeGrange, Scripted, drive, entry, healthy, not_running, spoiled, today
+from standins import WALL, Breaks, FakeClock, FakeGrange, Scripted, drive, healthy, lead, not_running, spoiled, today
 
 
 def text_of(app, wid: str) -> str:
@@ -44,8 +45,14 @@ async def test_keys_move_the_selection_scroll_and_open_the_raw_gossip_pane():
         assert app.view.sel_key == app.columns[1].key
         await pilot.press("shift+right", "shift+right")
         assert app.view.view_start == 2 and app.view.sel_key == app.columns[1].key
+        first, second = (known.name for known in app.shown.leads[:2])
+        assert app.lead == first, "the first lead agent is the one picked until another is"
+        await pilot.press("down")
+        assert app.lead == second
+        await pilot.press("up", "up")
+        assert app.lead == app.shown.leads[-1].name, "round the end"
         await pilot.press("enter")
-        assert app.query_one("#detail").display and app.columns[1].name in text_of(app, "#raw")
+        assert app.query_one("#detail").display and text_of(app, "#raw").startswith(f"{app.lead}  raw gossip data")
         await pilot.press("t")
         assert app.view.by_address
         await pilot.press("left")
@@ -91,69 +98,181 @@ async def test_nothing_answering_freezes_the_last_picture_and_says_so():
 async def test_a_grange_that_refuses_everything_is_said_to_be_not_running():
     """Its image is out of date: 503 on every route. The top line and the diagnosis say it is
     not running, and the rows it would fill show nothing, not what it said before."""
-    source = Scripted(today([healthy("alice")]))
+    source = Scripted(today([healthy("alice", bound=True)], has_mesh=True))
     app = main.GrangeViz(source, live=False)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
-        assert "━" in text_of(app, "#grid"), "alice's record, as a bar"
-        source.snap = not_running([healthy("alice")])              # a source that hands her record on anyway
+        assert "ctr 535" in text_of(app, "#grid"), "alice's report: its bar, and her counter under it"
+        source.snap = not_running([healthy("alice")])              # a source that hands her report on anyway
         app.tick()
         await pilot.pause()
         head, grid, diag = (text_of(app, wid) for wid in ("#head", "#grid", "#diag"))
         assert "is not running" in head and "503" in head and "make update" in head and "2h13" in head
         assert "djp3" not in head and "cursor" not in head
-        assert "━" not in grid and "not known" in grid and "stopped" in grid and "unknown" in grid
+        assert "ctr" not in grid and "not known" in grid and "stopped" in grid and "unknown" in grid
         assert "not running" in diag and "make update" in diag and "3f4d4a6" in diag and "4fc66bd" in diag
         assert "every column reads green" not in diag
         assert "not running" in text_of(app, "#liveness") and "alice" not in text_of(app, "#liveness")
         assert app.query_one("#grid").styles.text_opacity == 1, "the tailnet rows are live: nothing is dimmed"
-        source.snap = today([healthy("alice")])                    # make update
+        source.snap = today([healthy("alice", bound=True)], has_mesh=True)      # make update
         app.tick()
         await pilot.pause()
-        assert "━" in text_of(app, "#grid") and "djp3" in text_of(app, "#head")
+        assert "ctr 535" in text_of(app, "#grid") and "djp3" in text_of(app, "#head")
 
 
-# ---- the farm news, under the diagnosis --------------------------------------------------------------
+# ---- the lead agents, under the diagnosis ------------------------------------------------------------
 def screen_of(app) -> list:
     return [strip.text for strip in app.screen._compositor.render_strips()]
 
 
 @pytest.mark.parametrize("size", [(150, 46), (120, 36), (190, 60), (230, 70)])
 @drive
-async def test_the_farm_news_is_under_the_diagnosis(size):
+async def test_the_lead_agents_are_under_the_diagnosis(size):
     app = main.GrangeViz(DemoSource(start=165.0), live=False)
     async with app.run_test(size=size) as pilot:
         await pilot.pause()
         lines = screen_of(app)
         diagnosis = next(i for i, line in enumerate(lines) if line.startswith(" diagnosis"))
-        title = next(i for i, line in enumerate(lines) if line.startswith(" farm news"))
+        title = next(i for i, line in enumerate(lines) if line.startswith(" lead agents"))
         assert title > diagnosis and lines[title - 1].strip() == "", "below it, after a blank line"
-        newest = app.snap.farm_news[-1]
-        assert newest.name in lines[title + 1] and lines[title + 1].split()[0] == "4s"
+        assert lines[title + 1].lstrip().startswith(f"▸ ● {app.lead}"), "the lead agents first, the one picked marked"
         assert len(lines) - 1 - title >= 4, "its title and at least three rows, above the keys"
+        assert all(len(line) <= size[0] for line in lines)
+        newest = app.snap.news[-1]
+        under = "\n".join(lines[title + 1:])
+        assert (newest.name[:12] or "the board") in under, "and under them what the statements said, newest first"
+
+
+@pytest.mark.parametrize("size", [(150, 46), (120, 36), (100, 30), (190, 60)])
+@drive
+async def test_the_agents_strip_is_under_the_grid_and_over_the_diagnosis(size):
+    app = main.GrangeViz(DemoSource(start=165.0), live=False)
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause()
+        lines = screen_of(app)
+        verdict = next(i for i, line in enumerate(lines) if line.startswith(" verdict"))
+        strip = next(i for i, line in enumerate(lines) if line.startswith(" agents "))
+        diagnosis = next(i for i, line in enumerate(lines) if line.startswith(" diagnosis"))
+        assert strip == verdict + 2 and set(lines[verdict + 1].strip()) <= set("─┼‹ 0123456789"), "a rule between them"
+        assert diagnosis == strip + agentrow.LINES + 1, "its three rows, then the rule over the diagnosis"
+        assert lines[strip + 1].startswith(" by lead") and lines[strip].split("│")[1].split()[0] == "all"
+        on = [known for known in app.shown.leads if known.held]
+        total = sum(known.count for known in on)
+        assert lines[strip + 1].split("│")[1].split()[:2] == [str(total), "agents"], "every agent on the board"
+        assert f"● {app.lead}"[:12] in lines[strip], "and the lead agent picked is in view"
         assert all(len(line) <= size[0] for line in lines)
 
 
 @drive
-async def test_picking_a_column_shows_that_granges_agents_and_its_own_news():
+async def test_the_strip_follows_the_lead_agent_picked_and_the_wheel_scrolls_it_without_picking():
     app = main.GrangeViz(DemoSource(start=165.0), live=False)
-    async with app.run_test(size=(150, 46)) as pilot:
+    async with app.run_test(size=(100, 40)) as pilot:
         await pilot.pause()
-        assert text_of(app, "#news").startswith("farm news")
-        await pilot.press("right")
-        picked = app.columns[1]
-        pane = text_of(app, "#news").splitlines()
-        agents = app.snap.farms[picked.name]
-        assert pane[0].startswith(f"{picked.label}'s farm  {len(agents)} agents now:")
-        assert all(a.name in pane[0] for a in agents)
-        others = {a.name for gid, farm in app.snap.farms.items() if gid != picked.name for a in farm}
-        assert not any(name in "\n".join(pane) for name in others), "nobody else's"
-        await pilot.press("left")
-        assert text_of(app, "#news").startswith("farm news")
+        names = [known.name for known in app.shown.leads]
+
+        def cells() -> list:
+            head = text_of(app, "#agents").splitlines()[1]
+            return [name for name in names if f" {name} " in head + " "]
+
+        shown = cells()
+        assert shown[0] == names[0] and len(shown) < len(names), "more lead agents than this window is wide"
+        for _ in range(len(shown)):
+            await pilot.press("down")
+        assert app.lead == names[len(shown)] and app.lead in cells(), "the one picked is brought into view"
+        assert names[0] not in cells() and "‹ 1" in text_of(app, "#agents").splitlines()[0]
+        picked = app.lead
+        app.query_one("#agents").on_scroll(-1)                       # what the wheel over it calls
+        await pilot.pause()
+        assert names[0] in cells() and app.lead == picked, "scrolled back, and the pick is where it was"
+        await pilot.press("up")
+        assert app.lead == names[len(shown) - 1] and app.lead in cells()
 
 
 @drive
-async def test_the_raw_gossip_pane_opens_beside_the_farm_news():
+async def test_the_strip_says_what_a_cell_is_under_the_pointer():
+    app = main.GrangeViz(DemoSource(start=165.0), live=False)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        strip = app.query_one("#agents")
+        await pilot.hover("#agents", offset=(3, 1))
+        assert strip.tooltip.plain.startswith("agents · how many agents each lead agent lists")
+        await pilot.hover("#agents", offset=(15, 2))
+        assert strip.tooltip.plain.startswith("all = ") and "lead agents" in strip.tooltip.plain
+        first = app.shown.leads[0]
+        await pilot.hover("#agents", offset=(text_of(app, "#agents").splitlines()[1].index("●") + 2, 1))
+        assert strip.tooltip.plain.split(" = ")[0].split()[-1] == first.name
+
+
+@drive
+async def test_the_strip_counts_nobody_while_the_grange_refuses_everything_and_dims_when_nothing_answers():
+    snap = today([healthy("alice")])
+    snap.leads = [Lead("alice-web", 1, 4, left=200.0, term=300.0, count=1, agents=[Agent("pr-7 docs", "busy")])]
+    source = Scripted(snap)
+    app = main.GrangeViz(source, live=False)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        strip = app.query_one("#agents")
+        before = text_of(app, "#agents")
+        assert "● alice-web" in before and "1 agent" in before and "●1" in before and "pr-7" not in before
+        assert strip.styles.text_opacity == 1
+        gone = today([healthy("alice")], reachable=False, unreachable_for=4.0)
+        source.snap = gone                                           # nothing answers: the last picture, dimmed
+        app.tick()
+        await pilot.pause()
+        assert text_of(app, "#agents") == before and strip.styles.text_opacity < 1
+        stopped = not_running([healthy("alice")])                    # a source that hands the lead agents on anyway
+        stopped.leads = snap.leads
+        source.snap = stopped
+        app.tick()
+        await pilot.pause()
+        said = text_of(app, "#agents").splitlines()
+        assert len(said) == agentrow.HEIGHT and " ".join(said[1].split()) == "agents │ not known: your grange is not running"
+        assert "alice-web" not in "\n".join(said)
+
+
+@drive
+async def test_up_and_down_pick_a_lead_agent_and_its_row_is_marked():
+    app = main.GrangeViz(DemoSource(start=165.0), live=False)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        names = [known.name for known in app.shown.leads]
+
+        def marked() -> list:
+            return [line.split()[2] for line in text_of(app, "#news").splitlines() if line.startswith("▸")]
+
+        assert marked() == [names[0]]
+        for name in names[1:4]:
+            await pilot.press("down")
+            assert app.lead == name and marked() == [name], "one row has the mark, and it is in view"
+        await pilot.press("left", "right")
+        assert marked() == [names[3]], "← → pick a grange's column, and leave the lead agent as it is"
+
+
+@drive
+async def test_a_lead_agent_that_is_gone_from_the_board_and_the_keys_is_no_longer_the_one_picked():
+    """Its key was the only thing known of it, and the grange has started again and forgotten it."""
+    snap = today([healthy("alice", bound=True)], has_mesh=True)
+    snap.leads = [Lead("alice-web", 1, 4, left=200.0, term=300.0, count=0, agents=[]), Lead("bob-docs", 1, 0)]
+    source = Scripted(snap)
+    app = main.GrangeViz(source, live=False)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        await pilot.press("down")
+        assert app.lead == "bob-docs"
+        snap.leads = snap.leads[:1]
+        app.tick()
+        await pilot.pause()
+        assert app.lead == "alice-web"
+        snap.leads = []
+        app.tick()
+        await pilot.pause()
+        assert app.lead is None and "none known" in text_of(app, "#news")
+        await pilot.press("down", "up")                              # nobody to pick: the keys do nothing
+        assert app.lead is None
+
+
+@drive
+async def test_the_raw_gossip_pane_opens_beside_the_lead_agents():
     app = main.GrangeViz(DemoSource(start=165.0), live=False)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
@@ -162,86 +281,133 @@ async def test_the_raw_gossip_pane_opens_beside_the_farm_news():
         app.tick()                                    # the next picture has the message that was asked for
         await pilot.pause()
         assert app.query_one("#detail").display and app.query_one("#news").size.width == wide - 58
-        title = next(line for line in screen_of(app) if line.startswith(" farm news"))
+        title = next(line for line in screen_of(app) if line.startswith(" lead agents"))
         assert '"' in title[wide - 58:], "the pane's rows run on beside it, to the right"
-        assert all(t.cell_len <= wide - 58 for t in app.farm_news(wide - 58, 9)), "and the news keeps to its side"
-        assert "↑↓ Scroll it" in text_of(app, "#foot"), "its keys are hinted while it is open"
+        assert all(t.cell_len <= wide - 58 for t in app.lead_agents(wide - 58, 9)), "and the lead agents keep to their side"
+        assert "pgup pgdn Scroll it" in text_of(app, "#foot"), "its keys are hinted while it is open"
         await pilot.press("enter")
         await pilot.pause()
-        assert not app.query_one("#detail").display and "↑↓" not in text_of(app, "#foot")
+        assert not app.query_one("#detail").display and "pgup" not in text_of(app, "#foot")
 
 
 @drive
-async def test_the_raw_gossip_pane_shows_the_selected_columns_message_and_asks_for_no_other():
-    """Enter opens it on the selected column's grange: the source is told whom to watch, and the
-    pane draws that grange's message as JSON. Another column, another grange. Closed, nobody is
-    watched. An address that no exchange has named has no id to ask with, and is not asked about."""
+async def test_the_raw_gossip_pane_shows_the_picked_lead_agents_message_and_asks_for_no_other():
+    """Enter opens it on the lead agent picked: the source is told whom to watch, and the pane
+    draws that lead agent's message as JSON. Another lead agent, another message. Closed, nobody
+    is watched."""
     source = DemoSource(start=165.0)
     app = main.GrangeViz(source, live=False)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
         assert source._watched is None, "closed: nobody is asked about"
+        first, second = (known.name for known in app.shown.leads[:2])
         await pilot.press("enter")
-        assert source._watched == app.shown.me.gid and "Asking your grange" in text_of(app, "#raw")
+        assert source._watched == first and "Asking your grange" in text_of(app, "#raw")
         app.tick()
         await pilot.pause()
         mine = text_of(app, "#raw")
-        assert mine.startswith("you  raw gossip data\n{\n \"proto\": 2,") and f'"from": "{app.shown.me.gid}"' in mine
-        assert f'"grange": "{app.shown.me.gid}"' in mine and '"owner"' in mine and '"digest": {' in mine
+        assert mine.startswith(f"{first}  raw gossip data\n{{\n \"proto\": 3,\n \"group\": {{")
+        assert f'"sending_grange": "{app.shown.me.gid}"' in mine and '"granges": {' in mine
+        assert f'"lead_agent": "{first}"' in mine and f'"lead_agent": "{second}"' not in mine, "one lead agent's"
 
-        await pilot.press("right")
-        alice = app.columns[1]
-        assert source._watched == alice.name == "alice" and "Asking your grange" in text_of(app, "#raw")
+        await pilot.press("down")
+        assert source._watched == second and "Asking your grange" in text_of(app, "#raw")
         app.tick()
         await pilot.pause()
         theirs = text_of(app, "#raw")
-        assert theirs.startswith("alice  raw gossip data") and '"grange": "alice"' in theirs
-        assert f'"grange": "{app.shown.me.gid}"' not in theirs, "one record: the selected grange's"
+        assert theirs.startswith(f"{second}  raw gossip data") and f'"lead_agent": "{second}"' in theirs
 
-        judy = next(c for c in app.columns if c.name == "judy")
-        assert judy.bound is False
-        app.view.sel_key = judy.key
+        quiet = next(known for known in app.shown.leads if not known.held)     # a key, and no statement held
+        app.lead = quiet.name
         app.redraw()
-        assert source._watched is None and "No grange id is bound to this address yet" in text_of(app, "#raw")
+        app.tick()
+        await pilot.pause()
+        assert source._watched == quiet.name and '"lead_agent_statements": []' in text_of(app, "#raw")
 
         await pilot.press("enter")
         assert source._watched is None and not app.query_one("#detail").display
 
 
 @drive
-async def test_the_raw_gossip_pane_scrolls_by_its_keys_and_starts_at_the_top_for_another_column():
+async def test_the_raw_gossip_pane_scrolls_by_its_keys_and_starts_at_the_top_for_another_lead_agent():
     app = main.GrangeViz(DemoSource(start=165.0), live=False)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
         pane = app.query_one("#detail")
-        await pilot.press("down")
+        await pilot.press("pagedown", "shift+down")
         assert pane.scroll_y == 0, "closed: the keys do nothing"
         await pilot.press("enter")
         app.tick()
         await pilot.pause()
         assert app.query_one("#raw").size.height > pane.size.height, "the message is longer than the pane"
         assert not pane.can_focus and app.focused is not pane
-        await pilot.press("down", "down", "down")
+        await pilot.press("shift+down", "shift+down", "shift+down")
         await pilot.pause()
         assert pane.scroll_y == 3
         await pilot.press("pagedown")
         await pilot.pause()
         assert pane.scroll_y == 3 + pane.size.height - 1
-        await pilot.press("pageup", "up")
+        await pilot.press("pageup", "shift+up")
         await pilot.pause()
         assert pane.scroll_y == 2
-        await pilot.press("right")                    # ← → still pick columns: the pane has no key of its own
+        await pilot.press("right")                    # ← → still pick columns, and the message stays where it is
         await pilot.pause()
-        assert app.view.sel_key == app.columns[1].key and pane.scroll_y == 0
+        assert app.view.sel_key == app.columns[1].key and pane.scroll_y == 2
+        await pilot.press("down")                     # another lead agent: its message from the top
+        await pilot.pause()
+        assert app.lead == app.shown.leads[1].name and pane.scroll_y == 0
 
 
 @drive
-async def test_the_farm_news_says_what_it_is_under_the_pointer():
+async def test_the_selected_granges_entry_is_lit_in_the_message():
+    app = main.GrangeViz(DemoSource(start=165.0), live=False)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        app.tick()
+        await pilot.pause()
+
+        def lit() -> list:
+            drawn = app.query_one("#raw").render()
+            return [drawn.plain[s.start:s.end].strip() for s in drawn.spans if "bold" in str(s.style)]
+
+        assert f'"{app.shown.me.gid}":' in lit(), "your own column: your grange's entry"
+        await pilot.press("right")
+        await pilot.pause()
+        assert f'"{app.columns[1].name}":' in lit() and f'"{app.shown.me.gid}":' not in lit()
+
+
+@drive
+async def test_g_steps_to_the_next_group_where_the_grange_carries_more_than_one():
+    snap = today([healthy("alice", bound=True)], has_mesh=True)
+    source = Scripted(snap)
+    app = main.GrangeViz(source, live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        await pilot.press("g")
+        assert source.chosen == [] and "g Group" not in text_of(app, "#foot"), "one group: nowhere to step to"
+        assert "group default · cursor" in text_of(app, "#head")
+        snap.me.groups = ("default", "staging")
+        app.tick()
+        await pilot.pause()
+        assert "group default (1 of 2) · cursor" in text_of(app, "#head") and "g Group" in text_of(app, "#foot")
+        await pilot.press("g")
+        assert source.chosen == ["staging"]
+        snap.me.group = "staging"                                    # the source's next picture is of that one
+        app.tick()
+        await pilot.pause()
+        assert "group staging (2 of 2)" in text_of(app, "#head")
+        await pilot.press("g")
+        assert source.chosen == ["staging", "default"], "and round to the first"
+
+
+@drive
+async def test_the_lead_agents_pane_says_what_it_is_under_the_pointer():
     app = main.GrangeViz(DemoSource(start=165.0), live=False)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
         tip = app.query_one("#news").tooltip
-        assert "GET /v1/agents" in tip.plain and "made up" in tip.plain
+        assert tip.plain.startswith("lead agents") and "made up" in tip.plain
     app = main.GrangeViz(Scripted(today([healthy("alice")])), live=False)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
@@ -249,84 +415,77 @@ async def test_the_farm_news_says_what_it_is_under_the_pointer():
 
 
 @drive
-async def test_the_farm_news_shows_no_agent_while_the_grange_refuses_everything():
-    from model import Agent, FarmChange
+async def test_the_lead_agents_pane_shows_no_agent_while_the_grange_refuses_everything():
     snap = today([healthy("alice")])
-    snap.farms = {"alice": [Agent("pr-7 docs", "busy")]}
-    snap.farm_news = [FarmChange(3.0, "alice", "started", name="pr-7 docs", after="busy")]
+    snap.leads = [Lead("alice-web", 1, 4, left=200.0, term=300.0, count=1, agents=[Agent("pr-7 docs", "busy")])]
+    snap.news = [Change(3.0, "alice-web", "started", name="pr-7 docs", after="busy")]
     source = Scripted(snap)
     app = main.GrangeViz(source, live=False)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
         assert "pr-7 docs" in text_of(app, "#news")
-        stopped = not_running([healthy("alice")])                  # a source that hands the farms on anyway
-        stopped.farms, stopped.farm_news = snap.farms, snap.farm_news
+        stopped = not_running([healthy("alice")])                  # a source that hands the lead agents on anyway
+        stopped.leads, stopped.news = snap.leads, snap.news
         source.snap = stopped
         app.tick()
         await pilot.pause()
-        assert text_of(app, "#news") == "farm news  not known: your grange is not running"
+        assert text_of(app, "#news") == "lead agents  not known: your grange is not running"
         assert "pr-7 docs" not in "\n".join(screen_of(app))
 
 
 @drive
-async def test_the_farm_news_freezes_and_dims_with_the_rest_when_nothing_answers():
+async def test_the_lead_agents_pane_freezes_and_dims_with_the_rest_when_nothing_answers():
     source = Scripted(DemoSource(start=165.0).snapshot())
     app = main.GrangeViz(source, live=False)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
-        newest = text_of(app, "#news").splitlines()[1][:60]
-        assert newest.split()[0] == "4s" and app.query_one("#news").styles.text_opacity == 1
+        before = text_of(app, "#news").splitlines()[:2]              # its title, and the lead agent picked
+        assert before[1].startswith("▸ ●") and app.query_one("#news").styles.text_opacity == 1
         source.snap = DemoSource(start=203.0).snapshot()
         app.tick()
         await pilot.pause()
-        assert text_of(app, "#news").splitlines()[1][:60] == newest, "the last picture stays, its ages where they were"
+        assert text_of(app, "#news").splitlines()[:2] == before, "the last picture stays, its bars where they were"
         assert app.query_one("#news").styles.text_opacity < 1
 
 
 @drive
-async def test_a_long_diagnosis_keeps_its_rows_and_the_farm_news_gets_what_is_left():
-    """Where it breaks comes first. Twelve broken columns in a short window leave the news no
-    row, and nothing is drawn over the diagnosis or the keys."""
-    from model import Record
-    broken = [healthy(f"peer{i}") for i in range(12)]
+async def test_a_long_diagnosis_keeps_its_rows_and_the_lead_agents_get_what_is_left():
+    """Where it breaks comes first. Twelve broken columns in a short window leave the lead
+    agents no row, and nothing is drawn over the diagnosis or the keys."""
+    broken = [healthy(f"peer{i}", bound=True) for i in range(12)]
     for i, peer in enumerate(broken):
         peer.key = peer.address = f"100.64.0.{20 + i}:7789"
-        peer.record = Record(seen_age=3.0, farm_age=200.0, farm_stale=True, agents=1)
-    app = main.GrangeViz(Scripted(today(broken)), live=False)
+        peer.report = Report(seen_age=50.0, counter=7)               # held, and not heard from: it breaks at its report
+    app = main.GrangeViz(Scripted(today(broken, has_mesh=True)), live=False)
     async with app.run_test(size=(150, 36)) as pilot:
         await pilot.pause()
         lines = screen_of(app)
-        assert sum("farm_stale" in line for line in lines) >= 5 and "q Quit" in lines[-1]
-        assert not any(line.startswith(" farm news") for line in lines)
+        assert sum("expires in" in line for line in lines) >= 5 and "q Quit" in lines[-1]
+        assert not any(line.startswith(" lead agents") for line in lines)
 
 
 @drive
 async def test_no_control_character_from_an_agents_name_reaches_the_terminal():
     """From the grange's answer to what the window writes out: a name with a line break takes
     one row, and an escape sequence in a name or a state is not there."""
-    from live import LiveSource
-    from standins import FakeGrange, entry
     grange = FakeGrange("djp3")
     try:
-        grange.set_granges([entry("alice", agents=[("ok", "busy")])])
-        source = LiveSource(port=grange.port, agents_wait=0)
+        grange.set_leads([lead("alice-web", [("ok", "busy")])])
+        source = LiveSource(port=grange.port, agents_wait=0, wall=FakeClock(WALL))
         source.poll_api()
-        grange.set_granges([entry("alice", agents=[("ok", "busy"), ("line one\nline two", "busy"),
-                                                   ("red\x1b]0;owned\x07 name", "id\x1b[31mle")])])
+        grange.set_leads([lead("alice-web", [("ok", "busy"), ("line one\nline two", "busy"),
+                                             ("red\x1b]0;owned\x07 name", "id\x1b[31mle")], statement_serial=2)])
         source.poll_api()
         app = main.GrangeViz(source, live=False)
         async with app.run_test(size=(150, 46)) as pilot:
             await pilot.pause()
             pane = text_of(app, "#news").splitlines()
-            assert len(pane) == 3, "its title, and one row for each of the two that started"
-            assert sum("+ line one line two" in row for row in pane[1:]) == 1
-            assert sum("+ red]0;owned name" in row for row in pane[1:]) == 1
+            assert len(pane) == 4, "its title, the lead agent's row, and one row for each of the two that started"
+            assert "● line one line two" in pane[1] and "red]0;owned name (id[31mle)" in pane[1]
+            assert sum("+ line one line two" in row for row in pane[2:]) == 1
+            assert sum("+ red]0;owned name" in row for row in pane[2:]) == 1
             written = "".join(segment.text for strip in app.screen._compositor.render_strips() for segment in strip)
             assert not any(ch < " " or "\x7f" <= ch <= "\x9f" for ch in written), "nothing but what the app drew"
-            await pilot.press("right")
-            await pilot.pause()
-            written = "".join(segment.text for strip in app.screen._compositor.render_strips() for segment in strip)
-            assert "id[31mle" in written and not any(ch < " " or "\x7f" <= ch <= "\x9f" for ch in written)
     finally:
         grange.close()
 
@@ -363,14 +522,14 @@ async def test_the_top_line_names_the_app_and_no_view():
 @drive
 async def test_the_top_line_does_not_give_the_incarnation():
     """It gave the last six digits of a thirteen-digit number, which told nobody much. The whole
-    number is in the tip on your own record, where it is said what it is."""
+    number is in the tip on your own report, where it is said what it is."""
     app = main.GrangeViz(DemoSource(start=100.0), live=False)
     async with app.run_test(size=(170, 46)) as pilot:
         await pilot.pause()
         head, me = text_of(app, "#head"), app.shown.me
         assert me.incarnation and str(me.incarnation)[-6:] not in head and "inc " not in head
         assert f"group {me.group} · cursor {me.cursor}" in head, "what stood either side of it now meets"
-        tip = stack.tip_for(app.shown, app.columns, "record:me").plain
+        tip = stack.tip_for(app.shown, app.columns, "report:me").plain
         assert str(me.incarnation) in tip and "top line" not in tip
 
 
@@ -394,8 +553,8 @@ async def test_the_header_does_not_say_the_mesh_route_is_missing():
 
 @drive
 async def test_the_header_names_each_route_the_grange_has_not_answered():
-    """An older grange answers neither GET /v1/mesh nor GET /v1/tailnet; one that serves both
-    leaves the header nothing to say."""
+    """A grange that has answered neither GET /v1/mesh nor GET /v1/tailnet; one that answers
+    both leaves the header nothing to say."""
     app = main.GrangeViz(Scripted(today([healthy("alice")], has_tailnet=False)), live=False)
     async with app.run_test(size=(170, 46)) as pilot:
         await pilot.pause()
@@ -408,14 +567,14 @@ async def test_the_header_names_each_route_the_grange_has_not_answered():
 
 @drive
 async def test_a_teammate_going_quiet_does_not_end_the_viewer():
-    """What 0.1.1 died of: a record still held, and not refreshed for 45 s."""
-    alice = healthy("alice")
-    source = Scripted(today([alice]))
+    """What 0.1.1 died of: a grange still held, and not heard from for 45 s."""
+    alice = healthy("alice", bound=True)
+    source = Scripted(today([alice], has_mesh=True))
     app = main.GrangeViz(source, live=False)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
         for seen in (30.0, 44.0, 45.0, 50.0, 59.9):
-            alice.record.seen_age = seen
+            alice.report.seen_age = seen
             app.tick()
             await pilot.pause()
         assert "silent" in text_of(app, "#grid") and app.return_code is None
@@ -451,17 +610,18 @@ async def test_before_the_grange_has_ever_answered_it_waits():
         assert "waiting for the grange on 127.0.0.1:17981" in text_of(app, "#grid")
         assert "is the grange running" in text_of(app, "#head")
         assert text_of(app, "#news") == "" and app.query_one("#news").tooltip is None
+        assert not app.query_one("#agents").display, "no grid yet, so no strip under one"
+        assert not any(line.startswith(" agents") for line in screen_of(app))
 
 
 @drive
-async def test_started_while_the_grange_is_down_the_farm_news_claims_nothing():
+async def test_started_while_the_grange_is_down_the_lead_agents_pane_claims_nothing():
     """The sidecar still lists the tailnet's devices, so there are columns, and one can be
-    picked. Of a board that has never been read the pane says only that it is not known:
-    not that no farm reported a change, nor that the grange holds no record of the one
-    picked. Once the grange answers, it is the news."""
-    from model import Agent
+    picked. Of a board that has never been read the pane says only that it is not known: not
+    that no lead agent is known, nor that no statement has changed. Once the grange answers,
+    it is the lead agents."""
     device = healthy("alice")
-    device.record = None                                           # known to the tailnet, and no more than that
+    device.report = None                                           # known to the tailnet, and no more than that
     source = Scripted(Snapshot(reachable=False, ever_reached=False, unreachable_for=4.0, port=17981,
                                has_tailnet=True, peers=[device]))
     app = main.GrangeViz(source, live=False)
@@ -469,19 +629,24 @@ async def test_started_while_the_grange_is_down_the_farm_news_claims_nothing():
         await pilot.pause()
         assert [c.name for c in app.columns if c.key != "me"] == ["alice"], "the devices are drawn"
         assert "nothing has answered yet" in text_of(app, "#diag")
-        assert text_of(app, "#news") == "farm news  not known: your grange has not answered yet"
-        await pilot.press("right")
+        assert text_of(app, "#news") == "lead agents  not known: your grange has not answered yet"
+        assert " ".join(text_of(app, "#agents").splitlines()[1].split()) == \
+            "agents │ not known: your grange has not answered yet"
+        await pilot.press("right", "down")
         await pilot.pause()
-        assert app.view.sel_key != "me"
-        assert text_of(app, "#news") == "farm news  not known: your grange has not answered yet"
+        assert app.view.sel_key != "me" and app.lead is None
+        assert text_of(app, "#news") == "lead agents  not known: your grange has not answered yet"
         screen = "\n".join(screen_of(app))
-        assert "no record of it" not in screen and "reported a change" not in screen
-        up = today([healthy("alice")])
-        up.farms, up.farm_watched = {"alice": [Agent("pr-7 docs", "busy")]}, 2.0
+        assert "none known" not in screen and "has changed" not in screen and "no report" not in screen
+        up = today([healthy("alice", bound=True)], has_mesh=True)
+        up.leads = [Lead("alice-web", 1, 4, left=200.0, term=300.0, count=1, agents=[Agent("pr-7 docs", "busy")])]
+        up.watched = 2.0
         source.snap = up
         app.tick()
         await pilot.pause()
-        assert text_of(app, "#news").splitlines()[0] == "alice's farm  1 agent now:  ● pr-7 docs"
+        pane = [" ".join(line.split()) for line in text_of(app, "#news").splitlines()]
+        assert pane[0] == "lead agents default · 1 of 1 on the board · ↑ ↓ picks one · enter shows its gossip"
+        assert pane[1] == "▸ ● alice-web ━━━─────── 1 agent ● pr-7 docs"
 
 
 @drive
@@ -508,23 +673,31 @@ def test_the_command_line():
 @drive
 async def test_nothing_another_machine_says_is_an_order_to_the_terminal():
     """Every text of every answer carries one: to fill the clipboard, to clear the screen. Each
-    column is drawn with its detail open, and nothing but words reaches the screen."""
+    column and each lead agent is picked in turn with the raw gossip pane open, and nothing but
+    words reaches the screen. A group's name is how the mesh is asked for, and a grange holds
+    its own to the rule for one at start (R5.39), so that one word is as it would be."""
     answers = Path(__file__).parent / "answers"
     grange = FakeGrange("djp3")
     try:
-        grange.mesh = spoiled(json.loads((answers / "mesh-afternoon.json").read_text()))
+        grange.mesh = spoiled(json.loads((answers / "mesh-1.2-example.json").read_text()))
+        grange.mesh["group"], grange.mesh["groups"] = "default", ["default"]
         grange.tailnet = spoiled(json.loads((answers / "tailnet-with-pings.json").read_text()))
         grange.health = spoiled(grange.health)
-        grange.set_granges([spoiled(entry("alice", agents=[("pr-7 docs", "busy")]))])
-        source = LiveSource(grange.port)
+        grange.set_leads([spoiled(lead("alice-web", [("pr-7 docs", "busy")])), spoiled(lead("bob-docs", 2))])
+        grange.gossip = {}
+        source = LiveSource(grange.port, wall=FakeClock(WALL))
         source.poll_api(), source.poll_tailnet()
         app = main.GrangeViz(source, live=False)
         async with app.run_test(size=(200, 60)) as pilot:
             await pilot.press("enter")
-            assert len(app.columns) > 3
+            assert len(app.columns) > 3 and len(app.shown.leads) >= 2
             for column in app.columns:
-                await pilot.press("right")
+                await pilot.press("right", "down")
+                source.poll_gossip()
+                app.tick()
+                await pilot.pause()
                 drawn = "".join(screen_of(app))
-                assert "diagnosis" in drawn and not re.findall(r"[\x00-\x1f\x7f-\x9f]", drawn), column.name
+                assert "diagnosis" in drawn and "lead agents" in drawn, column.name
+                assert not re.findall(r"[\x00-\x1f\x7f-\x9f]", drawn), column.name
     finally:
         grange.close()

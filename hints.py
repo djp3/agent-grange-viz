@@ -30,14 +30,16 @@ MADE_UP = "made-up data"
 # When the window is too narrow for every hint, these are left out, the first first, by their
 # keys: the demo's own before the ones every window has, and what the wheel does as well
 # before what only a key does. The way out is not named here, so it always stays.
-LEFT_OUT_FIRST = ["+ -", "e", "↑↓", "⇧←→", "t", "space", "enter", "←→"]
+LEFT_OUT_FIRST = ["+ -", "e", "pgup pgdn", "⇧←→", "t", "space", "g", "↑↓", "enter", "←→"]
 
 
-def hints(by_address: bool = False, demo: bool = False, raw: bool = False) -> list:
+def hints(by_address: bool = False, demo: bool = False, raw: bool = False, groups: bool = False) -> list:
     """The keys that do something now, each with what it does, in the order they are drawn.
-    `t` says the order it would change to. The demo has three keys more, and the raw gossip
-    pane one while it is open (`raw`): the keys that scroll it."""
-    out = [("←→", "Column"), ("⇧←→", "Scroll"), ("enter", "Gossip")] + ([("↑↓", "Scroll it")] if raw else []) + \
+    `t` says the order it would change to. The demo has three keys more, the raw gossip pane
+    one while it is open (`raw`): the keys that scroll it, and a grange that carries more
+    than one group (`groups`) the key that steps to the next."""
+    out = [("←→", "Column"), ("⇧←→", "Scroll"), ("↑↓", "Lead agent"), ("enter", "Gossip")] + \
+          ([("pgup pgdn", "Scroll it")] if raw else []) + ([("g", "Group")] if groups else []) + \
           [("t", "By role" if by_address else "By address")]
     if demo:
         out += [("space", "Pause"), ("e", "Next moment"), ("+ -", "Speed")]
@@ -73,11 +75,11 @@ def notes(demo: bool = False) -> list:
     return [f"{LEGEND} · {MADE_UP}", MADE_UP] if demo else [LEGEND]
 
 
-def foot(by_address: bool, demo: bool, width: int, raw: bool = False) -> Text:
+def foot(by_address: bool, demo: bool, width: int, raw: bool = False, groups: bool = False) -> Text:
     """The whole bar as it fits in `width` cells: every hint from the left and the fullest
     note that fits, pushed to the far end; or, when not even the hints all fit, the hints
     that do."""
-    every = hints(by_address, demo, raw)
+    every = hints(by_address, demo, raw, groups)
     line = hint_text(every)
     if line.cell_len > width:
         return fit_hints(every, LEFT_OUT_FIRST, width)
