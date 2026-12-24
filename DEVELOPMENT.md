@@ -12,22 +12,23 @@ Python's standard library.
 | path | what |
 |------|------|
 | `main.py` | the Textual app: the window, its keys, the top line, the terminal's title, the command line, the log |
-| `model.py` | the contract between sources and views: a `Snapshot` of this Mac's grange, its sidecar and every peer. `None` means "not known", and every time is an age in seconds |
+| `model.py` | the contract between sources and views: a `Snapshot` of this Mac's grange, its sidecar, every peer and every lead agent of one group. `None` means "not known", and every time is a number of seconds: an age, or how long is left |
 | `stack.py` | the Stack: where each column breaks, what it says about it, the grid, the diagnosis and every tooltip, as functions of a `Snapshot` |
 | `panels.py` | the liveness and tailnet panels above the grid |
-| `news.py` | the farm news under the diagnosis: what the farms reported, drawn from a `Snapshot` |
-| `raw.py` | the raw gossip pane beside them: one grange's gossip message as JSON, and whom to ask about for a column |
-| `farms.py` | how a source works that news out: one whole board from `GET /v1/agents` compared with the next |
+| `agentrow.py` | the agents' strip under the grid: a cell for every lead agent, with how many agents it lists and what state they are in, and its tooltips |
+| `news.py` | the lead agents under the diagnosis: how each one's statement stands and what the statements said, drawn from a `Snapshot` |
+| `raw.py` | the raw gossip pane beside them: one lead agent's gossip message as JSON, and whom to ask about |
+| `board.py` | how a source works out what the statements said: one whole board from `GET /v1/agents` compared with the next |
 | `hints.py` | the bar at the foot of the window: the keys, drawn as agent-farm's footer and agent-frolic's hints are, fitted to the window's width |
 | `live.py` | the live source: reads the grange on threads of its own, the sidecar through it, and works every age out as of now |
-| `grangeapi.py` | the grange's local API, which is all the viewer reads: `GET /health`, `/version`, `/v1/agents`, `/v1/mesh`, `/v1/mesh/gossip`, `/v1/tailnet`, and `POST /v1/tailnet/ping` |
+| `grangeapi.py` | the grange's local API as agent-grange 1.2.0 serves it, which is all the viewer reads: `GET /health`, `/version`, `/v1/agents`, `/v1/mesh`, `/v1/mesh/gossip`, `/v1/tailnet`, and `POST /v1/tailnet/ping` |
 | `demo.py`, `demosim.py` | the demo source, and the simulation of a made-up team behind it |
 | `rows.py` | the parts of the window, which draw again only the rows that changed |
 | `theme.py`, `fmt.py` | the colors, and how numbers are written |
 | `settings.py` | persisted settings; a new setting is a dataclass field with a default |
 | `apppaths.py` | where the log and the settings live: next to the code from a checkout, where the platform says in the packaged app |
 | `desktop.py`, `mac_desktop.py`, `linux_desktop.py` | what differs from one system to another, behind one interface ([Platforms](#platforms)) |
-| `docs/` | `openapi.yaml`, the specification of the grange's routes, the three the viewer reads the mesh and the tailnet from among them; `data-sources.md`, the survey that came before them; `screenshot.png`, for the README |
+| `docs/` | `openapi.yaml`, the specification of the grange's routes, the four the viewer reads the mesh and the tailnet from among them; `data-sources.md`, the survey that came before them; `screenshot.png`, for the README |
 | `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentGrangeViz`, `Info.plist`) |
 | `linux/` | Linux's window (`host.py`), its command and its menu entry |
 | `resources/` | the icon's drawings and the pictures made from them, for both apps |
@@ -35,7 +36,7 @@ Python's standard library.
 | `.github/workflows/` | `macos-ci.yml` and `linux-ci.yml`, on every pull request; `linux-package.yml`, for a release |
 | `scripts/` | `build_app.sh`, `build_deb.sh`, `check_python.sh`, `sign_app.sh`, `release.sh`, `attach_deb.sh`, `sparkle_tools.sh`, `check_sparkle_key.sh`, `sparkle_public_key.sh`, `check_appcast.py`, `locked_venv.sh`, `check_min_macos.py`, `render_icon.sh`, `make_icon.sh` |
 | `release-notes/` | one file per release, written for people who use the app |
-| `tests/` | plain pytest; `standins.py` holds a stand-in grange, and `answers/` what a real grange's handler served for the three routes |
+| `tests/` | plain pytest; `standins.py` holds a stand-in grange, and `answers/` what granges answered for the sidecar's routes, with the requirements' examples for the mesh and the gossip message |
 | `VERSION` | the single source of the version number |
 
 ## Running from source

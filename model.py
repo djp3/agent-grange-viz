@@ -5,19 +5,27 @@ What the viewer draws: one Snapshot of the communication plane, as this Mac's gr
 and its Tailscale sidecar, which the grange relays. Sources build Snapshots (live.py from the
 grange's local API, demo.py from a simulation); the views read Snapshots and nothing else.
 
+It is the picture of a grange of agent-grange 1.2.0, which speaks `proto` 3. A grange says of
+itself only that it is there: when it started, and how many heartbeats on it is. Who the
+agents are is said by lead agents: each signs the list of its agents as a statement, with the
+time it expires, and puts it to any grange of its group. A grange may carry several groups,
+each a mesh of its own, and a Snapshot is of one of them.
+
 Two rules hold everywhere:
 
-  • None means "not known from the sources at hand", never "zero" or "no". GET /health,
-    /v1/agents and /version say nothing per peer about gossip, and neither rev nor counter;
-    those come from GET /v1/mesh, and everything of the sidecar's from GET /v1/tailnet
-    (docs/openapi.yaml). Where a grange has not answered one of them the views draw None as
-    "not known" rather than guessing.
-  • Every time is an age in seconds, already worked out by the source at the moment the
-    Snapshot was built. Nothing here is a timestamp, so nothing depends on anybody's clock.
+  • None means "not known from the sources at hand", never "zero" or "no". What a grange
+    knows of each other grange comes from GET /v1/mesh, the agents by name from GET
+    /v1/agents, and everything of the sidecar's from GET /v1/tailnet (docs/openapi.yaml).
+    Where a grange has not answered one of them the views draw None as "not known" rather
+    than guessing.
+  • Every time is a number of seconds, already worked out by the source at the moment the
+    Snapshot was built: an age, or how long is left. Nothing here is a timestamp. One of them
+    does rest on a clock: a statement expires at a time its lead agent signed, and how long it
+    has left is that time held against this Mac's clock, as the grange beside it holds it
+    (R4.20).
 
-Who the agents are is here for one thing, the farm news under the diagnosis: each grange's
-agents by name and state (GET /v1/agents serves them), and what changed from one answer to
-the next. The Stack itself still needs only how many there are.
+Who the agents are is here for the lead agents under the diagnosis: each lead agent's agents
+by name and state (GET /v1/agents serves them), and what changed from one answer to the next.
 
 A source is anything with:
 
@@ -31,9 +39,9 @@ from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
 # The grange's defaults (agent-grange content/grange/config.py); the views measure against them.
-EXPIRE_S = 60.0                  # R6.4: a record not refreshed for this long is dropped
-FARM_STALE_S = 60.0              # R6.3: a farm silent for this long is flagged farm_stale
-FORGET_S = 600.0                 # R6.6: how long a dropped record is remembered
+PROTO = 3                        # the protocol version this viewer reads: agent-grange 1.2.0
+EXPIRE_S = 60.0                  # R6.4: a grange not heard from for this long is taken off the group's list
+FORGET_S = 600.0                 # R6.6: how long a grange taken off the list is remembered
 REKEY_S = 120.0                  # WireGuard re-keys a session this old when it next sends
 DEFAULT_PORT = 7788              # GRANGE_PORT: the grange's local API on 127.0.0.1
 GOSSIP_PORT = 7789               # GRANGE_GOSSIP_PORT, on the tailnet only
@@ -44,24 +52,21 @@ SIDECAR_STATES = ("ok", "no-control", "no-socket", "logged-out", "unknown")
 
 
 @dataclass
-class Record:
-    """One grange's record as the local grange holds it (GET /v1/agents)."""
-    seen_age: float                      # since its liveness was last refreshed (R5.9)
-    farm_age: Optional[float]            # since that grange's farm last pushed; None: never
-    farm_stale: bool                     # the origin's own flag (R6.3)
-    agents: int                          # how many agents it reports; who they are: Snapshot.farms
-    rev: Optional[int] = None            # content version            (/v1/mesh)
-    counter: Optional[int] = None        # liveness version           (/v1/mesh)
-    incarnation: Optional[int] = None    # chosen at that grange's start (/v1/mesh)
-    held_for: Optional[float] = None     # how long this record has been on the board here
+class Report:
+    """What the local grange holds of another grange: that grange's entry in the group's list
+    of granges (GET /v1/mesh, a peer's `entry`). It is all a grange says of itself (4.2)."""
+    seen_age: float                      # since a newer entry for it was last taken (R5.23)
+    counter: Optional[int] = None        # its liveness version: one more at every heartbeat
+    incarnation: Optional[int] = None    # chosen at that grange's start
+    held_for: Optional[float] = None     # how long it has been held here without a break
 
 
 @dataclass
 class Gone:
-    """A record that was held and no longer is."""
-    kind: str                            # expired · left · gone (today's API cannot tell which)
+    """A grange whose entry was held and no longer is."""
+    kind: str                            # expired · left (R5.24)
     age: float                           # how long ago it went
-    forget_left: Optional[float] = None  # how much longer the forget map remembers it (/v1/mesh)
+    forget_left: Optional[float] = None  # how much longer the forget map remembers it
 
 
 @dataclass
@@ -83,7 +88,7 @@ class Tailnet:
 
 @dataclass
 class Gossip:
-    """The local grange's own dealings with one address (/v1/mesh only)."""
+    """The local grange's own dealings with one address, about the group shown (/v1/mesh)."""
     role: str                            # one of ROLES
     failed: bool = False                 # the R6.20 mark
     last_ok_age: Optional[float] = None
@@ -117,9 +122,12 @@ class Peer:
     address: str = ""                    # tailnet ip:port, when known
     hostname: str = ""                   # the sidecar's hostname, grange-<id>
     bound: Optional[bool] = None         # an exchange has named who answers there (R6.19); None: unknown
+    carries: Optional[bool] = None       # whether the grange there carries the group shown: True once an
+                                         # exchange about it went well, False once it has said it does not
+                                         # (R5.39); None until either
     tailnet: Optional[Tailnet] = None    # None: no sidecar data at all
     gossip: Optional[Gossip] = None      # None: not known (it comes from /v1/mesh)
-    record: Optional[Record] = None      # None: no record held (see gone)
+    report: Optional[Report] = None      # None: no entry held for it (see gone)
     gone: Optional[Gone] = None
     back_kind: str = ""                  # restart · readmit · join, when that happened lately
     back_age: Optional[float] = None
@@ -142,21 +150,21 @@ class Sidecar:
 
 @dataclass
 class Me:
-    """This Mac's grange (GET /health, /version, and its own entry in /v1/agents)."""
+    """This Mac's grange (GET /health, /version, /v1/agents and /v1/mesh)."""
     gid: str = ""
     address: str = ""                    # tailnet ip:gossip port, when known
-    group: str = ""                      # GRANGE_GROUP, when known
+    group: str = ""                      # the group this Snapshot is of, when known
+    groups: tuple = ()                   # every group this grange carries, by name, as its board lists them
     incarnation: int = 0
     cursor: int = 0
-    rev: Optional[int] = None            # /v1/mesh
     proto: Optional[int] = None          # the protocol version this grange speaks (/v1/mesh)
     counter: Optional[int] = None        # /v1/mesh
-    farm_age: Optional[float] = None     # since this Mac's farm last pushed; None: never
-    farm_stale: bool = False
-    agents: int = 0
-    farm_pushes: Optional[int] = None    # /v1/mesh
+    statements_put: Optional[int] = None      # statements taken on its local API since it started, for
+                                              # any group (/v1/mesh)
+    last_put_age: Optional[float] = None      # since the last of them; None: none yet, or not known
     last_gossip_age: Optional[float] = None   # last good exchange, either direction; None: never
-    rejected: dict = field(default_factory=dict)   # proto · group · identity · overflow -> count
+    rejected: dict = field(default_factory=dict)   # proto · group · superuser · identity · key · statement ·
+                                                   # overflow -> count
     sent: Optional[dict] = None          # push · repair · probe -> count (/v1/mesh)
     peers_discovered: Optional[int] = None
     peers_live: Optional[int] = None
@@ -186,33 +194,56 @@ class Event:
 
 @dataclass(frozen=True)
 class Agent:
-    """One agent as its farm reports it (GET /v1/agents). Both words were typed on another
+    """One agent as its lead agent lists it (GET /v1/agents). Its words were typed on another
     Mac: a source hands them on as one line each, with no control character (fmt.one_line)."""
-    name: str
+    name: str                            # `agent_name`
     state: str                           # agent-farm's words are busy · waiting · idle; a grange
                                          # passes any word on as it came (R4.1)
+    account: str = ""                    # `github_account`: whose session its lead agent says it is
 
 
 @dataclass
-class FarmChange:
-    """One thing a grange's farm reported, as it reached this grange. A source works these out
-    by comparing one answer of GET /v1/agents with the next (farms.py)."""
+class Lead:
+    """One lead agent of the group shown, as the local grange knows it: the key it remembers
+    for it (GET /v1/mesh, `lead_agents`), and the statement it holds of it, with its agents by
+    name (GET /v1/agents). A lead agent with a key and no statement is on no board (R5.33)."""
+    name: str                            # the lead agent id
+    key_serial: Optional[int] = None     # of the key entry remembered for it; None: not known
+    statement_serial: Optional[int] = None    # of the newest statement taken under that key; 0: none yet
+    left: Optional[float] = None         # until the statement held expires (R4.20); None: none is held
+    term: Optional[float] = None         # how long that statement had left when it was first seen here: what
+                                         # `left` is measured against. None: none is held
+    count: Optional[int] = None          # how many agents that statement lists; None: none is held
+    agents: Optional[list] = None        # [Agent], who they are; None: none is held, or the board has not
+                                         # answered for them
+
+    @property
+    def held(self) -> bool:
+        """This grange holds a statement of it: it is on the board."""
+        return self.left is not None or self.count is not None or self.agents is not None
+
+
+@dataclass
+class Change:
+    """One thing a lead agent's statements said, as it reached this grange. A source works
+    these out by comparing one answer of GET /v1/agents with the next (board.py)."""
     age: float                           # seconds ago it was seen here
-    grange: str                          # whose farm
+    lead: str                            # which lead agent
     kind: str                            # started · ended · state · on · off
     name: str = ""                       # started, ended, state: the agent
     before: str = ""                     # ended, state: the state it was in
     after: str = ""                      # started, state: the state it is in
-    agents: int = 0                      # on, off: how many agents came or went with the grange
-    note: str = ""                       # on, off: why, when the source can tell (expired, left…)
+    agents: int = 0                      # on, off: how many agents came or went with the lead agent
+    note: str = ""                       # on, off: why, when the source can tell (its statement expired…)
 
 
 @dataclass
 class Raw:
-    """What the grange holds of one grange, as one gossip message (GET /v1/mesh/gossip): the
-    header it puts on every message, its whole digest, and that grange's record. It is asked
-    for only while the pane that shows it is open, and only for the column selected there."""
-    gid: str = ""                        # whose it is
+    """What the grange holds of one lead agent, as one gossip message (GET /v1/mesh/gossip):
+    what it puts on every message of the group, its whole list of granges and its whole digest
+    of lead agents, and that lead agent's key entry and statement. It is asked for only while
+    the pane that shows it is open, and only for the lead agent selected there."""
+    lead: str = ""                       # whose it is
     state: str = "asking"                # asking: no answer yet · ok: `text` is the message ·
                                          # no-route: the grange has not answered the route (404) ·
                                          # refused: it would not answer for this id; `note` says how
@@ -228,16 +259,16 @@ class Snapshot:
     peers: list = field(default_factory=list)        # [Peer], in no particular order
     events: list = field(default_factory=list)       # [Event], oldest first, the last five minutes
     strangers: list = field(default_factory=list)    # [Event]: refusals of sources that are no peer
-    farms: dict = field(default_factory=dict)        # grange id -> [Agent], for every grange on the
-                                                     # board, this Mac's included; None for one whose
-                                                     # farm has not reported since its grange started
-    farm_news: list = field(default_factory=list)    # [FarmChange], oldest first
-    farm_watched: Optional[float] = None             # how long answers have been compared; None: not yet
-    raw: Optional[Raw] = None            # the gossip message for the grange the source was told to watch
+    leads: list = field(default_factory=list)        # [Lead], by id: every lead agent of the group
+                                                     # shown that this grange remembers a key for or
+                                                     # holds a statement of
+    news: list = field(default_factory=list)         # [Change], oldest first, of that group
+    watched: Optional[float] = None                  # how long answers have been compared; None: not yet
+    raw: Optional[Raw] = None            # the gossip message for the lead agent the source was told to watch
     reachable: bool = True               # the grange answered on its local API
     unreachable_for: Optional[float] = None   # how long nothing has answered
     ever_reached: bool = True            # False until the first answer: "not started" reads differently
-    has_mesh: bool = False               # GET /v1/mesh answered: gossip, bindings, rev and counter are real
+    has_mesh: bool = False               # GET /v1/mesh answered: gossip, bindings and reports are real
     has_tailnet: bool = False            # GET /v1/tailnet answered: the sidecar and the devices are real
     demo: bool = False                   # every name and number is made up
     port: int = DEFAULT_PORT
@@ -256,5 +287,8 @@ class Source(Protocol):
     def start(self) -> None: ...
     def stop(self) -> None: ...
     def snapshot(self) -> Snapshot: ...
-    def watch(self, gid: Optional[str]) -> None:
-        """Whose gossip message `Snapshot.raw` is to be, by grange id; None for nobody's."""
+    def watch(self, lead: Optional[str]) -> None:
+        """Whose gossip message `Snapshot.raw` is to be, by lead agent id; None for nobody's."""
+
+    def choose(self, group: Optional[str]) -> None:
+        """Which of the grange's groups the Snapshots are to be of; None for its first."""

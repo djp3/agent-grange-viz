@@ -1,0 +1,165 @@
+{
+ "grange": "djp3",
+ "address": "100.64.0.5:7789",
+ "proto": 3,
+ "group": "default",
+ "groups": [
+  "default"
+ ],
+ "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
+ "incarnation": 1763323200123,
+ "counter": 418,
+ "cursor": 381,
+ "uptime_s": 4063.5,
+ "image": {
+  "commit": "4f1c9a2",
+  "tag": "agent-grange-latest",
+  "tag_commit": "4f1c9a2",
+  "verdict": "fresh"
+ },
+ "freshness": {
+  "last_polled": "2026-12-03T22:19:41+00:00",
+  "last_summary": "tag 'agent-grange-latest' points at 4f1c9a2, same as this image",
+  "recheck_seconds": 30.0,
+  "polls": 135,
+  "consecutive_unchanged_polls": 134
+ },
+ "local_api": {
+  "long_polls": 1,
+  "statements_put": 147,
+  "last_put_age_s": 7.2
+ },
+ "lead_agents": [
+  {
+   "lead_agent": "alice-web",
+   "key_serial": 1,
+   "statement_serial": 12,
+   "expires_at": 1798034700000,
+   "agents": 2
+  },
+  {
+   "lead_agent": "bob-docs",
+   "key_serial": 2,
+   "statement_serial": 40,
+   "expires_at": null,
+   "agents": null
+  }
+ ],
+ "gossip": {
+  "sent": {
+   "push": 1630,
+   "repair": 1359,
+   "probe": 2
+  },
+  "outstanding": 0,
+  "neighbours": [
+   "100.64.0.6:7789",
+   "100.64.0.2:7789",
+   "100.64.0.8:7789",
+   "100.64.0.11:7789",
+   "100.64.0.12:7789"
+  ],
+  "discovered": 11,
+  "live": 10,
+  "last_ok_age_s": 0.3,
+  "discovery_age_s": 12.0,
+  "resumes": 0,
+  "corrections": 0
+ },
+ "duplicate_id": false,
+ "duplicate_source": null,
+ "peers": [
+  {
+   "address": "100.64.0.6:7789",
+   "id": "alice",
+   "hostname": "grange-alice",
+   "hint": true,
+   "failed": false,
+   "carries": true,
+   "role": "successor",
+   "last_ok_age_s": 0.8,
+   "last_status": 204,
+   "fails": 0,
+   "last_fail_age_s": null,
+   "last_fail_status": null,
+   "last_error": "",
+   "sent": {
+    "push": 96,
+    "repair": 1,
+    "probe": 0
+   },
+   "recv": {
+    "push": 88,
+    "repair": 204
+   },
+   "bytes_out": 181460,
+   "bytes_in": 183020,
+   "lag": 0,
+   "entry": {
+    "incarnation": 1763322000047,
+    "counter": 535,
+    "seen_age_s": 0.8,
+    "held_for_s": 4061.9,
+    "admitted": "first"
+   }
+  },
+  {
+   "address": "100.64.0.9:7789",
+   "id": "frank",
+   "hostname": "grange-frank",
+   "hint": false,
+   "failed": true,
+   "carries": true,
+   "role": "outside",
+   "last_ok_age_s": 96.4,
+   "last_status": null,
+   "fails": 3,
+   "last_fail_age_s": 11.0,
+   "last_fail_status": null,
+   "last_error": "timeout",
+   "sent": {
+    "push": 0,
+    "repair": 13,
+    "probe": 2
+   },
+   "recv": {
+    "push": 0,
+    "repair": 198
+   },
+   "bytes_out": 60214,
+   "bytes_in": 61877,
+   "lag": 0,
+   "entry": null
+  }
+ ],
+ "forgotten": [
+  {
+   "id": "frank",
+   "why": "expired",
+   "removed_age_s": 30.2,
+   "forget_left_s": 569.8,
+   "incarnation": 1763322960091,
+   "counter": 423
+  }
+ ],
+ "rejected": {
+  "proto": 0,
+  "group": 0,
+  "superuser": 0,
+  "identity": 1,
+  "key": 0,
+  "statement": 0,
+  "overflow": 0
+ },
+ "refusals": [
+  {
+   "source": "100.64.0.40",
+   "address": null,
+   "kind": "identity",
+   "status": 403,
+   "count": 1,
+   "last_age_s": 815.0,
+   "note": "source device does not carry the grange tag"
+  }
+ ]
+}

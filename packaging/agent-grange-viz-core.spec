@@ -21,8 +21,8 @@ for pkg in ("textual", "rich"):
 # The app's own modules lie flat beside main.py. PyInstaller finds the ones main.py imports,
 # wherever the import is written; naming every module that is there as well means one that
 # is only ever reached by its name in a string (a source chosen at run time) is not left out.
-OURS = ("apppaths", "settings", "model", "theme", "fmt", "stack", "panels", "news", "raw", "farms", "hints", "rows",
-        "grangeapi", "live", "demo", "demosim", "desktop", "mac_desktop", "linux_desktop")
+OURS = ("apppaths", "settings", "model", "theme", "fmt", "stack", "panels", "agentrow", "news", "raw", "board", "hints",
+        "rows", "grangeapi", "live", "demo", "demosim", "desktop", "mac_desktop", "linux_desktop")
 hiddenimports += [name for name in OURS if os.path.exists(os.path.join(ROOT, name + ".py"))]
 
 a = Analysis(

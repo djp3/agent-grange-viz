@@ -3,8 +3,8 @@
 **See whether your team's granges are talking to each other, and where it breaks when one is not.**
 
 Aaah!  A teammate's agents fell off your board an hour ago. Is their laptop shut? Is their
-grange running an old image? Did their farm stop reporting, or is it your own sidecar that lost
-the network? The board cannot say: it only shows who is missing. agent-grange-viz is a desktop
+grange running an old image? Did their lead agent stop signing, or is it your own sidecar that
+lost the network? The board cannot say: it only shows who is missing. agent-grange-viz is a desktop
 viewer for macOS and Linux that watches the plane the status travels on, one column for every
 teammate's grange and one row for every layer between you and them, so the first thing that
 fails is the first red mark you read. (A grange is the hall a farming community meets in.)
@@ -23,18 +23,21 @@ source
 ### Where it breaks is where the column turns red
 
 Every grange your sidecar can find gets a column, and every layer of the plane a row:
-headscale, the tailnet path, gossip, the record your grange holds, their farm. A column is
+headscale, the tailnet path, gossip, the report your grange holds of theirs. A column is
 green down to the first layer that fails. That cell is marked ✗, everything beneath it greys
 out as its consequence, and one word under the column names it: `timeout`, `refused`, `503`,
-`silent`, `expired`, `no farm`. [The verdicts](#the-verdicts) lists them all.
+`silent`, `expired`. [The verdicts](#the-verdicts) lists them all.
 
-### A closed lid, an old image and a silent farm look different
+### A closed lid, an old image and a lead agent that stopped look different
 
-They break at different heights. A shut laptop: headscale still says online, and every
-exchange times out. A build on another group: the tailnet is fine, and gossip is refused with
-409. An image behind the tag: 503 on everything. A farm that stopped: the grange is alive and
-flags its own farm stale. Below the grid the diagnosis says each one in plain words, with the
-evidence, the requirement it comes from, and whose move it is.
+They show in different places. A shut laptop: headscale still says online, and every exchange
+times out. A grange on another version of the protocol: the tailnet is fine, and gossip is
+refused with 409. An image behind the tag: 503 on everything. A grange that carries another
+group breaks nothing, and its column says `other group` in grey. A lead agent that stopped
+breaks no column either, since its grange is as alive as before: in the strip under the grid
+its mark turns amber, then its statement runs out and its agents leave the board. Below the
+grid the diagnosis says each break in plain words, with the evidence, the requirement it comes
+from, and whose move it is.
 
 ### Your own side, too
 
@@ -47,7 +50,7 @@ before, and gives the fix, `make update`.
 
 ### How many granges you reach, without opening the window
 
-The title bar carries one 📡 for each teammate's grange whose record yours holds, up to ten.
+The title bar carries one 📡 for each teammate's grange whose report yours holds, up to ten.
 The Dock, Mission Control and the window switcher show it too.
 
 ### Every cell explains itself
@@ -55,22 +58,31 @@ The Dock, Mission Control and the window switcher show it too.
 Hover any cell: its mark and what the mark says, then the exact numbers. Hover a row's name
 for the key to that row.
 
-### What the farms are saying, as it arrives
+### How many agents, and what they are doing
 
-Under the diagnosis is the farm news: what each grange's farm reported, newest first, with how
-long ago it reached your grange. An agent started or ended, one began waiting for its human,
-went busy or went idle, a teammate's grange came onto the board or went off it and took its
-agents along. Pick a teammate's column and it becomes that grange's agents by name, and its
-own changes.
+Under the grid is a strip with a cell for every lead agent: how many agents it lists, and how
+many of them are waiting for their human, busy or idle. The first cell counts them all. A lead
+agent is the program on a teammate's computer that signs the list of its agents and hands it
+to a grange. No grange says which computer an agent runs on, so these cells are lead agents,
+and do not stand under the columns.
+
+### Who speaks for the agents, and what they said
+
+Under the diagnosis are the lead agents, one to a row: how much of its statement's time is
+used, how many agents it lists and who they are, those waiting first. Under them is what the
+statements said as they reached your grange, newest first: an agent started or ended, one
+began waiting for its human, went busy or went idle, a lead agent came onto the board or went
+off it and took its agents along. Pick a lead agent (↑ ↓) and enter shows what your grange
+holds of it, as the gossip message it would send.
 
 ### It only reads
 
-It never pushes anything to the grange, and it asks nothing of Docker: the grange's local
+It never puts anything to the grange, and it asks nothing of Docker: the grange's local
 port is all it reads. The one thing it asks the grange to do is ping a teammate's sidecar, so
 that the round trips on the screen are fresh. Watching your own
 agents is still [agent-farm](https://github.com/djp3/agent-farm)'s job, and which pull request
 each one is on is [agent-frolic](https://github.com/djp3/agent-frolic)'s: this app shows the
-plane between them, and in the farm news what travelled over it.
+plane between them, and under the lead agents what travelled over it.
 
 ## Install
 
@@ -87,8 +99,8 @@ with its notes. **agent-grange-viz ▸ Check for Updates…** checks now. (Versi
 once.)
 
 You need macOS 27 (Golden Gate) or later on Apple silicon. To watch something real you also
-need a grange running on this Mac ([agent-grange](https://github.com/djp3/agent-grange):
-`cd docker && make up`). Without one the app says so, and **Viewer ▸ Show the Demo** (⌘D)
+need a grange running on this Mac ([agent-grange](https://github.com/djp3/agent-grange) 1.2.0
+or later: `cd docker && make up`). Without one the app says so, and **Viewer ▸ Show the Demo** (⌘D)
 shows a made-up team instead.
 
 **On macOS 26 (Tahoe) or earlier?** The app carries its own copy of Python, and that copy is
@@ -125,12 +137,14 @@ On another Linux, run the viewer from source in a terminal, as above for an earl
 Under the title bar, from top to bottom:
 
 - **The top line**: this Mac's grange (its id, tailnet address, group and cursor), and how
-  many granges were found and how many are live. When the grange cannot be
+  many granges were found and how many are live. A grange that carries more than one group
+  says which of them is shown, and `g` steps to the next. When the grange cannot be
   reached, or is not running, this line says that instead.
-- **Two panels.** On the left, **liveness**: every record's seen age as a dot on an axis from
-  0 to 60 seconds, the expiry wall at its end, with the slow ones named, what has no record
-  and why, what expired, left, restarted or joined in the last five minutes, and the oldest
-  farm age. On the right, **tailnet**: how many peers are reached directly and how many are
+- **Two panels.** On the left, **liveness**: how long ago each grange was last heard from, as
+  a dot on an axis from 0 to 60 seconds, the expiry wall at its end, with the slow ones named,
+  what has no report and why, what expired, left, restarted or joined in the last five
+  minutes, and how many lead agents are on the board, with the statement that expires next.
+  On the right, **tailnet**: how many peers are reached directly and how many are
   relayed (through a DERP server, or through another device), by count and by bytes, the home
   relay, round trips on a log scale
   with the slowest named, recent path changes, and tailscaled's own health.
@@ -139,25 +153,29 @@ Under the title bar, from top to bottom:
   others follow in that order: the ring successor, the neighbours, the repair pool, and the
   addresses outside the live set. The rows are below.
 - **The verdict**: one word under each column.
+- **The agents**, in a strip under the verdicts: a cell for every lead agent, with how many
+  agents it lists and what state they are in. [Below](#the-agents).
 - **The diagnosis**: every column that breaks or degrades, in plain words. Something only
   you can fix is yellow. Sources that are no teammate at all (a device without the grange's
   tag, refused by the identity check) are listed here too.
-- **The farm news**, in the rows left under the diagnosis: what each grange's farm reported,
-  newest first. [Below](#the-farm-news).
-- **The raw gossip pane**, which enter opens beside the diagnosis and the farm news: what your
-  grange holds of the selected column's grange, as the gossip message it would send, in JSON.
-  First the header it puts on every message, then its digest (one entry for each grange it
-  holds a record for, the selected one's lit), then that grange's record with its agents. It
+- **The lead agents**, in the rows left under the diagnosis: each one's statement and its
+  agents by name, and then what the statements said, newest first.
+  [Below](#the-lead-agents).
+- **The raw gossip pane**, which enter opens beside the diagnosis and the lead agents: what
+  your grange holds of the lead agent picked, as the gossip message it would send, in JSON.
+  First what it puts on every message of the group, then its list of granges (the selected
+  column's lit) and its digest of lead agents (the picked one's lit), then that lead agent's
+  key entry and its statement with its agents. It
   is the grange's answer, not something the app worked out, so it can be held against what the
   rows above say. A key or a signature is shown by its two ends, with its length.
 - **The bar at the foot**: the [keys](#keys), each one lit beside what it does, and at the
   far end what a column's three marks mean.
 
 The title bar reads 🐓 agent-grange-viz and its version, then one 📡 for each teammate's
-grange that is bound and whose record yours still holds, up to ten, so the Dock, Mission
+grange that is bound and whose report yours still holds, up to ten, so the Dock, Mission
 Control and the window switcher show how many granges yours reaches. A grange is bound once
-an exchange has named who answers at its address. Only `GET /v1/mesh` says that, so where the
-grange has not answered it a record held is enough. A teammate whose record has expired or
+an exchange has named who answers at its address. Only `GET /v1/mesh` says either, so where
+the grange has not answered it there are none. A teammate whose report has expired or
 left has no dish, a teammate on two devices has one, and there are none while nothing answers
 on the grange's port or its image is out of date.
 
@@ -167,9 +185,8 @@ on the grange's port or its image is out of date.
 |-----|------------|-------------|
 | **headscale** | a mark before each name: ● online, ○ offline, as headscale tells your sidecar; ★ is you | |
 | **tailnet** | the path and its round trip in whole ms: ● direct, ○ through DERP, ✗ no path | seconds since the last WireGuard handshake (`>999s` past that) |
-| **gossip** | ● how long since the last good exchange; ✗ why the last one failed (`409` another group or protocol, `503` image out of date, `403` not a tagged grange, `t/o` no answer) and how long ago; ○ never tried | exchanges sent ↑ and received ↓ |
-| **record** | the seen age as a bar filling toward the 60 second expiry | `r` rev and `c` counter, or ↻ after a restart |
-| **farm** | their farm's age as a bar filling toward the 60 seconds at which it is called stale | how many agents it reports |
+| **gossip** | ● how long since the last good exchange; ✗ why the last one failed (`409` another version of the protocol, or another super user for the group, `503` image out of date, `403` not a tagged grange, `t/o` no answer) and how long ago; ○ never tried; `· other group` where its grange does not carry the group shown, which is no fault | exchanges sent ↑ and received ↓ |
+| **report** | how long since the grange was last heard from, as a bar filling toward the 60 second expiry | its counter, or ↻ when it came back in the last minute |
 
 In your own column the tailnet cell is your sidecar's state: ★ ok, ◐ it cannot reach
 headscale, ✗ the grange cannot reach its socket, or it is logged out. While your sidecar
@@ -177,35 +194,59 @@ cannot answer, every other tailnet cell is last known, and greys out to say so.
 
 A cell that reads `· not known` is one nothing can vouch for: its tip says why.
 
-### The farm news
+### The agents
 
-Each line is one thing a farm reported, with how long ago it reached your grange, whose farm
-it was (`you` for your own), a mark, the agent, and what happened:
+A lead agent signs the list of its agents as a statement and puts it to a grange, and the
+granges of its group pass it on. The strip has a cell for every lead agent of the group
+shown, by id:
+
+| line | what it says |
+|------|--------------|
+| first | a mark for how its statement stands, and its id: ● fresh, ◐ not signed again when it should have been, ○ none held |
+| second | how many agents its statement lists |
+| third | how many of them are in each state: ◐ waiting for their human, ● busy, ○ idle, and `·` for any other word a statement used |
+
+With more than one lead agent the first cell is `all`: every agent on the board, counted the
+same way. The cell of the lead agent picked (↑ ↓) is lit. More lead agents than the window is
+wide scroll beside `all`, and the wheel over the strip scrolls them without picking another.
+Agents are counted here and not named: their names are under the lead agents.
+
+A statement stands until a time its lead agent signed, and a lead agent that is running signs
+again well before then. So ◐ is the first sign that one has stopped: nothing has gone wrong
+yet, and when the statement runs out its agents leave the board together.
+
+### The lead agents
+
+First the lead agents, one to a row: the same mark, the id, a bar for how much of its
+statement's time is used, how many agents it lists, and who they are, those waiting first.
+Where the row cannot hold them all it ends with how many more there are. A lead agent whose
+key your grange remembers and of which it holds no statement is listed too, as `no statement
+held`. One row is picked (↑ ↓), and the raw gossip pane shows that lead agent's message.
+
+Under them, each line is one thing a statement said, with how long ago it reached your
+grange, whose statement it was, a mark, the agent, and what happened:
 
 | mark | what happened |
 |------|---------------|
-| `+` | an agent started, or a grange came onto the board with its agents |
+| `+` | an agent started, or a lead agent came onto the board with its agents |
 | `−` | an agent ended |
-| `◐` | an agent began waiting for its human; yellow while it is one of yours and still waiting for you |
+| `◐` | an agent began waiting for its human |
 | `●` | an agent went busy |
 | `○` | an agent went idle |
-| `✕` | a grange went off the board, and its agents with it: it expired, or it left |
+| `✕` | a lead agent went off the board, and its agents with it: its statement expired, or its key was replaced |
 
-The marks are agent-farm's. With your own column picked the pane holds every grange's news;
-pick another column (← →) and it holds that grange's agents now, by name, those waiting
-first, and then its own changes. Where the line cannot hold them all it ends with how many
-more there are. A farm may report a state that is none of those three: such an agent is
-drawn with `·`, and the state in words, as in `· pr-7 docs (compacting)`. A window wide enough
-shows the news in two or three columns, read downward.
+The marks are agent-farm's. A statement may use a state that is none of those three: such an
+agent is drawn with `·`, and the state in words, as in `· pr-7 docs (compacting)`. A window
+wide enough shows the changes in two or three columns, read downward. Nothing here is yellow,
+the colour of what is yours to act on: no grange says whose a lead agent is, so the app does
+not know which agents are yours.
 
-The grange keeps no history, so the news starts when the app does: it is what changed from
-one answer of `GET /v1/agents` to the next while the app was open. A grange that restarts,
-yours or a teammate's, ends and starts nobody: until its farm reports again, what that farm
-says is not known, and only what really changed meanwhile is news. A grange that joins is
-told when its farm is first heard, with its agents. While your grange is not running the pane
-shows no agents at all, like the rows above it. Opened before your grange has answered for
-the first time, it says only that the news is not known: no board has been read, so it
-cannot say that there was no news. A long diagnosis takes the rows it needs first.
+The grange keeps no history, so the changes start when the app does: they are what differed
+from one answer of `GET /v1/agents` to the next while the app was open. After your grange
+restarts, its board filling again is not told as news. While your grange is not running the
+pane shows no agents at all, like the rows above it. Opened before your grange has answered
+for the first time, it says only that the lead agents are not known: no board has been read,
+so it cannot say that there are none. A long diagnosis takes the rows it needs first.
 
 ### The verdicts
 
@@ -214,31 +255,35 @@ cannot say that there was no news. A long diagnosis takes the rows it needs firs
 | `ok` | nowhere | every layer holds |
 | `offline` | tailnet | headscale says the device is gone: laptop off, sidecar stopped, or removed |
 | `timeout` | gossip | no exchange is answered; with headscale still saying online, a lid is probably shut |
-| `refused` | gossip | it answers 409 or 403: another group, or not a tagged grange |
-| `old proto` | gossip | its grange speaks an older version of the gossip protocol than yours, so the two refuse each other and no record passes; its owner needs `make update` |
+| `refused` | gossip | it answers 409 or 403: another super user for the group, or not a tagged grange |
+| `old proto` | gossip | its grange speaks an older version of the gossip protocol than yours, so the two refuse each other and nothing passes; its owner needs `make update` |
 | `new proto` | gossip | its grange speaks a newer version than yours: yours is the old one, and yours to update (yellow) |
 | `outdated` | gossip | it answers 503: its image is out of date, and they need `make update` |
-| `silent` | record | its record is still held and has not been refreshed for 45 seconds; it expires at 60 |
-| `expired`, `left`, `gone` | record | the record went: it timed out, their grange said goodbye, or (where only `GET /v1/mesh` could tell) one of the two |
-| `no body` | record | a device with the grange's tag, and no record for it |
-| `no farm` | farm | their grange is alive and their agent-farm has stopped reporting to it |
-| `quiet`, `farm` | (degraded) | a record or a farm that is late, not yet lost |
-| `unknown` | (not known) | your own grange is not running, so only the tailnet row can be judged |
+| `silent` | report | its report is still held, and the grange has not been heard from for 45 seconds; the report expires at 60 |
+| `expired`, `left` | report | the report went: it timed out, or their grange said it was leaving |
+| `no report` | report | your grange exchanges with it and holds no report of it |
+| `quiet` | (degraded) | a report that is late, not yet lost |
+| `other group` | (nothing breaks) | its grange does not carry the group shown, so the two exchange nothing about it |
+| `unknown` | (not known) | your own grange is not running, or has not answered `GET /v1/mesh`, so only the tailnet row can be judged |
 
 Your own column reads `you`, or in yellow what only you can fix: `stopped` (your image is out
-of date), `fix me` (your grange has not gossiped in a while), `no farm`, `dup id` (another
-grange runs with your id), or your sidecar's state.
+of date), `fix me` (your grange has not gossiped in a while), `old proto` (your grange speaks
+an older version of the protocol than a teammate's), `dup id` (another grange runs with your
+id), or your sidecar's state.
 
-In a narrow column a verdict is cut to fit: `t/o`, `refuse`, `503`, `gone`, `farm`.
+In a narrow column a verdict is cut to fit: `t/o`, `refuse`, `503`, `gone`, `other`.
 
 ### Keys
 
 | key | action |
 |-----|--------|
-| ← → | pick a column; the farm news follows it |
+| ← → | pick a column |
 | shift+← shift+→, the wheel, the trackpad | scroll the columns when they do not all fit (yours stays pinned) |
-| enter | open or close the raw gossip pane for the selected column, beside the diagnosis |
-| ↑ ↓, page up, page down, the wheel over it | scroll the raw gossip pane while it is open |
+| ↑ ↓ | pick a lead agent: its cell in the agents' strip and its row under the diagnosis |
+| the wheel over the agents' strip | scroll its cells when they do not all fit, without picking another |
+| enter | open or close the raw gossip pane for the lead agent picked, beside the diagnosis |
+| shift+↑ shift+↓, page up, page down, the wheel over it | scroll the raw gossip pane while it is open |
+| g | show the next group, where the grange carries more than one |
 | t | order the columns by role, or by address (the order the gossip ring walks) |
 | hover | a cell's mark, what it says, and the exact numbers; on a row's name, the key to the row |
 | q | quit |
@@ -271,7 +316,7 @@ window is open.
 | your tailnet cell red, `logged out` | tailscaled is logged out: no tailnet at all | ask whoever runs headscale whether the node was removed, then `make up` |
 
 While the grange is not running the app shows nothing it said before. Nothing keeps those
-values up, and a record whose age stands still looks like one that is live. That goes for
+values up, and a report whose age stands still looks like one that is live. That goes for
 the headscale and tailnet rows too: what your sidecar says reaches the app through the
 grange, and the grange answers 503 to that as well.
 
@@ -281,35 +326,38 @@ The app reads the grange's local port and nothing else.
 
 | route | what the app takes from it |
 |-------|----------------------------|
-| `GET /v1/agents` | the **record** row's bar (how long since each record was refreshed), the **farm** row (farm age, the stale flag, the agent count) and the **farm news** (each farm's agents by name and state) |
+| `GET /v1/agents` | the **agents** strip and the **lead agents**: for each group the grange carries, every lead agent it holds a statement of, with its agents by name and state and when the statement expires |
 | `GET /health`, `GET /version` | your own column, and the screens for a grange that cannot be reached or is not running |
-| `GET /v1/mesh` | each peer's **gossip** cell (last exchange, failure code, counts, its place in the ring), rev and counter, which address is bound to which id, and whether a record that went away expired or left |
+| `GET /v1/mesh` | each peer's **gossip** cell (last exchange, failure code, counts, its place in the ring) and its **report** (when it was last heard from, its counter), which address is bound to which id, which granges carry the group shown, whether a report that went away expired or left, and the lead agents whose keys the grange remembers |
 | `GET /v1/tailnet` | the **headscale** row and the **tailnet** row: what your sidecar says of itself and of each teammate's device, relayed by the grange |
 | `POST /v1/tailnet/ping` | the round trip in the tailnet row: the grange asks its sidecar for one ping when the app asks for one |
-| `GET /v1/mesh/gossip` | the **raw gossip pane**: one grange's gossip message, asked for only while the pane is open, for the selected column, once a second |
+| `GET /v1/mesh/gossip` | the **raw gossip pane**: one lead agent's gossip message, asked for only while the pane is open, for the lead agent picked, once a second |
 
-The last four are newer than the others, and an agent-grange from before them answers 404.
-The app then asks again once a minute, and at once when the grange restarts. Until a grange
-answers, the rows a route would fill read *not known*, and their tips say that this is why;
-they fill in the moment it answers. With such a grange the record and farm rows and the farm
-news still show.
+The app reads a grange of agent-grange 1.2.0, which speaks version 3 of the gossip protocol.
+An older grange answers in another shape: the diagnosis then says which version it speaks, and
+the rows the app cannot read from it say *not known*. Where a grange has not answered a route
+at all, the app asks again once a minute, and at once when the grange restarts; until then the
+rows that route would fill read *not known*, and their tips say that this is why.
 
 [docs/openapi.yaml](docs/openapi.yaml) is the specification of the routes; the contract
 behind it is section 5.5 of agent-grange's requirements.
 [docs/data-sources.md](docs/data-sources.md) is the survey that came before them.
 
 **The demo** fills every row. `--demo` (or **Viewer ▸ Show the Demo**) runs a made-up team of
-thirteen granges through a four-minute loop: a lid closes, a path falls back to DERP, a
-private build is refused, a teammate joins, a farm goes quiet, a grange restarts, a device
+thirteen granges and sixteen lead agents through a four-minute loop: a lid closes, a path
+falls back to DERP, a private build carries another group, a lead agent's key is replaced, a
+teammate joins, a lead agent stops and its statement runs out, a grange restarts, a device
 without the tag knocks, an image goes stale, headscale becomes unreachable, the grange loses
-its sidecar's socket, and the sidecar container stops. Every name and number in it is
-invented, and the screen says so.
+its sidecar's socket, and the sidecar container stops. A statement stands for a minute there,
+so that one loop shows it running out; a real lead agent's stands for five. Every name and
+number in it is invented, and the screen says so.
 
 ## What it reads, and what it never does
 
 - **The grange's local API**, on `127.0.0.1` and the port in the settings (7788 unless you
-  changed `GRANGE_PORT`): the routes above. It never sends `PUT /v1/farm`: that is
-  agent-farm's voice, and the app has none. Its one `POST` asks the grange for a ping to one
+  changed `GRANGE_PORT`): the routes above. It never sends `PUT /v1/statement` or
+  `PUT /v1/key`: those are a lead agent's voice and a super user's, and the app has none. Its
+  one `POST` asks the grange for a ping to one
   teammate's sidecar. A packet goes out, and nothing the grange holds changes but the last
   result it keeps for that device.
 - **Not Docker.** Up to 0.1.7 the app asked the Docker socket about the two containers and
@@ -331,13 +379,13 @@ work. Each of the other three works without it:
 - **[agent-farm](https://github.com/djp3/agent-farm)** watches the agents on your computer: which
   are at work, which are idle, and which are waiting for you.
 - **[agent-grange](https://github.com/djp3/agent-grange)** carries that between computers. Each
-  person runs one. Their agent-farm reports to it, and the granges of a team pass what they
-  know on to each other over a private network.
+  person runs one. A lead agent signs the list of its agents and puts it to a grange, and the
+  granges of a team pass what they hold on to each other over a private network.
 - **[agent-frolic](https://github.com/djp3/agent-frolic)** puts it on the pull requests:
   whose agents are on which one, beside who each pull request waits on.
 - **agent-grange-viz** watches the plane the other three depend on: whether each grange can
-  be reached, by what path, how fresh its record is, what was refused, and what the farms
-  reported as it arrived. It shows no pull requests.
+  be reached, by what path, how lately it was heard from, what was refused, and what the lead
+  agents said as it arrived. It shows no pull requests.
 
 ```
    your computer                                  a teammate's computer
@@ -397,10 +445,11 @@ The sidecar is reached through the grange and no other way. The grange reads it 
 app asks, and sends a ping only when the app asks: one a second, to each online device in
 turn. So a grange nobody is watching does no more work than it did before these routes.
 
-What the grange keeps no history of, the app works out from one reading to the next: where
-`GET /v1/mesh` has not answered, a record that disappears close to the 60 second limit
-expired, and one that disappears early left; a path that changes between direct and relayed
-is an event. It remembers five minutes of those, in memory only.
+What the grange keeps no history of, the app works out from one reading to the next: an agent
+that is in one answer of `GET /v1/agents` and not in the next ended, a lead agent that goes off
+the board within a few seconds of its statement's time expired and one that goes earlier had
+its key replaced, and a path that changes between direct and relayed is an event. It remembers
+five minutes of those, in memory only.
 
 The app is a Python program (Textual) running inside a native window (SwiftTerm), the way
 agent-farm and agent-frolic are; see [DEVELOPMENT.md](DEVELOPMENT.md) to run it from source,
