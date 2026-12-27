@@ -773,6 +773,13 @@ def test_the_readme_counts_the_demos_team_as_the_demo_has_it():
     assert f"a made-up team of {granges} granges and {leads} lead agents" in readme
 
 
+def test_the_readme_tells_of_the_key_the_demo_removes():
+    readme = " ".join((pathlib.Path(__file__).parent.parent / "README.md").read_text().split())
+    told = readme[readme.index("**The demo** fills every row."):readme.index("## What it reads")]
+    assert "a lead agent's key is replaced" in told and "the key of her lead agent is removed" in told
+    assert "Every loop after the first" in told, "as the loop has it: carol-docs has no key to remove in the first"
+
+
 def test_a_snapshot_is_cheap_enough_for_four_a_second():
     source = DemoSource(start=230)                    # late in the loop: the most history to map
     source.watch("alice-web")                         # with a gossip message written out each time

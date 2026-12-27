@@ -358,7 +358,9 @@ fourteen granges and sixteen lead agents through a four-minute loop: a lid close
 falls back to DERP, a private build carries another group, a lead agent's key is replaced, a
 teammate joins, a lead agent stops and its statement runs out, a grange restarts, a device
 without the tag knocks, an image goes stale, headscale becomes unreachable, the grange loses
-its sidecar's socket, and the sidecar container stops. A statement stands for a minute there,
+its sidecar's socket, and the sidecar container stops. Every loop after the first begins
+with a removal: the teammate who joined has left, the key of her lead agent is removed, and
+that lead agent is shown nowhere until she joins again. A statement stands for a minute there,
 so that one loop shows it running out; a real lead agent's stands for five. Every name and
 number in it is invented, and the screen says so.
 
