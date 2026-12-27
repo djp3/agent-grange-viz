@@ -122,8 +122,13 @@ def said(c: Change) -> str:
 
 def used(lead: Lead) -> Optional[float]:
     """How much of its statement's time is used, 0 to 1; None when it holds none, or the time
-    is not known."""
-    if lead.left is None or not lead.term:
+    is not known. A statement with no time left has used all of it, whatever that is measured
+    against: one first seen past its time has nothing to be measured against."""
+    if lead.left is None:
+        return None
+    if lead.left <= 0:
+        return 1.0
+    if not lead.term:
         return None
     return max(0.0, min(1.0, 1.0 - lead.left / lead.term))
 

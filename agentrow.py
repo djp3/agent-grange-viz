@@ -308,7 +308,9 @@ def tip_for(snap: Snapshot, key: str) -> Optional[Text]:
         t.append("\nTheir states are not known: GET /v1/agents has not answered for them.", style=INK2)
     else:
         _each(t, tally(lead.agents))
-    if lead.left is not None:
+    if lead.left is not None and lead.left <= 0:
+        t.append("\nIts statement is past its time, and its agents leave the board with it.", style=INK2)
+    elif lead.left is not None:
         t.append(f"\nIts statement expires in {age(lead.left)}" +
                  (", and its agents leave the board with it." if late else "."), style=INK2)
     return t

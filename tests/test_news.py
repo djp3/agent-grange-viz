@@ -87,6 +87,16 @@ def test_a_statement_past_half_its_time_is_marked_as_not_signed_again():
     assert news.stands(Lead("a", 1, 1, left=5.0, term=None, count=1)) == ("●", GOOD), "with nothing to measure against"
 
 
+def test_a_statement_first_seen_past_its_time_is_not_drawn_as_fresh():
+    """The grange's clock is a little behind this Mac's, and a lead agent that has stopped is
+    first seen after its statement's time: none is left, and there is no term to measure it
+    against. All of its time is used."""
+    late = Lead("bob-docs", 1, 1, left=0.0, term=0.0, count=1, agents=[Agent("pr-3 typo", "idle")])
+    assert news.used(late) == 1.0 and news.stands(late) == ("◐", WARN)
+    assert news.used(Lead("a", 1, 1, left=0.0, term=None, count=0, agents=[])) == 1.0
+    assert " ".join(news.row(late, False, 8, 80).plain.split()) == "◐ bob-docs ━━━━━━━━━━ 1 agent ○ pr-3 typo"
+
+
 def test_a_lead_agent_that_lists_nobody_is_still_on_the_board():
     line = words(news.draw(snap_with(leads=[lead("alice-web")]), None, 100, 4))[1]
     assert line == "● alice-web ━━━─────── 0 agents"

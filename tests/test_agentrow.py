@@ -251,6 +251,15 @@ def test_the_tip_of_a_statement_not_signed_again_says_what_follows():
         "Its statement expires in 1m35, and its agents leave the board with it."]
 
 
+def test_a_statement_past_its_time_is_not_signed_again_in_the_cell_and_in_its_tip():
+    """One first seen here after its time has nothing left and nothing to measure that against."""
+    late = Lead("bob-docs", 1, 1, left=0.0, term=0.0, count=1, agents=[Agent("pr-3 typo", "idle")])
+    assert words(rows(snap_with(late), picked="bob-docs")[1]) == "agents │ ◐ bob-docs"
+    assert tip(snap_with(late), "lead:bob-docs") == [
+        "◐ bob-docs = 1 agent, statement not signed again", "○ 1 idle",
+        "Its statement is past its time, and its agents leave the board with it."]
+
+
 def test_the_tip_of_a_lead_agent_with_no_statement_says_it_lists_nobody():
     assert tip(snap_with(ALICE, CAROL), "lead:carol-api") == [
         "○ carol-api = no statement held",
