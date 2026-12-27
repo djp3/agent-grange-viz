@@ -18,7 +18,7 @@ It works alongside [agent-farm](https://github.com/djp3/agent-farm),
 macOS 27+ on Apple silicon · Ubuntu 24.04, Linux Mint 22 or Debian 13 on amd64 · free and open
 source
 
-![agent-grange-viz on a made-up team of thirteen granges: the liveness and tailnet panels, a column for each grange with three of them breaking at gossip and one at its farm, the diagnosis underneath, and under that the farm news: what each grange's farm reported, newest first](docs/screenshot.png)
+![agent-grange-viz on a made-up team of fourteen granges: the liveness and tailnet panels, a column for each grange with two of them breaking at gossip and one that carries another group, a strip under the grid with a cell for each lead agent that counts its agents by state, the diagnosis underneath, and under that the lead agents: each one's statement and its agents by name, then what the statements said, newest first](docs/screenshot.png)
 
 ### Where it breaks is where the column turns red
 
