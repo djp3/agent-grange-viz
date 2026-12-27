@@ -10,8 +10,8 @@ The agents, in a strip of its own under the grid: how many there are and what st
 
 The grid above has a column for every grange, and under agent-grange 1.1.0 its last row said how
 many agents each grange's farm had. Since 1.2.0 a grange only carries: agents are listed by lead
-agents, each in a statement it signs and puts to any grange, and nothing says which Mac an agent
-runs on. So this row is not under the grid's columns. It has a cell for every lead agent of the
+agents, each in a statement it signs and puts to any grange, and nothing says which computer an
+agent runs on. So this row is not under the grid's columns. It has a cell for every lead agent of the
 group shown, by id, and before them, when there is more than one, a cell for all of them
 together.
 
@@ -272,7 +272,8 @@ def tip_for(snap: Snapshot, key: str) -> Optional[Text]:
             t.append(" · " if i else "", style=INK2)
             t.append(f"{mark} ", style=style)
             t.append(state, style=INK2)
-        t.append("\nA cell is a lead agent, not a grange: no statement says which Mac its agents run on.", style=MUTED)
+        t.append("\nA cell is a lead agent, not a grange: no statement says which computer its agents run on.",
+                 style=MUTED)
         return t
     if kind == "more":
         n = int(which)

@@ -283,7 +283,7 @@ def test_the_rows_tip_says_what_each_line_is_and_why_it_is_not_under_the_columns
     assert lines[0] == "agents · how many agents each lead agent lists, and what state they are in"
     assert lines[1] == "● statement fresh  ◐ not signed again when due  ○ no statement held"
     assert lines[4] == "third line   how many of them are ◐ waiting · ● busy · ○ idle"
-    assert lines[-1] == "A cell is a lead agent, not a grange: no statement says which Mac its agents run on."
+    assert lines[-1] == "A cell is a lead agent, not a grange: no statement says which computer its agents run on."
 
 
 def test_the_tip_of_those_out_of_view_says_how_many_and_how_to_reach_them():
