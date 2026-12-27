@@ -747,8 +747,18 @@ def test_next_moment_stops_before_each_moment_of_the_loop_and_goes_on_into_the_n
         source.next_moment()
         stops.append(source.sim.now + 0.5)
         source.advance(0.5)
-    assert stops[:6] == [20, 35, 50, 60, 68, 74] and stops[-3:] == [235, 240 + 20, 240 + 35]
+    assert stops[:6] == [20, 35, 50, 60, 68, 74] and stops[-3:] == [235, 240 + 10, 240 + 20]
     assert {110, 162, 170, 190} <= set(stops) and 200 not in stops
+    assert 10 not in stops, "nothing happens at 10 in the first loop: carol-docs has no key to remove yet"
+
+
+def test_next_moment_stops_before_a_key_is_removed():
+    source = DemoSource(start=236)                    # carol left at 235
+    source.next_moment()
+    assert source.sim.now == 240 + 9.5 and lead(source.snapshot(), "carol-docs").held, "half a second before it"
+    source.advance(1.0)
+    gone = source.snapshot()
+    assert lead(gone, "carol-docs") is None and told(gone, "carol-docs")[-1] == ("off", 0, "its key was removed")
 
 
 def test_a_snapshot_is_cheap_enough_for_four_a_second():
