@@ -4,8 +4,9 @@ The viewer is a Python [Textual](https://textual.textualize.io) program. The Mac
 are thin native shells around it: a window with a terminal in it that runs a PyInstaller build of
 the Python code. On the Mac that is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), with
 [Sparkle](https://sparkle-project.org) for updates; on Linux GTK 4 and VTE. Everything the viewer
-does happens in Python, so day-to-day development touches neither. Beyond Textual it uses only
-Python's standard library.
+does happens in Python, so day-to-day development touches neither. Beyond Textual, which draws,
+and the [cryptography](https://cryptography.io) library, which opens the key the viewer signs
+with and signs with it (`signkey.py`), it uses only Python's standard library.
 
 ## Layout
 
