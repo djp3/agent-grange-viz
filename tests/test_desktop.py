@@ -160,6 +160,34 @@ def test_a_name_that_would_not_go_into_a_command_as_one_word_is_refused_unrun(mo
     assert len(calls) == 2                                # the longest name, and every character one may hold
 
 
+def test_a_secret_too_long_for_one_line_of_securitys_is_refused_unrun(monkeypatch):
+    """`security -i` takes 4095 characters of a line and runs the rest as another command: the
+    first part of a longer secret would be kept, in place of the one there, and the rest fail."""
+    calls = _security(monkeypatch)
+    room = (4095 - len(f"add-generic-password -U -s agent-grange-viz -a {NAME} -X \n")) // 2
+    assert room > 1900
+    assert REAL_KEEP_SECRET(NAME, "h" * room) == ""
+    [(_, kwargs)] = calls
+    assert len(kwargs["input"]) <= 4095 and kwargs["input"].count("\n") == 1
+    assert REAL_KEEP_SECRET(NAME, "h" * (room + 1)) == "it is too long to keep"
+    assert REAL_KEEP_SECRET(NAME, "牧" * (room // 3 + 1)) == "it is too long to keep"    # bytes, not characters
+    assert REAL_KEEP_SECRET("a" * 200, "h" * 1900) == ""                                # the longest name has room
+    assert len(calls) == 2
+
+
+@pytest.mark.skipif(not os.access(mac_desktop.SECURITY, os.X_OK), reason="the Mac's security tool is not here")
+def test_the_line_security_takes_is_as_long_as_the_viewer_holds_it_to():
+    """Its `error` command says the words for an error's number and reads no keychain. A line
+    of the most characters is one command; two more and what is past them is another."""
+    def said(length):
+        line = "error " + "0" * (length - 7) + "\n"
+        assert len(line) == length
+        done = subprocess.run([mac_desktop.SECURITY, "-i"], input=line, capture_output=True, text=True, timeout=30)
+        return done.stdout + done.stderr
+    assert "unknown command" not in said(mac_desktop.SECURITY_LINE_MOST)
+    assert "unknown command" in said(mac_desktop.SECURITY_LINE_MOST + 2)
+
+
 def test_a_secret_that_cannot_be_written_is_said_not_raised(monkeypatch):
     calls = _security(monkeypatch)
     assert REAL_KEEP_SECRET(NAME, "hay\ud800") == "it holds a character that cannot be written"
