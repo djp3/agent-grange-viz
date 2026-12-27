@@ -1,0 +1,72 @@
+{
+ "proto": 3,
+ "group": {
+  "name": "default",
+  "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
+  "sending_grange": "djp3",
+  "granges": {
+   "djp3": [
+    1763323200123,
+    418,
+    false
+   ],
+   "alice": [
+    1763322000047,
+    535,
+    false
+   ],
+   "bob": [
+    1763321990310,
+    541,
+    false
+   ]
+  },
+  "lead_agent_digest": {
+   "alice-web": [
+    1,
+    12
+   ],
+   "bob-docs": [
+    2,
+    40
+   ]
+  },
+  "key_entries": [
+   {
+    "signed": {
+     "format_version": 1,
+     "group": "default",
+     "lead_agent": "alice-web",
+     "key_serial": 1,
+     "public_key": "ml-dsa-44:24egYpRVKL0SEbyvJ0PmWY/j…"
+    },
+    "sig": "HtJgo3GUZEn8yUuE6oiYiJRu…"
+   }
+  ],
+  "lead_agent_statements": [
+   {
+    "signed": {
+     "format_version": 1,
+     "group": "default",
+     "lead_agent": "alice-web",
+     "key_serial": 1,
+     "statement_serial": 12,
+     "expires_at": 1798034700000,
+     "agents": [
+      {
+       "github_account": "alice",
+       "agent_name": "acme-web-pr-98 fix tests",
+       "state": "busy"
+      },
+      {
+       "github_account": "alice",
+       "agent_name": "acme-web-pr-102 review",
+       "state": "waiting"
+      }
+     ]
+    },
+    "sig": "tt0WaE8o2vlSRtfqDbCAM5rA…"
+   }
+  ]
+ }
+}

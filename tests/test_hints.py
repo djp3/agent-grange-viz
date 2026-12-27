@@ -13,13 +13,16 @@ import theme
 from demo import DemoSource
 from standins import Scripted, drive, healthy, today
 
-LIVE = "←→ Column  ⇧←→ Scroll  enter Gossip  t By address  q Quit"
-DEMO = "←→ Column  ⇧←→ Scroll  enter Gossip  t By address  space Pause  e Next moment  + - Speed  q Quit"
+LIVE = "←→ Column  ⇧←→ Scroll  ↑↓ Lead agent  enter Gossip  t By address  q Quit"
+DEMO = ("←→ Column  ⇧←→ Scroll  ↑↓ Lead agent  enter Gossip  t By address  space Pause  e Next moment  + - Speed  "
+        "q Quit")
 LEGEND = "● holds ◐ degraded ✗ breaks"
+MADE_UP = "made-up data"
 # The key each of the window's bindings is shown as in the bar.
 SHOWN_AS = {"left": "←→", "right": "←→", "shift+left": "⇧←→", "shift+right": "⇧←→", "enter": "enter", "t": "t",
-            "space": "space", "e": "e", "plus": "+ -", "equals_sign": "+ -", "minus": "+ -", "q": "q",
-            "up": "↑↓", "down": "↑↓", "pageup": "↑↓", "pagedown": "↑↓"}
+            "space": "space", "e": "e", "plus": "+ -", "equals_sign": "+ -", "minus": "+ -", "q": "q", "g": "g",
+            "up": "↑↓", "down": "↑↓", "shift+up": "pgup pgdn", "shift+down": "pgup pgdn", "pageup": "pgup pgdn",
+            "pagedown": "pgup pgdn"}
 
 
 def drawn(line) -> list:
@@ -56,7 +59,7 @@ def test_every_key_the_window_answers_to_has_a_hint():
     """A key added to the window and not to the bar would be one nobody is told of."""
     bound = [key for keys, _, _ in main.GrangeViz.BINDINGS for key in keys.split(",")]
     assert set(bound) == set(SHOWN_AS)
-    assert {SHOWN_AS[key] for key in bound} == {key for key, _ in hints.hints(demo=True, raw=True)}
+    assert {SHOWN_AS[key] for key in bound} == {key for key, _ in hints.hints(demo=True, raw=True, groups=True)}
 
 
 def test_the_demos_keys_are_hinted_only_in_the_demo():
@@ -65,10 +68,18 @@ def test_the_demos_keys_are_hinted_only_in_the_demo():
 
 
 def test_the_keys_that_scroll_the_raw_gossip_pane_are_hinted_only_while_it_is_open():
-    assert "↑↓" not in hints.hint_text(hints.hints()).plain
-    assert hints.hint_text(hints.hints(raw=True)).plain == LIVE.replace("enter Gossip", "enter Gossip  ↑↓ Scroll it")
-    assert hints.foot(False, False, 200, raw=True).plain.startswith("←→ Column  ⇧←→ Scroll  enter Gossip  ↑↓ Scroll it  t ")
-    assert "↑↓" not in hints.foot(False, False, 200).plain
+    assert "pgup" not in hints.hint_text(hints.hints()).plain
+    assert hints.hint_text(hints.hints(raw=True)).plain == LIVE.replace("enter Gossip", "enter Gossip  pgup pgdn Scroll it")
+    assert hints.foot(False, False, 200, raw=True).plain.startswith(
+        "←→ Column  ⇧←→ Scroll  ↑↓ Lead agent  enter Gossip  pgup pgdn Scroll it  t ")
+    assert "pgup" not in hints.foot(False, False, 200).plain
+
+
+def test_the_key_that_steps_to_the_next_group_is_hinted_only_where_there_is_one_to_step_to():
+    """Most granges carry one group. The key does nothing there, so it is not offered."""
+    assert "g Group" not in hints.hint_text(hints.hints()).plain
+    assert hints.hint_text(hints.hints(groups=True)).plain == LIVE.replace("enter Gossip", "enter Gossip  g Group")
+    assert "g Group" in hints.foot(False, False, 200, groups=True).plain and "g Group" not in hints.foot(False, False, 200).plain
 
 
 def test_t_says_the_order_it_would_change_to():
@@ -90,17 +101,18 @@ def test_the_note_at_the_far_end_is_quieter_than_the_hints():
     assert drawn(line)[-1] == (f"{LEGEND} · made-up data", theme.MUTED)
 
 
-@pytest.mark.parametrize("demo, width, note", [
-    (False, 87, LEGEND),                               # the hints, three cells, and the note: 57 + 3 + 27
-    (False, 86, ""),                                   # one cell short: the note goes, whole
-    (True, 141, f"{LEGEND} · made-up data"),           # 96 + 3 + 42
-    (True, 140, "made-up data"),                       # the demo keeps "made-up data" and lets the marks go
-    (True, 111, "made-up data"),                       # 96 + 3 + 12
-    (True, 110, ""),
+@pytest.mark.parametrize("demo, short, note", [
+    (False, 0, LEGEND),                                # the hints, three cells, and the note
+    (False, 1, ""),                                    # one cell short: the note goes, whole
+    (True, 0, f"{LEGEND} · {MADE_UP}"),
+    (True, 1, MADE_UP),                                # the demo keeps "made-up data" and lets the marks go
+    (True, cell_len(f"{LEGEND} · "), MADE_UP),         # as narrow as that still holds
+    (True, cell_len(f"{LEGEND} · ") + 1, ""),
 ])
-def test_short_of_room_the_note_goes_before_any_hint(demo, width, note):
-    line = hints.foot(False, demo, width).plain
+def test_short_of_room_the_note_goes_before_any_hint(demo, short, note):
     keys = DEMO if demo else LIVE
+    width = cell_len(keys) + 3 + cell_len(f"{LEGEND} · {MADE_UP}" if demo else LEGEND) - short
+    line = hints.foot(False, demo, width).plain
     assert line.startswith(keys) and line[len(keys):].strip() == note
     assert cell_len(line) == (width if note else cell_len(keys)), "the note is pushed to the far end"
 
@@ -119,10 +131,13 @@ def test_narrower_than_its_hints_the_bar_leaves_out_the_least_needed_and_keeps_t
 
 
 def test_the_hints_go_in_the_order_they_are_least_needed():
-    assert set(hints.LEFT_OUT_FIRST) == {key for key, _ in hints.hints(demo=True, raw=True)} - {"q"}
-    assert hints.foot(False, True, 95).plain == DEMO.replace("  + - Speed", "")
-    assert hints.foot(False, True, 84).plain == "←→ Column  ⇧←→ Scroll  enter Gossip  t By address  space Pause  q Quit"
-    assert hints.foot(False, False, 56).plain == "←→ Column  enter Gossip  t By address  q Quit"
+    assert set(hints.LEFT_OUT_FIRST) == {key for key, _ in hints.hints(demo=True, raw=True, groups=True)} - {"q"}
+    assert hints.foot(False, True, cell_len(DEMO) - 1).plain == DEMO.replace("  + - Speed", "")
+    no_speed = cell_len(DEMO.replace("  + - Speed", ""))
+    assert hints.foot(False, True, no_speed - 1).plain == \
+        "←→ Column  ⇧←→ Scroll  ↑↓ Lead agent  enter Gossip  t By address  space Pause  q Quit"
+    assert hints.foot(False, False, cell_len(LIVE) - 1).plain == "←→ Column  ↑↓ Lead agent  enter Gossip  t By address  q Quit"
+    assert hints.foot(False, False, 46).plain == "←→ Column  ↑↓ Lead agent  enter Gossip  q Quit"
     assert hints.foot(False, False, 20).plain == "←→ Column  q Quit"
 
 
@@ -144,11 +159,12 @@ async def test_the_windows_foot_is_a_bar_with_its_keys_lit():
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
         foot = foot_of(app)
-        assert foot.text == f" {DEMO}{' ' * 10}{LEGEND} · made-up data "
+        assert foot.text == f" {DEMO}{' ' * (148 - cell_len(DEMO) - cell_len(MADE_UP))}{MADE_UP} ", \
+            "at this width the marks' meaning gives way to the hints, and the demo still says it is made up"
         assert {hexes(seg.style.bgcolor) for seg in foot} == {theme.RAISED.lower()}, "one bar, the whole width"
         lit = "".join(seg.text if seg.style.bold and hexes(seg.style.color) == theme.KEY.lower() else " " * len(seg.text)
                       for seg in foot)
-        assert lit.split() == "←→ ⇧←→ enter t space e + - q".split()
+        assert lit.split() == "←→ ⇧←→ ↑↓ enter t space e + - q".split()
         above = list(app.screen._compositor.render_strips())[-2]
         assert theme.RAISED.lower() not in {hexes(seg.style.bgcolor) for seg in above if seg.style.bgcolor}
 
@@ -163,10 +179,13 @@ async def test_the_windows_foot_follows_the_order_and_the_width():
         await pilot.pause()
         assert "t By role" in foot_of(app).text and "By address" not in foot_of(app).text
         await pilot.press("t")
-        await pilot.resize_terminal(113, 46)                     # the note's marks go first
+        await pilot.resize_terminal(cell_len(DEMO) + 3 + cell_len(f"{LEGEND} · {MADE_UP}") + 2, 46)
         await pilot.pause()
-        assert foot_of(app).text == f" {DEMO}   made-up data "
-        await pilot.resize_terminal(90, 46)                      # then the hints, the least needed first
+        assert foot_of(app).text == f" {DEMO}   {LEGEND} · {MADE_UP} ", "wide enough for all of it"
+        await pilot.resize_terminal(cell_len(DEMO) + 3 + cell_len(MADE_UP) + 2, 46)      # the note's marks go first
+        await pilot.pause()
+        assert foot_of(app).text == f" {DEMO}   {MADE_UP} "
+        await pilot.resize_terminal(cell_len(DEMO) + 1, 46)      # then the hints, the least needed first
         await pilot.pause()
         assert foot_of(app).text.strip() == DEMO.replace("  + - Speed", "") and "…" not in foot_of(app).text
 

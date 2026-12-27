@@ -1,16 +1,19 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The grange's local API as the viewer reads it: answers, the long-poll, the three kinds of
-"no" (nothing answers, image out of date, anything else), and that it only ever reads."""
+"""The grange's local API as the viewer reads it, of a grange of agent-grange 1.2.0: answers,
+the long-poll, the two routes that are each about one group, the three kinds of "no" (nothing
+answers, image out of date, anything else), and that it only ever reads."""
 import json
 import time
 from pathlib import Path
 
 import pytest
 
-from grangeapi import ApiError, GrangeApi, Unreachable
-from standins import (HOSTILE, STALE_BODY, FakeGrange, closed_port, device, entry, message, no_pong, pong, spoiled,
-                      tailnet)
+from grangeapi import ApiError, GrangeApi, Unreachable, cleaned
+from standins import (HOSTILE, STALE_BODY, FakeGrange, closed_port, device, known, lead, mesh, mesh_peer, message,
+                      no_pong, pong, spoiled, tailnet)
+
+ANSWERS = Path(__file__).parent / "answers"
 
 
 @pytest.fixture
@@ -20,13 +23,26 @@ def grange():
     g.close()
 
 
+def answer(name: str) -> dict:
+    return json.loads((ANSWERS / name).read_text(encoding="utf-8"))
+
+
+def two_groups(grange) -> None:
+    """A grange that carries `default` and `staging`: its mesh, and what it holds of the lead
+    agent alice-web in each."""
+    grange.mesh = {"default": mesh("djp3", [mesh_peer("100.64.0.6:7789", "alice", seen=1.0)]),
+                   "staging": mesh("djp3", group="staging")}
+    grange.gossip = {("default", "alice-web"): message("djp3", "alice-web", [("docs", "idle")]),
+                     ("staging", "alice-web"): message("djp3", "alice-web", group="staging", key_serial=2)}
+
+
 def test_reads_health_version_and_the_picture(grange):
     api = GrangeApi(grange.port)
     assert api.health().body["grange"] == "djp3"
     assert api.version().body["commit"].startswith("bf6e87e")
     reply = api.agents()
     assert reply.status == 200 and not reply.stale
-    assert reply.body["granges"][0]["grange"] == "djp3"
+    assert reply.body["grange"] == "djp3" and reply.body["groups"] == [{"name": "default", "lead_agents": []}]
 
 
 def test_long_poll_waits_on_an_equal_cursor_and_answers_a_change_at_once(grange):
@@ -36,12 +52,12 @@ def test_long_poll_waits_on_an_equal_cursor_and_answers_a_change_at_once(grange)
     same = api.agents(after=cursor, wait=0.3)
     assert 0.25 <= time.monotonic() - start < 2.0          # held for the wait, then the same picture
     assert same.body["cursor"] == cursor
-    grange.set_granges([entry("alice")])
+    grange.set_leads([lead("alice-web")])
     start = time.monotonic()
     changed = api.agents(after=cursor, wait=5)
     assert time.monotonic() - start < 1.0                   # the cursor differs: no waiting (R5.7)
     assert changed.body["cursor"] != cursor
-    assert [g["grange"] for g in changed.body["granges"]] == ["djp3", "alice"]
+    assert [la["lead_agent"] for la in changed.body["groups"][0]["lead_agents"]] == ["alice-web"]
 
 
 def test_the_socket_outlasts_the_wait(grange):
@@ -53,8 +69,27 @@ def test_the_socket_outlasts_the_wait(grange):
 def test_mesh_is_none_until_the_grange_has_it(grange):
     api = GrangeApi(grange.port)
     assert api.mesh() is None
-    grange.mesh = {"grange": "djp3", "peers": []}
+    grange.mesh = mesh("djp3")
     assert api.mesh().body["grange"] == "djp3"
+    assert grange.requests[-1] == ("GET", "/v1/mesh"), "no group named: a grange that carries one takes that one"
+
+
+def test_the_mesh_is_asked_for_one_group_by_name(grange):
+    """GET /v1/mesh is about one group, since a group is a mesh of its own (R5.19)."""
+    api = GrangeApi(grange.port)
+    two_groups(grange)
+    assert api.mesh("staging").body["group"] == "staging"
+    assert grange.requests[-1] == ("GET", "/v1/mesh?group=staging")
+    assert api.mesh("default").body["peers"][0]["id"] == "alice"
+    assert api.mesh("nowhere") is None, "404: a group this grange does not carry is not known"
+    with pytest.raises(ApiError) as refused:
+        api.mesh()
+    assert refused.value.status == 400, "it carries several, and none was named"
+    with pytest.raises(ApiError) as refused:
+        api.mesh("Not A Group\x07&group=default")
+    assert refused.value.status == 400, "a name that breaks the rule for one"
+    assert grange.requests[-1] == ("GET", "/v1/mesh?group=Not%20A%20Group%07%26group%3Ddefault"), \
+        "the name goes as one value"
 
 
 def test_the_tailnet_is_none_until_the_grange_has_it(grange):
@@ -97,21 +132,27 @@ def test_a_ping_there_is_nothing_to_learn_from_is_none(grange):
 
 def test_the_socket_outlasts_the_grange_waiting_on_its_sidecar(grange):
     """A grange may read its sidecar for two seconds before it answers, and wait as long for a
-    pong (R5.26, R5.27). That is not the grange being gone."""
+    pong (R5.26, R5.27). That is not the grange being gone. The mesh and a gossip message are
+    built from memory (R5.20, R5.36), and get no longer than any other answer."""
     seen = []
     api = GrangeApi(grange.port, timeout=0.3)
     ask = api._ask
-    api._ask = lambda method, path, timeout=None: (seen.append((path.split("?")[0], timeout)), ask(method, path, timeout))[1]
+
+    def noting(method, path, timeout=None, **kw):
+        seen.append((path.split("?")[0], timeout))
+        return ask(method, path, timeout, **kw)
+    api._ask = noting
     grange.tailnet = tailnet([device("grange-alice", "100.64.0.6")])
-    api.health(), api.mesh(), api.tailnet(), api.ping("100.64.0.6:7789")
-    assert seen == [("/health", None), ("/v1/mesh", None), ("/v1/tailnet", pytest.approx(2.3)),
-                    ("/v1/tailnet/ping", pytest.approx(2.3))]
+    api.health(), api.mesh("default"), api.gossip("alice-web"), api.tailnet(), api.ping("100.64.0.6:7789")
+    assert seen == [("/health", None), ("/v1/mesh", None), ("/v1/mesh/gossip", None),
+                    ("/v1/tailnet", pytest.approx(2.3)), ("/v1/tailnet/ping", pytest.approx(2.3))]
 
 
 def test_a_stale_image_is_a_state_not_an_error(grange):
     grange.stale = STALE_BODY
     api = GrangeApi(grange.port)
-    for reply in (api.health(), api.agents(), api.version(), api.mesh(), api.tailnet(), api.ping("100.64.0.6:7789")):
+    for reply in (api.health(), api.agents(), api.version(), api.mesh(), api.mesh("default"), api.tailnet(),
+                  api.ping("100.64.0.6:7789"), api.gossip("alice-web", "default")):
         assert reply.stale and reply.status == 503
         assert reply.body["tag_commit"].startswith("c0ffee")
         assert reply.body["fix"] == "make update"
@@ -147,9 +188,10 @@ def test_anything_else_is_an_api_error(grange):
 
 def test_it_only_reads(grange):
     api = GrangeApi(grange.port)
-    api.health(), api.version(), api.agents(), api.agents(after=1, wait=0), api.mesh(), api.tailnet()
+    api.health(), api.version(), api.agents(), api.agents(after=1, wait=0), api.tailnet()
+    api.mesh(), api.mesh("default"), api.gossip("alice-web"), api.gossip("alice-web", "default")
     assert grange.wrote() == []
-    assert not hasattr(api, "farm")
+    assert not hasattr(api, "statement") and not hasattr(api, "key"), "a lead agent's to put, and a super user's"
 
 
 def test_its_one_post_asks_for_a_ping_and_nothing_else(grange):
@@ -173,13 +215,15 @@ def words(value):
 
 
 def test_no_text_of_any_answer_can_tell_the_terminal_to_do_anything(grange):
-    """Whatever field it is in, one the viewer does not know included, and any field's name."""
-    answers = Path(__file__).parent / "answers"
-    grange.mesh = spoiled(json.loads((answers / "mesh-afternoon.json").read_text()))
-    grange.tailnet = spoiled(json.loads((answers / "tailnet-with-pings.json").read_text()))
+    """Whatever field it is in, one the viewer does not know included, and any field's name. The
+    mesh is the example of agent-grange's requirements, and the tailnet an answer a grange's
+    handler served (tests/answers)."""
+    grange.mesh = spoiled(answer("mesh-1.2-example.json"))
+    grange.tailnet = spoiled(answer("tailnet-with-pings.json"))
     grange.health, grange.version = spoiled(grange.health), spoiled(grange.version)
     grange.health.update({"new": "a field to come" + HOSTILE, "new" + HOSTILE: "another"})
-    grange.set_granges([spoiled(entry("alice", agents=[("pr-7 docs", "busy")]))])
+    grange.set_leads([lead("alice-web", [("pr-7 docs", "busy")])])
+    grange.picture = spoiled(grange.picture)
     api = GrangeApi(grange.port)
     replies = [api.health(), api.version(), api.agents(), api.mesh(), api.tailnet()]
     grange.stale = spoiled(STALE_BODY)
@@ -198,47 +242,108 @@ def test_what_a_ping_answers_is_made_safe_as_well(grange):
 
 
 def test_ids_made_to_look_like_anothers_stay_apart(grange):
-    grange.set_granges([entry("bob"), entry("bob\x07"), entry("bob\x1b")])
-    assert [g["grange"] for g in GrangeApi(grange.port).agents().body["granges"]] == \
-        ["djp3", "bob", r"bob\x07", r"bob\x1b"]
+    """A lead agent's id on the board; and in the mesh a grange's id, a lead agent's, and the
+    names of the groups."""
+    api = GrangeApi(grange.port)
+    grange.set_leads([lead("bob-docs"), lead("bob-docs\x07"), lead("bob-docs\x1b")])
+    assert [la["lead_agent"] for la in api.agents().body["groups"][0]["lead_agents"]] == \
+        ["bob-docs", r"bob-docs\x07", r"bob-docs\x1b"]
+    grange.mesh = mesh("djp3", [mesh_peer("100.64.0.6:7789", "alice"), mesh_peer("100.64.0.7:7789", "alice\x07")],
+                       [known("bob-docs"), known("bob-docs\x07")], groups=["default", "default\x07"])
+    said = api.mesh().body
+    assert [p["id"] for p in said["peers"]] == ["alice", r"alice\x07"]
+    assert [la["lead_agent"] for la in said["lead_agents"]] == ["bob-docs", r"bob-docs\x07"]
+    assert (said["group"], said["groups"]) == ("default", ["default", r"default\x07"])
+
+
+def test_an_id_keeps_every_character_written_out_and_any_other_text_loses_what_a_terminal_would_obey():
+    """Two ids that differ must still differ once they are safe to draw: with the BEL left out,
+    "alice-web" and a BEL would be alice-web, and take its place. A backslash is doubled, or an
+    id that has those four characters would be the same again."""
+    said = cleaned({"grange": "djp3\x9b", "id": "bob\\x07", "lead_agent": "alice-web\x07",
+                    "group": "default\x1b[2J", "groups": ["default\n", "staging"],
+                    "board": [{"name": "default\x07"}, {"name": "default"}],       # two groups of a board
+                    "lead_agents": [{"lead_agent": "bob-docs\u2028", "agents": [
+                        {"github_account": "al\x1bice", "agent_name": "pr-7\x07 docs\nmore", "state": "bu\tsy"}]}],
+                    "last_error": "group\x1b]0;owned\x07 'x'\nis not 'y'", "counter": 7, "leaving": False})
+    assert said == {"grange": r"djp3\x9b", "id": r"bob\\x07", "lead_agent": r"alice-web\x07",
+                    "group": r"default\x1b[2J", "groups": [r"default\x0a", "staging"],
+                    "board": [{"name": r"default\x07"}, {"name": "default"}],
+                    "lead_agents": [{"lead_agent": r"bob-docs\u2028", "agents": [
+                        {"github_account": "alice", "agent_name": "pr-7 docs more", "state": "bu sy"}]}],
+                    "last_error": "group]0;owned 'x' is not 'y'", "counter": 7, "leaving": False}
 
 
 def test_a_field_cannot_pass_for_another_once_its_name_is_made_safe(grange):
-    grange.set_granges([entry("alice") | {"grange\x07": "bob", "gra\nnge": "bob"}])
-    alice = GrangeApi(grange.port).agents().body["granges"][1]
-    assert alice == entry("alice")
+    grange.set_leads([lead("alice-web") | {"lead_agent\x07": "bob-docs", "lead_\nagent": "bob-docs"}])
+    alice = GrangeApi(grange.port).agents().body["groups"][0]["lead_agents"][0]
+    assert alice == lead("alice-web")
 
 
-# ---- one grange's gossip message ---------------------------------------------------------------------
+# ---- one lead agent's gossip message -----------------------------------------------------------------
 def test_the_gossip_message_comes_back_as_text_that_says_all_of_it_and_is_safe_to_draw(grange):
     """It is shown and not read, so nothing in it is left out or replaced as `cleaned` would:
     what a terminal would obey is written as the escape JSON has for it. Read back, the text is
     the answer the grange gave."""
-    grange.gossip = {"alice": message("djp3", "alice", agents=[("fix \x1b[2J tests\u202e", "busy"), ("docs", "idle")],
-                                      djp3=[1000, 5, 2, 7.2], alice=[2000, 9, 3, None])}
+    grange.gossip = {"alice-web": message("djp3", "alice-web", [("fix \x1b[2J tests\u202e", "busy"), ("docs", "idle")],
+                                          granges={"djp3": [1000, 5, False], "alice": [2000, 9, True]},
+                                          digest={"bob-docs": [2, 40]})}
     api = GrangeApi(grange.port)
-    reply = api.gossip("alice")
+    reply = api.gossip("alice-web")
     assert reply.status == 200 and isinstance(reply.body, str) and not reply.stale
-    assert json.loads(reply.body) == grange.gossip["alice"]
+    assert json.loads(reply.body) == grange.gossip["alice-web"]
     assert "\x1b" not in reply.body and "\u202e" not in reply.body
-    assert '"name": "fix \\u001b[2J tests\\u202e",' in reply.body
+    assert '"agent_name": "fix \\u001b[2J tests\\u202e",' in reply.body
     rows = reply.body.splitlines()
-    assert rows[:5] == ["{", ' "proto": 2,', ' "group": "default",', ' "superuser_public_key_hash": null,', ' "from": "djp3",']
-    assert '  "alice": [2000, 9, 3, null]' in rows, "a digest entry is one row"
-    assert grange.requests[-1] == ("GET", "/v1/mesh/gossip?grange=alice")
+    assert rows[:6] == ["{", ' "proto": 3,', ' "group": {', '  "name": "default",',
+                        '  "group_superuser_public_key_hash": null,', '  "sending_grange": "djp3",']
+    assert '   "alice": [2000, 9, true]' in rows, "an entry of the list of granges is one row"
+    assert '   "bob-docs": [2, 40],' in rows, "and so is one of the digest of lead agents"
+    assert grange.requests[-1] == ("GET", "/v1/mesh/gossip?lead_agent=alice-web")
 
-    none = api.gossip("nobody")                       # no record held: 200, the digest, and no body (R5.36)
-    assert json.loads(none.body)["records"] == [] and '"alice": [2000, 9, 3, null]' in none.body
+    none = api.gossip("carol-api")                    # no key remembered for it: 200, the list of granges and
+    said = json.loads(none.body)["group"]             # the digest whole, and neither a key entry nor a statement
+    assert said["key_entries"] == [] and said["lead_agent_statements"] == []        # (R5.36)
+    assert '"alice": [2000, 9, true]' in none.body and '"bob-docs": [2, 40]' in none.body
+
+
+def test_the_gossip_message_is_asked_for_by_lead_agent_and_by_group(grange):
+    """GET /v1/mesh/gossip is about one group, as GET /v1/mesh is (R5.19): the same id may be a
+    lead agent of two."""
+    api = GrangeApi(grange.port)
+    two_groups(grange)
+    reply = api.gossip("alice-web", "staging")
+    assert grange.requests[-1] == ("GET", "/v1/mesh/gossip?lead_agent=alice-web&group=staging")
+    assert json.loads(reply.body)["group"]["name"] == "staging"
+    assert json.loads(api.gossip("alice-web", "default").body)["group"]["name"] == "default"
+    assert api.gossip("alice-web", "nowhere") is None, "404: a group this grange does not carry"
+    with pytest.raises(ApiError) as refused:
+        api.gossip("alice-web")
+    assert refused.value.status == 400, "it carries several, and none was named"
 
 
 def test_a_grange_without_the_gossip_route_answers_none_and_one_with_it_refuses_what_is_no_id(grange):
     api = GrangeApi(grange.port)
-    assert api.gossip("alice") is None, "404: a grange older than the route"
+    assert api.gossip("alice-web") is None, "404: a grange without the route"
     grange.gossip = {}
     with pytest.raises(ApiError) as refused:
         api.gossip("Not An Id\x07")
-    assert refused.value.status == 400 and refused.value.message.startswith("grange must be a grange id")
-    assert grange.requests[-1] == ("GET", "/v1/mesh/gossip?grange=Not%20An%20Id%07"), "the id goes as one value"
+    assert refused.value.status == 400 and refused.value.message.startswith("lead_agent must be a lead agent id")
+    assert grange.requests[-1] == ("GET", "/v1/mesh/gossip?lead_agent=Not%20An%20Id%07"), "the id goes as one value"
     grange.stale = STALE_BODY
-    assert api.gossip("alice").stale, "503 while the image is out of date, like every route"
+    assert api.gossip("alice-web").stale, "503 while the image is out of date, like every route"
 
+
+def test_the_gossip_messages_of_the_requirements_come_back_whole(grange):
+    """Example 8 of section 5.5 (tests/answers): a key entry and a statement as they are signed,
+    their long strings cut short as the requirements cut them."""
+    held = answer("gossip-1.2-statement-held.json")
+    grange.gossip = {"alice-web": held, "bob-docs": answer("gossip-1.2-key-and-no-statement.json")}
+    api = GrangeApi(grange.port)
+    text = api.gossip("alice-web").body
+    assert json.loads(text) == held
+    assert '     "expires_at": 1798034700000,' in text.splitlines(), "a number is as it was signed"
+    assert '"sig": "tt0WaE8o2vlSRtfqDbCAM5rA…"' in text, "and a character that draws as itself is itself"
+    bobs = json.loads(api.gossip("bob-docs").body)["group"]
+    assert [k["signed"]["lead_agent"] for k in bobs["key_entries"]] == ["bob-docs"]
+    assert bobs["lead_agent_statements"] == [], "his last statement has expired"

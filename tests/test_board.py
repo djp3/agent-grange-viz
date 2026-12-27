@@ -1,22 +1,22 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""farms.Watch: GET /v1/agents is the whole board every time, so what changed is worked out by
-comparing one board with the next."""
+"""board.Watch: GET /v1/agents is the whole board every time, so what changed is worked out by
+comparing one board with the next. A board here is one group's: lead agent id -> its agents."""
 from __future__ import annotations
 
 import pytest
 
-from farms import Watch
+from board import Watch
 from model import Agent
 
 
-def board(**farms) -> dict:
-    """grange id -> its agents, from "name:state" words."""
-    return {gid: [Agent(*word.split(":")) for word in words] for gid, words in farms.items()}
+def board(**leads) -> dict:
+    """lead agent id -> its agents, from "name:state" words."""
+    return {lead: [Agent(*word.split(":")) for word in words] for lead, words in leads.items()}
 
 
 def told(watch: Watch, now: float = 0.0) -> list:
-    return [(c.grange, c.kind, c.name, c.before, c.after) for c in watch.news(now)]
+    return [(c.lead, c.kind, c.name, c.before, c.after) for c in watch.news(now)]
 
 
 def test_the_first_board_is_where_it_starts_not_news():
@@ -39,19 +39,20 @@ def test_an_agent_that_starts_ends_or_changes_state_is_one_change_each():
     assert len(watch.news(9.0)) == 3, "the same board again is no news"
 
 
-def test_a_grange_that_comes_or_goes_is_one_change_with_its_agents():
-    """Not one "ended" for each agent it had: they did not end, their grange stopped being heard."""
+def test_a_lead_agent_that_comes_or_goes_is_one_change_with_its_agents():
+    """Not one "ended" for each agent it had: they did not end, its statement stopped standing."""
     watch = Watch()
     watch.take(board(alice=["a:busy", "b:idle", "c:busy"]), now=0.0)
-    watch.take(board(), now=4.0, why={"alice": "expired"})
-    watch.take(board(alice=["a:busy"], carol=["x:idle", "y:idle"]), now=9.0, why={"alice": "back on the board"})
+    watch.take(board(), now=4.0, why={"alice": "its statement expired"})
+    watch.take(board(alice=["a:busy"], carol=["x:idle", "y:idle"]), now=9.0, why={"alice": "it signed again"})
     news = watch.news(9.0)
-    assert [(c.grange, c.kind, c.agents, c.note, c.name) for c in news] == [
-        ("alice", "off", 3, "expired", ""), ("alice", "on", 1, "back on the board", ""), ("carol", "on", 2, "", "")]
+    assert [(c.lead, c.kind, c.agents, c.note, c.name) for c in news] == [
+        ("alice", "off", 3, "its statement expired", ""), ("alice", "on", 1, "it signed again", ""),
+        ("carol", "on", 2, "", "")]
     assert [c.age for c in news] == [5.0, 0.0, 0.0], "oldest first"
 
 
-def test_a_farm_that_reports_nobody_is_still_on_the_board():
+def test_a_lead_agent_that_lists_nobody_is_still_on_the_board():
     watch = Watch()
     watch.take(board(alice=[]), now=0.0)
     watch.take(board(alice=["a:busy"]), now=1.0)
@@ -62,7 +63,7 @@ def test_a_farm_that_reports_nobody_is_still_on_the_board():
 
 # ---- two sessions under one name are told apart by what they are doing -----------------------------
 def after(before: list, now: list) -> list:
-    """What is told when one farm's report goes from `before` to `now`."""
+    """What is told when one lead agent's statement goes from `before` to `now`."""
     watch = Watch()
     watch.take(board(alice=before), now=0.0)
     watch.take(board(alice=now), now=1.0)
@@ -81,7 +82,7 @@ def test_the_first_of_two_under_one_name_ending_is_that_one_ending():
     assert after(["task:busy", "task:idle"], ["task:idle"]) == [("ended", "task", "busy", "")]
 
 
-def test_the_order_a_farm_lists_its_agents_in_is_not_news():
+def test_the_order_a_lead_agent_lists_its_agents_in_is_not_news():
     assert after(["task:busy", "task:idle"], ["task:idle", "task:busy"]) == []
     assert after(["a:busy", "b:idle", "c:waiting"], ["c:waiting", "a:busy", "b:idle"]) == []
     assert after(["task:busy", "x:idle", "task:idle"], ["task:idle", "task:busy", "x:busy"]) == [
@@ -107,21 +108,36 @@ def test_while_the_board_refills_nobody_comes_or_goes():
     watch.take(board(), now=20.0, quiet=True)
     watch.take(board(alice=["a:busy"]), now=21.0, quiet=True)
     watch.take(board(alice=["a:busy"], bob=["b:busy"], dave=["d:idle"]), now=22.0, quiet=True)
-    assert watch.news(22.0) == [], "bob did not leave and come back, and dave, new here, is where his farm starts"
+    assert watch.news(22.0) == [], "bob did not leave and come back, and dave, new here, is where his starts"
     watch.take(board(alice=["a:busy"], bob=["b:busy"], dave=["d:idle"], erin=["e:busy"]), now=30.0)
-    assert [(c.grange, c.kind, c.agents) for c in watch.news(30.0)] == [("erin", "on", 1)], "from there on it is news"
+    assert [(c.lead, c.kind, c.agents) for c in watch.news(30.0)] == [("erin", "on", 1)], "from there on it is news"
     assert watch.since == 0.0, "and it has been watching since the first board"
 
 
-def test_a_grange_that_is_slow_to_come_back_after_the_restart_did_not_come_onto_the_board():
-    """The refill is quiet for a few seconds; a record can take longer. What its farm said
-    before the restart is still known, so there is nothing to tell."""
+def test_a_lead_agent_whose_statement_is_back_with_the_refill_neither_went_nor_came():
+    """The refill is quiet for a few seconds, and the first repair brings every statement the
+    other grange has (R5.31). What each lead agent said before the restart is still known, so
+    there is nothing to tell."""
     watch = Watch()
     watch.take(board(alice=["a:busy"], bob=["b:busy"]), now=0.0)
     watch.forget()
     watch.take(board(alice=["a:busy"]), now=20.0, quiet=True)
+    watch.take(board(alice=["a:busy"], bob=["b:busy"]), now=21.0, quiet=True)
     watch.take(board(alice=["a:busy"], bob=["b:busy"]), now=45.0)        # long after the quiet
     assert watch.news(45.0) == []
+
+
+def test_a_lead_agent_that_is_not_back_once_the_board_has_refilled_went_off_it():
+    """Its statement expired while this grange was down, or no grange it has reached holds it."""
+    watch = Watch()
+    watch.take(board(alice=["a:busy"], bob=["b:busy", "c:idle"]), now=0.0)
+    watch.forget()
+    watch.take(board(alice=["a:busy"]), now=20.0, quiet=True)
+    assert watch.news(20.0) == [], "not yet: the board is still refilling"
+    watch.take(board(alice=["a:busy"]), now=26.0)
+    assert [(c.lead, c.kind, c.agents) for c in watch.news(26.0)] == [("bob", "off", 2)]
+    watch.take(board(alice=["a:busy"], bob=["b:busy"]), now=40.0, why={"bob": "it signed again"})
+    assert [(c.lead, c.kind, c.agents, c.note) for c in watch.news(40.0)][1:] == [("bob", "on", 1, "it signed again")]
 
 
 def test_what_really_changed_while_this_grange_was_down_is_told_when_it_is_heard_again():
@@ -134,52 +150,26 @@ def test_what_really_changed_while_this_grange_was_down_is_told_when_it_is_heard
     assert [c.age for c in watch.news(20.0)] == [19.0, 0.0], "what already happened is still what happened"
 
 
-# ---- a farm that has not reported is not a farm with nobody in it -----------------------------------
-def test_a_farm_that_has_not_reported_changes_nothing():
-    """A teammate's grange restarts: its record comes with no agents and no farm age, and a
-    few seconds later its farm reports the same agents again. Nobody ended, nobody started."""
+# ---- coming onto the board, and going off it --------------------------------------------------------
+def test_a_lead_agent_that_comes_onto_the_board_is_told_at_once_with_its_agents():
+    watch = Watch()
+    watch.take(board(alice=["a:busy"]), now=0.0)
+    watch.take(board(alice=["a:busy"], carol=["x:idle", "y:idle"]), now=5.0, why={"carol": "its first statement"})
+    assert [(c.lead, c.kind, c.agents, c.note, c.age) for c in watch.news(5.0)] == [
+        ("carol", "on", 2, "its first statement", 0.0)], "one line, with her agents, and how she came"
+    watch.take(board(alice=["a:busy"]), now=20.0, why={"carol": "its key was replaced"})
+    watch.take(board(alice=["a:busy"], carol=["x:idle"]), now=41.0)
+    assert [(c.kind, c.agents, c.note) for c in watch.news(41.0)][1:] == [("off", 2, "its key was replaced"),
+                                                                          ("on", 1, "")]
+
+
+def test_a_statement_signed_again_with_the_same_agents_is_no_news():
+    """That is how a lead agent stays on the board (R4.20): every few minutes, the same list."""
     watch = Watch()
     watch.take(board(alice=["a:busy", "b:idle"]), now=0.0)
-    watch.take({"alice": None}, now=5.0)
-    assert watch.news(5.0) == [] and watch.board() == {"alice": None}
-    watch.take(board(alice=["a:busy", "b:idle"]), now=12.0)
-    assert watch.news(12.0) == []
-    watch.take({"alice": None}, now=20.0)
-    watch.take(board(alice=["a:waiting"]), now=28.0)     # this time something did change meanwhile
-    assert told(watch) == [("alice", "state", "a", "busy", "waiting"), ("alice", "ended", "b", "idle", "")]
-
-
-def test_the_first_report_of_a_farm_never_heard_is_where_it_starts():
-    """The viewer opens a moment after the grange did: its own farm has not pushed yet."""
-    watch = Watch()
-    watch.take({"me": None, "alice": None}, now=0.0)
-    watch.take({"me": [Agent("x", "busy"), Agent("y", "idle")], "alice": None}, now=20.0)
-    watch.take(board(me=["x:busy", "y:idle"], alice=["a:busy"]), now=25.0)
-    assert watch.news(25.0) == [], "nobody started: they were there before anyone was told"
-    watch.take(board(me=["x:waiting", "y:idle"], alice=["a:busy"]), now=30.0)
-    assert told(watch) == [("me", "state", "x", "busy", "waiting")]
-
-
-def test_a_grange_that_comes_onto_the_board_is_told_when_its_farm_is_first_heard():
-    watch = Watch()
-    watch.take(board(alice=["a:busy"]), now=0.0)
-    watch.take({**board(alice=["a:busy"]), "carol": None}, now=5.0, why={"carol": "first record"})
-    assert watch.news(5.0) == [], "her grange is there; what her farm says is not known yet"
-    watch.take(board(alice=["a:busy"], carol=["x:idle", "y:idle"]), now=14.0)
-    assert [(c.grange, c.kind, c.agents, c.note, c.age) for c in watch.news(14.0)] == [
-        ("carol", "on", 2, "first record", 0.0)], "one line, with her agents, and how she came"
-    watch.take(board(alice=["a:busy"]), now=20.0, why={"carol": "left"})
-    watch.take({**board(alice=["a:busy"]), "carol": None}, now=30.0, why={"carol": "back on the board"})
-    watch.take(board(alice=["a:busy"], carol=["x:idle"]), now=41.0)
-    assert [(c.kind, c.agents, c.note) for c in watch.news(41.0)][1:] == [("off", 2, "left"), ("on", 1, "back on the board")]
-
-
-def test_a_grange_whose_farm_was_never_heard_goes_without_a_word():
-    watch = Watch()
-    watch.take(board(alice=["a:busy"]), now=0.0)
-    watch.take({**board(alice=["a:busy"]), "carol": None}, now=5.0)
-    watch.take(board(alice=["a:busy"]), now=9.0, why={"carol": "left"})
-    assert watch.news(9.0) == [], "no agents of hers were ever on the board to go off it"
+    for at in (100.0, 200.0, 300.0):
+        watch.take(board(alice=["a:busy", "b:idle"]), now=at)
+    assert watch.news(300.0) == []
 
 
 def test_only_the_newest_changes_are_kept():

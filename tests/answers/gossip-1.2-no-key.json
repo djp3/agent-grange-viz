@@ -1,0 +1,37 @@
+{
+ "proto": 3,
+ "group": {
+  "name": "default",
+  "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
+  "sending_grange": "djp3",
+  "granges": {
+   "djp3": [
+    1763323200123,
+    418,
+    false
+   ],
+   "alice": [
+    1763322000047,
+    535,
+    false
+   ],
+   "bob": [
+    1763321990310,
+    541,
+    false
+   ]
+  },
+  "lead_agent_digest": {
+   "alice-web": [
+    1,
+    12
+   ],
+   "bob-docs": [
+    2,
+    40
+   ]
+  },
+  "key_entries": [],
+  "lead_agent_statements": []
+ }
+}

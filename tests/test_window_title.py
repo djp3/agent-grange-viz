@@ -60,7 +60,7 @@ def test_the_mac_app_shows_the_same_words_until_the_viewer_sets_its_own():
 
 
 # ---- which granges count --------------------------------------------------------------------------
-def test_with_the_mesh_a_grange_counts_while_it_is_bound_and_its_record_is_healthy():
+def test_a_grange_counts_while_it_is_bound_and_its_report_is_held():
     snap = Snapshot(has_mesh=True, peers=[healthy("alice", bound=True), healthy("carol", bound=False),
                                          Peer(key="judy", name="judy", bound=False),
                                          Peer(key="frank", name="frank", bound=True, gone=Gone("expired", 30.0)),
@@ -68,32 +68,20 @@ def test_with_the_mesh_a_grange_counts_while_it_is_bound_and_its_record_is_healt
     assert main.bound_nodes(snap) == 1, "alice alone: carol is not bound yet, and frank and mira have gone"
 
 
-def test_a_binding_alone_does_not_keep_a_dish_once_the_record_has_gone():
+def test_a_binding_alone_does_not_keep_a_dish_once_the_report_has_gone():
     """A binding is never cleared, so it outlives the grange it named: a lid shut an hour ago
-    is still bound. With the mesh or without it, the same team reads the same."""
+    is still bound."""
     gone = [Peer(key="frank", name="frank", bound=True, gone=Gone("expired", 3600.0))]
     assert main.bound_nodes(Snapshot(has_mesh=True, peers=[healthy("alice", bound=True)] + gone)) == 1
-    gone[0].bound = None
-    assert main.bound_nodes(Snapshot(has_mesh=False, peers=[healthy("alice")] + gone)) == 1
 
 
-def test_without_the_mesh_a_record_held_stands_in():
-    snap = Snapshot(has_mesh=False, peers=[healthy("alice"), healthy("bob"),
-                                          Peer(key="judy", name="judy", tailnet=Tailnet(online=True)),
-                                          Peer(key="frank", name="frank", gone=Gone("expired", 30.0))])
-    assert all(p.bound is None for p in snap.peers)
-    assert main.bound_nodes(snap) == 2
-
-
-def test_a_grange_on_two_devices_is_one_grange():
-    """A sidecar registered again leaves its old device listed beside the new one, both named
-    grange-alice, and the viewer gives each the record held for alice: two columns, one grange."""
-    old = healthy("alice")
-    old.key, old.address, old.hostname = "100.64.0.6:7789", "100.64.0.6:7789", "grange-alice"
-    new = healthy("alice")
-    new.key, new.address, new.hostname = "100.64.0.21:7789", "100.64.0.21:7789", "grange-alice"
-    snap = Snapshot(has_mesh=False, peers=[old, new, healthy("bob")])
-    assert main.bound_nodes(snap) == 2
+def test_without_the_mesh_nobody_is_known_to_be_reached():
+    """Who is bound, and whose report is held, is the mesh's to say. The sidecar's devices alone
+    say that a teammate's laptop is on, not that its grange is heard from."""
+    snap = Snapshot(has_mesh=False, peers=[Peer(key="judy", name="judy", tailnet=Tailnet(online=True)),
+                                          Peer(key="alice", name="alice", tailnet=Tailnet(online=True, path="direct"))])
+    assert all(p.bound is None and p.report is None for p in snap.peers)
+    assert main.bound_nodes(snap) == 0
 
 
 def test_a_grange_bound_at_two_addresses_is_one_grange():
@@ -113,20 +101,19 @@ def test_nothing_is_bound_while_nothing_answers():
 def test_nothing_is_bound_while_this_granges_image_is_out_of_date():
     """Every route answers 503 then (R5.16), which is an answer: the viewer keeps the last
     picture. But a grange with a stale image has stopped gossiping, and reaches nobody."""
-    snap = Snapshot(has_mesh=False, peers=[healthy("alice"), healthy("bob"), healthy("carol")])
+    snap = Snapshot(has_mesh=True, peers=[healthy(name, bound=True) for name in ("alice", "bob", "carol")])
     assert snap.reachable and main.bound_nodes(snap) == 3
     snap.me.image_stale = True
     assert main.bound_nodes(snap) == 0
-    with_mesh = Snapshot(has_mesh=True, peers=[healthy("alice", bound=True)], me=Me(image_stale=True))
-    assert main.bound_nodes(with_mesh) == 0
+    assert main.bound_nodes(Snapshot(has_mesh=True, peers=[healthy("alice", bound=True)], me=Me(image_stale=True))) == 0
 
 
 def test_the_demo_counts_its_bound_granges():
     snap = DemoSource(start=165.0).snapshot()
     bound = {p.name for p in snap.peers if p.bound}
-    held_too = {p.name for p in snap.peers if p.bound and p.record is not None}
-    assert bound - held_too == {"frank"}, "his lid is shut: bound still, his record expired"
-    assert "judy" not in bound                                  # refused every time: never bound
+    held_too = {p.name for p in snap.peers if p.bound and p.report is not None}
+    assert bound - held_too == {"frank"}, "his lid is shut: bound still, his report expired"
+    assert "judy" not in bound                                  # her grange carries another group: never bound
     assert len(held_too) > 10 and main.bound_nodes(snap) == len(held_too)
     assert main.window_title(main.bound_nodes(snap)).count("📡") == 10
 

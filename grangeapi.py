@@ -1,11 +1,11 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The grange's local API on 127.0.0.1:<GRANGE_PORT>: GET /health, /version and /v1/agents, and
-the routes the viewer reads the mesh and the tailnet from once a grange has them
-(docs/openapi.yaml): GET /v1/mesh, GET /v1/mesh/gossip, GET /v1/tailnet and POST
-/v1/tailnet/ping. It is all the viewer reads. The sidecar is reached through the grange and no
-other way.
+The grange's local API on 127.0.0.1:<GRANGE_PORT>, as a grange of agent-grange 1.2.0 serves
+it (docs/openapi.yaml): GET /health, /version and /v1/agents, and the four routes the viewer
+reads the mesh and the tailnet from: GET /v1/mesh, GET /v1/mesh/gossip, GET /v1/tailnet and
+POST /v1/tailnet/ping. It is all the viewer reads. The sidecar is reached through the grange
+and no other way.
 
 Three things are told apart, because the viewer draws each differently:
 
@@ -16,8 +16,9 @@ Three things are told apart, because the viewer draws each differently:
     stale=True; it is a state to show, not an error;
   • anything else that is not a 200 raises ApiError.
 
-A grange that does not have one of the newer routes answers 404 to it. That is told apart
-too: the method answers None, which the viewer draws as "not known".
+A 404 from one of the four is told apart too: the method answers None, which the viewer
+draws as "not known". A grange answers it for a group it does not carry (R5.19), and a
+grange older than the route for the route itself.
 
 Every word in an answer is made safe to draw as it comes in here (`cleaned`), whichever field
 it is in. Many were typed on another machine, and a terminal obeys what it is sent: it would
@@ -25,9 +26,9 @@ clear the screen for an escape sequence in a teammate's id, or fill the clipboar
 is shown as it is and not read: the gossip message. It leaves here as text, written out again
 as JSON in which every such character is its \\u escape (`fmt.json_text`).
 
-The viewer never writes: PUT /v1/farm is agent-farm's and is not here. Its one POST asks the
-grange for a ping. That sends a packet and changes nothing the grange holds but the last
-result it keeps for that device.
+The viewer never writes: PUT /v1/statement is a lead agent's and PUT /v1/key a super user's,
+and neither is here. Its one POST asks the grange for a ping. That sends a packet and changes
+nothing the grange holds but the last result it keeps for that device.
 """
 from __future__ import annotations
 
@@ -41,12 +42,14 @@ from typing import Any, Optional
 from fmt import json_text, one_id, one_line
 from model import DEFAULT_PORT
 
-MAX_BODY = 8 << 20                       # a grange holds at most 1000 records of 200 agents
+MAX_BODY = 32 << 20                      # a board gives each lead agent's key entry, about 5 KB, with its
+                                         # agents, and a group has at most 1000 lead agents (R5.17)
 SIDECAR_WAIT = 2.0                       # how long a grange may wait on its sidecar's daemon before it
                                          # answers /v1/tailnet, and for a pong (R5.26, R5.27)
 NOT_NOW = (404, 429, 502)                # a ping there is nothing to learn from: no such route or address,
                                          # another ping still running, the daemon out of reach
-IDS = ("grange", "id")                   # the fields that name a grange
+IDS = ("grange", "id", "lead_agent", "group", "groups", "name")     # the fields that name a grange, a lead
+                                                                    # agent or a group (`name`: a board's group)
 
 
 def cleaned(value: Any, field: str = "") -> Any:
@@ -61,6 +64,12 @@ def cleaned(value: Any, field: str = "") -> Any:
     if isinstance(value, list):
         return [cleaned(v, field) for v in value]
     return value
+
+
+def _query(**named) -> str:
+    """?name=value&… for every one that has a value; nothing when none has."""
+    pairs = [f"{name}={urllib.parse.quote(str(value), safe='')}" for name, value in named.items() if value]
+    return "?" + "&".join(pairs) if pairs else ""
 
 
 class Unreachable(OSError):
@@ -108,17 +117,22 @@ class GrangeApi:
         held = wait if (after is not None and wait is not None) else 0.0
         return self._get(path, timeout=self.timeout + max(0.0, held))
 
-    def mesh(self) -> Optional[Reply]:
-        """GET /v1/mesh, what the grange knows itself; None while it does not have the route (404)."""
-        return self._unless(("GET", "/v1/mesh"), (404,))
+    def mesh(self, group: Optional[str] = None) -> Optional[Reply]:
+        """GET /v1/mesh, what the grange knows itself of one group: `group`, or the one it
+        carries when none is named. None when it answers 404: it does not carry that group, or
+        has not the route. A grange that carries several and is asked for none answers 400
+        (R5.19), which raises ApiError."""
+        return self._unless(("GET", "/v1/mesh" + _query(group=group)), (404,))
 
-    def gossip(self, grange: str) -> Optional[Reply]:
-        """GET /v1/mesh/gossip?grange=<id>: what this grange holds of one grange, as the gossip
-        message it would send: its header, its whole digest, and that grange's record, or no
-        record when it holds none. The Reply's body is text: the message as JSON, to be shown
-        and not read (`fmt.json_text`). None while the grange does not have the route (404).
-        An id it will not answer for is a 400, and raises ApiError."""
-        path = "/v1/mesh/gossip?grange=" + urllib.parse.quote(grange, safe="")
+    def gossip(self, lead_agent: str, group: Optional[str] = None) -> Optional[Reply]:
+        """GET /v1/mesh/gossip?lead_agent=<id>: what this grange holds of one lead agent, as the
+        gossip message it would send: what it puts on every message of the group, its whole
+        list of granges and its whole digest of lead agents, and that lead agent's key entry
+        and statement, or neither when it holds none (R5.36). The Reply's body is text: the
+        message as JSON, to be shown and not read (`fmt.json_text`). None when the grange
+        answers 404, as `mesh` says. An id it will not answer for is a 400, and raises
+        ApiError."""
+        path = "/v1/mesh/gossip" + _query(lead_agent=lead_agent, group=group)
         reply = self._unless(("GET", path), (404,), clean=False)
         if reply is not None and not reply.stale:
             reply.body = json_text(reply.body)
