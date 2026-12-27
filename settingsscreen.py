@@ -5,9 +5,10 @@ The settings: which grange the viewer reads.
 
 s opens them over the window, as agent-farm's s opens its settings, and esc returns. There
 are two: the address of the grange, and its port. Each is saved to the settings file when
-Enter says it is done, or when its field is left for the other, and the viewer goes over to
-that grange at once, with no restart. What is typed that is no address, or no port, is not
-saved, and the line under the fields says why.
+Enter says it is done, or when its field is left for the other with something else in it,
+and the viewer goes over to that grange at once, with no restart. A field left as it was is
+no word at all: looking through the settings changes nothing. What is typed that is no
+address, or no port, is not saved, and the line under the fields says why.
 
 That line otherwise says how the reading goes: which grange is read, and whether it answers.
 It is where to see that something answers at the address just typed.
@@ -15,7 +16,8 @@ It is where to see that something answers at the address just typed.
 AGENT_GRANGE_VIZ_GRANGE (settings.py) names a grange for one run, over what is saved here. A
 viewer started with it says so on this screen, since what the fields hold is then not what
 it read as it started. What is typed here is read from then on all the same: it is the
-newest word, and the file keeps it.
+newest word, and the file keeps it. So is Enter on a field as it stands: it asks for the
+grange the fields name.
 
 Nothing here is drawn as it was typed unless it is an address or a port: what was refused is
 shown through fmt.one_line, cut short.
@@ -155,9 +157,12 @@ class SettingsScreen(Screen):
         self._show()
 
     # ---------------------------------------------------------------- what is typed
-    def _commit(self, box: Input) -> None:
+    def _commit(self, box: Input, asked: bool = True) -> None:
         """A field is done: what it holds is saved when it is an address, or a port, and the
-        viewer reads the grange the two fields name. An emptied field is the usual one again."""
+        viewer reads the grange the two fields name. An emptied field is the usual one again.
+        `asked` is whether Enter said so. A field that was only left is read when it holds
+        something else than it did, and not otherwise: the viewer may have been started on
+        another grange than the settings name, and is not to leave it for a Tab."""
         typed = box.value.strip()
         back = one_line(typed)[:SHOWN_MOST]
         if box.id == "grange-host":
@@ -177,19 +182,20 @@ class SettingsScreen(Screen):
         if changed:
             self.settings.save()
         self._note = None
-        self.read(self.settings.grange_host, self.settings.grange_port)
+        if changed or asked:
+            self.read(self.settings.grange_host, self.settings.grange_port)
         self._show()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         self._commit(event.input)
 
     def on_input_blurred(self, event: Input.Blurred) -> None:
-        """A field left for the other is done, as Enter says it is. One left because the
-        settings are closing, or because the whole window lost the keyboard, is not: half an
-        address is not one to go and read."""
+        """A field left for the other is done, as Enter says it is, when it was changed. One
+        left because the settings are closing, or because the whole window lost the keyboard,
+        is not: half an address is not one to go and read."""
         if self._leaving or self.focused is None or self.focused is event.input:
             return
-        self._commit(event.input)
+        self._commit(event.input, asked=False)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if self._note is not None:                   # typing another: what was said of the last is over

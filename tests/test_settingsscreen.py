@@ -191,6 +191,29 @@ async def test_enter_on_what_is_already_set_reads_the_grange_the_settings_name(i
 
 
 @drive
+async def test_a_field_left_as_it_was_changes_nothing(isolated, monkeypatch):
+    """A viewer started on a grange named in the environment stays on it while the settings
+    are only looked through: Tab from a field to the other, with nothing typed, is no word to
+    go and read the grange the settings name. A field that was changed and then left is one."""
+    monkeypatch.setenv(settings.GRANGE_ENV, "10.0.0.5:17981")
+    there = Scripted(Snapshot(reachable=False, ever_reached=True, unreachable_for=12.0, host="10.0.0.5", port=17981))
+    app, made = window(there)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        await pilot.press("s")
+        await pilot.pause()
+        await pilot.press("tab", "shift+tab", "tab")
+        await pilot.pause()
+        assert app.screen.focused is field(app, "port")
+        assert not made and app.source is there, "it reads the grange it was started on"
+        assert says(app).startswith("✗ Reading 10.0.0.5:17981") and not (isolated / "settings.json").exists()
+        await pilot.press(*"17981", "shift+tab")
+        await pilot.pause()
+        assert [(s.snap.host, s.snap.port) for s in made] == [("127.0.0.1", 17981)]
+        assert saved(isolated) == {"grange_host": "127.0.0.1", "grange_port": 17981}
+
+
+@drive
 async def test_in_the_demo_what_is_typed_is_saved_for_the_next_start(isolated):
     """The demo reads no grange, and goes over to none: not when a field is left as it was, and
     not when another address is typed. Its window is given the way to another grange as every
