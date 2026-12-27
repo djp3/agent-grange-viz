@@ -538,6 +538,7 @@ def test_a_mesh_that_names_no_group_is_not_taken_for_the_one_shown(grange):
     src.poll_api()
     snap = src.snapshot()
     assert not snap.has_mesh and snap.peers == [] and snap.me.group == "default"
+    assert snap.mesh_unread, "it answered, and what it said is not read: not a route that is silent"
 
 
 def test_a_grange_that_comes_onto_the_list_came_as_the_grange_admitted_it(grange):
@@ -797,6 +798,7 @@ def test_a_board_that_is_not_by_group_is_said_to_be_in_one_line_and_nobody_is_re
     assert snap.note == "this grange's board is not by group; this viewer reads protocol 3 (agent-grange 1.2.0)"
     assert snap.leads == [] and snap.news == [] and snap.watched is None and (snap.me.group, snap.me.groups) == ("", ())
     assert news.unknown(snap) == "not known: your grange's board lists no group", "so no view says nobody is there"
+    assert not snap.has_mesh and not snap.mesh_unread, "404: that route has not answered"
     alice = by_name(snap)["alice"]
     assert len(snap.peers) == 1 and alice.report is None and alice.tailnet is not None, "her device, and no record"
     assert grange.asked_mesh() == [None], "no group is known to ask about"
@@ -808,6 +810,7 @@ def test_a_board_that_is_not_by_group_is_said_to_be_in_one_line_and_nobody_is_re
     snap = src.snapshot()
     assert snap.note == "this grange speaks protocol 2; this viewer reads protocol 3 (agent-grange 1.2.0)"
     assert snap.leads == []
+    assert not snap.has_mesh and snap.mesh_unread, "it answered: the protocol is read from that answer, and no more"
 
 
 # ---- nothing answers, the image is stale, the grange restarts --------------------------------------

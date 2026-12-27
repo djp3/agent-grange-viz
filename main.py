@@ -302,9 +302,9 @@ class GrangeViz(App):
         if before.sidecar.state != now.sidecar.state:
             log.info("sidecar: %s (was %s)%s", now.sidecar.state, before.sidecar.state,
                      f": {', '.join(now.sidecar.health)}" if now.sidecar.health else "")
-        if before.has_mesh != now.has_mesh and not now.refusing:
+        if (before.has_mesh, before.mesh_unread) != (now.has_mesh, now.mesh_unread) and not now.refusing:
             log.info("GET /v1/mesh %s", "answers: gossip and reports are live" if now.has_mesh else
-                     "has not answered")
+                     "answers in a shape this viewer does not read" if now.mesh_unread else "has not answered")
         if before.has_tailnet != now.has_tailnet and not now.refusing:
             log.info("GET /v1/tailnet %s", "answers: the sidecar and its devices are live" if now.has_tailnet else
                      "has not answered")
@@ -504,10 +504,12 @@ class GrangeViz(App):
             if width >= 140:
                 found = me.peers_discovered if me.peers_discovered is not None else len(self.shown.peers)
                 right.append(f"{found} found" + (f" · {me.peers_live} live" if me.peers_live is not None else ""), style=MUTED)
-                silent = [route for route, has in (("/v1/mesh", snap.has_mesh), ("/v1/tailnet", snap.has_tailnet))
-                          if not has and not snap.demo]
+                silent = [route for route, has in (("/v1/mesh", snap.has_mesh or snap.mesh_unread),
+                                                   ("/v1/tailnet", snap.has_tailnet)) if not has and not snap.demo]
                 if silent:
                     right.append(f" · {', '.join(silent)}: no answer", style=MUTED)
+                if snap.mesh_unread and not snap.has_mesh and not snap.demo:     # it answered, and is not read
+                    right.append(" · /v1/mesh: another shape", style=MUTED)
         if snap.demo:                                 # where the demo is in its loop, and how fast it runs
             right.append(("   " if right.cell_len else "") + snap.loop, style=INK2)
             paused = getattr(self.source, "paused", False)

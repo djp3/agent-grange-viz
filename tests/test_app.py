@@ -557,6 +557,21 @@ async def test_the_header_does_not_say_the_mesh_route_is_missing():
 
 
 @drive
+async def test_the_header_tells_a_mesh_in_another_shape_from_one_that_has_not_answered(caplog):
+    """An older grange answers GET /v1/mesh. That is not "no answer", in the header or in the log."""
+    older = today([healthy("alice")], mesh_unread=True, has_tailnet=False)
+    app = main.GrangeViz(Scripted(older), live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        assert "/v1/tailnet: no answer · /v1/mesh: another shape" in text_of(app, "#head")
+    with caplog.at_level("INFO"):
+        main.GrangeViz.note_changes(today([healthy("alice")]), older)
+        main.GrangeViz.note_changes(older, today([healthy("alice")]))
+    said = [r.getMessage() for r in caplog.records if "/v1/mesh" in r.getMessage()]
+    assert said == ["GET /v1/mesh answers in a shape this viewer does not read", "GET /v1/mesh has not answered"]
+
+
+@drive
 async def test_the_header_names_each_route_the_grange_has_not_answered():
     """A grange that has answered neither GET /v1/mesh nor GET /v1/tailnet; one that answers
     both leaves the header nothing to say."""

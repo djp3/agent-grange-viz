@@ -687,8 +687,10 @@ class LiveSource:
             snap.unreachable_for = None if self._reachable or self._lost_at is None else now - self._lost_at
             stale = self._stale is not None           # 503 on every route: nothing it said is handed on
             group = self._group()
-            snap.has_mesh = (self._has_mesh and self._mesh is not None and not stale
-                             and group is not None and self._mesh.get("group") == group)    # of the group shown
+            answered = self._has_mesh and self._mesh is not None and not stale
+            snap.has_mesh = answered and group is not None and self._mesh.get("group") == group    # of the group shown
+            # It was asked for the group shown, or for none where the board lists none, and is not of it
+            snap.mesh_unread = answered and not snap.has_mesh and self._mesh_asked == group
             snap.has_tailnet = self._has_tailnet and self._tailnet is not None and not stale
             snap.me = self._me_stale(now) if stale else self._me(now, group, snap.has_mesh, snap.has_tailnet)
             snap.sidecar = self._sidecar(now) if snap.has_tailnet else Sidecar()

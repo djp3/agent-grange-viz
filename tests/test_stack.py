@@ -525,6 +525,35 @@ def test_nothing_says_the_mesh_route_does_not_exist():
     assert alice.at("gossip").lines[0] == stack.UNKNOWN and judy.at("report").lines[0] == stack.UNKNOWN
 
 
+def test_a_mesh_that_answered_in_another_shape_is_not_said_to_be_silent():
+    """An older grange answers GET /v1/mesh, and the protocol it speaks is read from that answer.
+    The line above that one does not say the route has not answered; nor does the panel, nor
+    any tip. Asking again in a minute will not change a shape, so nothing promises it."""
+    note = "this grange speaks protocol 2; this viewer reads protocol 3 (agent-grange 1.2.0)"
+    snap = today([healthy("alice"), device("judy", 14)], mesh_unread=True, note=note)
+    cols = stack.build(snap)
+    for text in everything_said(snap):
+        for line in text.split("\n"):
+            assert not ("/v1/mesh" in line and ("has not answered" in line or "asks again" in line)), line
+    assert stack.diagnosis(cols, snap, 400).plain.split("\n")[-2:] == [
+        " · the gossip and report rows come from GET /v1/mesh, which this grange answered in a shape this viewer does "
+        "not read: they read as not known; --demo shows them on made-up data", " · " + note]
+    judy = col(cols, "judy")
+    assert stack.tip_for(snap, cols, f"report:{judy.key}").plain == (
+        "· judy = not known\nThis comes from GET /v1/mesh, which your grange answered in a shape this viewer does not "
+        "read.")
+    assert stack.tip_for(snap, cols, "report:me").plain.split("\n")[1] == (
+        "Its counter comes from GET /v1/mesh, which your grange answered in a shape this viewer does not read.")
+    assert [t.plain for t in panels.liveness(snap, 72, 10)][1] == \
+        "  GET /v1/mesh answered in a shape this viewer does not read"
+
+    snap.has_tailnet = False                              # and a route that is silent is still said to be
+    said = stack.diagnosis(stack.build(snap), snap, 400).plain.split("\n")
+    assert said[-3].startswith(" · the headscale and tailnet rows come from GET /v1/tailnet, which this grange has "
+                               "not answered:")
+    assert said[-2].startswith(" · the gossip and report rows come from GET /v1/mesh, which this grange answered in")
+
+
 def test_nothing_speaks_of_a_grange_as_release_1_1_did():
     """A grange of 1.2.0 holds no record with a body and a rev, and has no farm: it reports
     itself, and lead agents say who the agents are. No text of the Stack or of its panels has

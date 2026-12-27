@@ -115,7 +115,8 @@ def liveness(snap: Snapshot, w: int, h: int) -> list:
                 T(("  cd docker && make update, in agent-grange", MUTED))]
     if not snap.has_mesh:                             # who is heard from, and how long ago, is the mesh's to say;
         return [_title("liveness", T(mark("none"), ("not known", INK)), w),      # the board says who is on it
-                T(("  this grange has not answered GET /v1/mesh", MUTED))] + _statements(snap)
+                T(("  GET /v1/mesh answered in a shape this viewer does not read" if snap.mesh_unread else
+                   "  this grange has not answered GET /v1/mesh", MUTED))] + _statements(snap)
     seen = {_label(p): p.report.seen_age for p in snap.peers if p.report is not None}
     worst = max(seen.values(), default=0)
     ok = "good" if worst < 20 else ("warn" if worst < 45 else "serious")

@@ -269,6 +269,9 @@ class Snapshot:
     unreachable_for: Optional[float] = None   # how long nothing has answered
     ever_reached: bool = True            # False until the first answer: "not started" reads differently
     has_mesh: bool = False               # GET /v1/mesh answered: gossip, bindings and reports are real
+    mesh_unread: bool = False            # GET /v1/mesh answered, and not in a shape this viewer reads: it names
+                                         # no group the board lists, as an older grange's does not. has_mesh
+                                         # is then False, and the views say which of the two it is
     has_tailnet: bool = False            # GET /v1/tailnet answered: the sidecar and the devices are real
     demo: bool = False                   # every name and number is made up
     port: int = DEFAULT_PORT
