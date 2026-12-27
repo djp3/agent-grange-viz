@@ -72,7 +72,7 @@ def test_a_secret_goes_to_the_keyring_on_standard_input_never_on_a_command_line(
 
 
 def test_a_secret_is_read_back_from_the_keyring(monkeypatch):
-    calls = _secret_tool(monkeypatch, out="pâté words\n".encode("utf-8"))
+    calls = _secret_tool(monkeypatch, out="pâté words".encode("utf-8"))
     assert REAL_READ_SECRET(NAME) == (("pâté words",), "")
     assert calls[0][0] == ["/usr/bin/secret-tool", "lookup", "service", "agent-grange-viz", "account", NAME]
     assert "text" not in calls[0][1] and "encoding" not in calls[0][1]
@@ -103,6 +103,14 @@ def test_a_secret_is_kept_and_read_as_utf8_whatever_the_locale_writes_text_in(tm
     body = (f"print(ascii((linux_desktop.keep_secret(NAME, {secret!a}), linux_desktop.read_secret(NAME))))")
     assert _a_python_of_its_own(tmp_path, body, LC_ALL="C") == ascii(("", ((secret,), "")))
     assert (tmp_path / "secret-tool.kept").read_bytes() == secret.encode("utf-8")
+
+
+@pytest.mark.parametrize("secret", ["hay\n", "hay\n\n", "\n", "a\rb", "a\r\nb", " hay ", "hay\t"])
+def test_a_secret_comes_back_as_it_was_kept_to_its_last_character(tmp_path, secret):
+    """secret-tool ends what it writes with a line feed for a terminal and not for a program:
+    one at the end of what is read is the secret's own, and is left on it."""
+    body = (f"print(ascii((linux_desktop.keep_secret(NAME, {secret!a}), linux_desktop.read_secret(NAME))))")
+    assert _a_python_of_its_own(tmp_path, body) == ascii(("", ((secret,), "")))
 
 
 def test_a_secret_that_cannot_be_written_and_an_item_that_is_not_text_are_said_not_raised(monkeypatch):
