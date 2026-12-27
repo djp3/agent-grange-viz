@@ -22,7 +22,9 @@ log = logging.getLogger("agent_grange_viz.linux")
 
 SECRET_TOOL = "/usr/bin/secret-tool"    # libsecret-tools: the desktop's keyring (GNOME Keyring, KWallet)
 SECRET_SERVICE = "agent-grange-viz"     # the keyring items the viewer keeps for itself
-SECRET_NAME = re.compile(r"[A-Za-z0-9._/-]{1,200}")
+# What a name may be. It is an argument of secret-tool's, which reads one that begins with a
+# hyphen as an option of its own: a name begins with a letter or a digit.
+SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 SECRET_TIMEOUT_S = 30           # the keyring may be asking the user to unlock it
 
 

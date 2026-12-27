@@ -20,7 +20,9 @@ log = logging.getLogger("agent_grange_viz.mac")
 SECURITY = "/usr/bin/security"
 KEYCHAIN_TIMEOUT_S = 120        # macOS may be showing the user an allow/deny dialog
 SECRET_SERVICE = "agent-grange-viz"     # the Keychain items the viewer keeps for itself
-SECRET_NAME = re.compile(r"[A-Za-z0-9._/-]{1,200}")     # what a name may be: it goes into a command
+# What a name may be. It goes into a command, where one that begins with a hyphen could be
+# read as an option: a name begins with a letter or a digit, as on Linux.
+SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 SECRET_TIMEOUT_S = 30
 
 

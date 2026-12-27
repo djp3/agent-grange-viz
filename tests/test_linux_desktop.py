@@ -129,6 +129,16 @@ def test_the_keyring_refusing_or_a_bad_name_is_said_not_raised(monkeypatch):
     assert REAL_READ_SECRET("two words")[0] == () and len(calls) == 1
 
 
+@pytest.mark.parametrize("name", ["--help", "-a", "--all", "-", "", "two words", "a" * 201])
+def test_a_name_secret_tool_would_read_as_an_option_is_refused_unrun(monkeypatch, name):
+    """`secret-tool lookup service agent-grange-viz account --help` prints its help and ends
+    well: the help would come back as the secret."""
+    calls = _secret_tool(monkeypatch, out=b"Usage: secret-tool ...")
+    assert REAL_READ_SECRET(name) == ((), "not a name a secret is kept under")
+    assert REAL_KEEP_SECRET(name, "hay") == "that is not a name a secret can be kept under"
+    assert calls == []
+
+
 def test_a_linux_desktop_keeps_secrets_through_the_two_functions_and_a_test_cannot_reach_them():
     with pytest.raises(pytest.fail.Exception):
         LinuxDesktop().read_secret(NAME)

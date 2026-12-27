@@ -148,12 +148,16 @@ def test_a_secret_goes_to_security_on_its_standard_input_as_hex_never_on_a_comma
     assert kwargs["input"].count("\n") == 1 and "pâté" not in kwargs["input"]
 
 
-@pytest.mark.parametrize("name", ["", "two words", 'a"b', "a;b", "a\nb", "a\\b", "$HOME", "ü", "a" * 201])
+@pytest.mark.parametrize("name", ["", "two words", 'a"b', "a;b", "a\nb", "a\\b", "$HOME", "ü", "a" * 201,
+                                  "-a", "--help", "-", "/etc", ".hidden"])
 def test_a_name_that_would_not_go_into_a_command_as_one_word_is_refused_unrun(monkeypatch, name):
+    """Nor one a command could take for an option of its own: a name begins with a letter or a digit."""
     calls = _security(monkeypatch)
     assert REAL_KEEP_SECRET(name, "hay") != "" and REAL_READ_SECRET(name)[0] == ()
     assert REAL_KEEP_SECRET(NAME, "") != ""               # and nothing is not a secret
     assert calls == []
+    assert REAL_KEEP_SECRET("a" * 200, "hay") == "" and REAL_KEEP_SECRET("7/a-b.c", "hay") == ""
+    assert len(calls) == 2                                # the longest name, and every character one may hold
 
 
 def test_a_secret_that_cannot_be_written_is_said_not_raised(monkeypatch):
