@@ -4,12 +4,13 @@
 the long-poll, the two routes that are each about one group, the three kinds of "no" (nothing
 answers, image out of date, anything else), and that it only ever reads."""
 import json
+import re
 import time
 from pathlib import Path
 
 import pytest
 
-from grangeapi import ApiError, GrangeApi, Unreachable, cleaned, without_removed
+from grangeapi import ApiError, GrangeApi, Unreachable, cleaned, stamped, without_removed
 from standins import (HOSTILE, STALE_BODY, FakeGrange, closed_port, device, known, lead, mesh, mesh_peer, message,
                       no_pong, pong, spoiled, tailnet)
 
@@ -158,12 +159,42 @@ def test_a_stale_image_is_a_state_not_an_error(grange):
         assert reply.body["fix"] == "make update"
 
 
+def test_an_answer_says_when_the_grange_sent_it_by_the_granges_clock(grange):
+    """A grange stamps each answer with the time of day, to the second. It is the one word of
+    its clock, which is another computer's when the grange is."""
+    api = GrangeApi(grange.port)
+    assert api.health().date is None, "an answer that is not stamped says nothing of it"
+    grange.clock = lambda: 1798034400.7                  # 14:00:00.7 UTC on 2026-12-23
+    assert api.health().date == api.agents().date == 1798034400.0
+    grange.stale = STALE_BODY
+    assert api.health().date == 1798034400.0, "the answer of a grange that is not running is stamped as well"
+
+
+def test_what_is_no_date_is_no_word_of_a_clock():
+    assert stamped("Wed, 23 Dec 2026 14:00:00 GMT") == 1798034400.0
+    assert stamped("Wed, 23 Dec 2026 15:00:00 +0100") == 1798034400.0
+    assert stamped("Wed, 23 Dec 2026 14:00:00 -0000") == 1798034400.0, "no zone given is taken as UTC"
+    for header in (None, "", "yesterday", "0", "\x1b[2J", "99 Foo 2026 25:61:61 GMT"):
+        assert stamped(header) is None, header
+
+
 def test_nothing_listening_is_unreachable():
     api = GrangeApi(closed_port(), timeout=0.5)
     with pytest.raises(Unreachable):
         api.health()
     with pytest.raises(Unreachable):
         api.agents(after=3, wait=1)
+
+
+def test_the_grange_is_asked_at_the_address_it_was_given(grange):
+    """By a host's name as well as by its address: the stand-in listens on 127.0.0.1, which is
+    what localhost names. What could not be reached is named as an address is written."""
+    assert GrangeApi(grange.port, "localhost").health().body["grange"] == "djp3"
+    assert (GrangeApi().host, GrangeApi().port) == ("127.0.0.1", 7788), "this computer's own, unless told"
+    port = closed_port()
+    for host, where in (("127.0.0.1", f"127.0.0.1:{port}"), ("::1", f"[::1]:{port}"), ("localhost", f"localhost:{port}")):
+        with pytest.raises(Unreachable, match=re.escape(f"{where}/health: ")):
+            GrangeApi(port, host, timeout=0.5).health()
 
 
 def test_a_grange_that_stops_is_unreachable(grange):

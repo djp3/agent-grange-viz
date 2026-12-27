@@ -1,11 +1,11 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The grange's local API on 127.0.0.1:<GRANGE_PORT>, as a grange of agent-grange 1.3.0 serves
-it (docs/openapi.yaml): GET /health, /version and /v1/agents, and the four routes the viewer
-reads the mesh and the tailnet from: GET /v1/mesh, GET /v1/mesh/gossip, GET /v1/tailnet and
-POST /v1/tailnet/ping. It is all the viewer reads. The sidecar is reached through the grange
-and no other way.
+The grange's API as a grange of agent-grange 1.3.0 serves it (docs/openapi.yaml), on
+127.0.0.1:<GRANGE_PORT> or at whatever address and port the viewer was given (address.py):
+GET /health, /version and /v1/agents, and the four routes the viewer reads the mesh and the
+tailnet from: GET /v1/mesh, GET /v1/mesh/gossip, GET /v1/tailnet and POST /v1/tailnet/ping.
+It is all the viewer reads. The sidecar is reached through the grange and no other way.
 
 Three things are told apart, because the viewer draws each differently:
 
@@ -37,10 +37,13 @@ import json
 import socket
 import urllib.parse
 from dataclasses import dataclass
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Optional
 
 from fmt import json_text, one_id, one_line
-from model import DEFAULT_PORT
+from address import written
+from model import DEFAULT_HOST, DEFAULT_PORT
 
 MAX_BODY = 32 << 20                      # a board gives each lead agent's key entry, about 5 KB, with its
                                          # agents, and a group has at most 1000 lead agents (R5.17)
@@ -73,7 +76,7 @@ def _query(**named) -> str:
 
 
 class Unreachable(OSError):
-    """Nothing answered on the local API: refused, reset, or silent past the timeout."""
+    """Nothing answered where the grange's API is: refused, reset, or silent past the timeout."""
 
 
 class ApiError(Exception):
@@ -92,6 +95,20 @@ class Reply:
     stale: bool = False                  # the 503 "image out of date" body (R5.16)
     left_out: int = 0                    # of a gossip message: how many lead agents whose key was removed
                                          # were taken out of its digest before it was written out
+    date: Optional[float] = None         # the grange's clock as it sent this, in seconds since 1970: what
+                                         # its Date header says, to the second. None: it was not stamped
+
+
+def stamped(header: Optional[str]) -> Optional[float]:
+    """When an answer was sent by the clock of whoever sent it: its Date header as seconds since
+    1970, or None when there is none or it is no date."""
+    if not header:
+        return None
+    try:
+        when = parsedate_to_datetime(header)
+        return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def without_removed(message: Any, removed: dict) -> int:
@@ -111,7 +128,7 @@ def without_removed(message: Any, removed: dict) -> int:
 
 
 class GrangeApi:
-    def __init__(self, port: int = DEFAULT_PORT, host: str = "127.0.0.1", timeout: float = 3.0):
+    def __init__(self, port: int = DEFAULT_PORT, host: str = DEFAULT_HOST, timeout: float = 3.0):
         self.host = host
         self.port = port
         self.timeout = timeout
@@ -202,9 +219,9 @@ class GrangeApi:
             conn.request(method, path, headers=headers)
             resp = conn.getresponse()
             raw = resp.read(MAX_BODY + 1)
-            status = resp.status
+            status, date = resp.status, stamped(resp.getheader("Date"))
         except (OSError, http.client.HTTPException, socket.timeout) as e:
-            raise Unreachable(f"{self.host}:{self.port}{path}: {type(e).__name__}: {e}") from None
+            raise Unreachable(f"{written(self.host, self.port)}{path}: {type(e).__name__}: {e}") from None
         finally:
             conn.close()
         try:
@@ -215,8 +232,8 @@ class GrangeApi:
         if status == 200:
             if parsed is None:
                 raise ApiError(status, f"{path} did not answer JSON")
-            return Reply(status, body if clean else parsed)
+            return Reply(status, body if clean else parsed, date=date)
         if status == 503 and isinstance(body, dict) and "built_commit" in body:
-            return Reply(status, body, stale=True)
+            return Reply(status, body, stale=True, date=date)
         message = body.get("error", "") if isinstance(body, dict) else ""
         raise ApiError(status, message or one_line(raw[:120].decode("utf-8", "replace")))

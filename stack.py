@@ -43,6 +43,7 @@ from typing import Optional
 from rich.style import Style
 from rich.text import Text
 
+from address import is_here
 from fmt import age, counts, fit, ms_int, secs, short_age, size
 from model import EXPIRE_S, Event, Peer, Snapshot
 from theme import (AXIS, BREAK_BG, CRIT, DIVIDER, GHOST, GOOD, INK, INK2, MUTED, RAISED, WAITING, WARN,
@@ -683,20 +684,26 @@ def diagnosis(cols: list, snap: Snapshot, width: int) -> Text:
 
 
 def unreachable(snap: Snapshot, width: int) -> Text:
-    """The diagnosis while the local API is gone. The port is all the viewer reads, so that it
+    """The diagnosis while the grange's API is gone. The port is all the viewer reads, so that it
     is silent is all the viewer knows: whether the containers are stopped, were never started,
-    or Docker itself is down is for `docker compose ps` to say."""
+    or Docker itself is down is for `docker compose ps` to say. A grange on another computer
+    may also be up and not open to this one, and nothing here tells the two apart."""
     gone = age(snap.unreachable_for) if snap.unreachable_for is not None else "a while"
-    where = f"127.0.0.1:{snap.port}"
-    rows = [("✗", CRIT, where, f"connection refused for {gone}" if snap.ever_reached else
-             "nothing has answered yet", INK2),
-            ("", MUTED, "why", "not known from here: the viewer reads this port and nothing else · the sidecar "
-                               "publishes it, so a sidecar that is down takes the grange's port with it", INK2),
-            ("", MUTED, "look", "cd docker && docker compose ps, in agent-grange: which of the two containers is up",
-             INK2)]
+    here = is_here(snap.host)
+    there = "" if here else ", on its computer"
+    rows = [("✗", CRIT, snap.where, (f"connection refused for {gone}" if here else f"no answer for {gone}")
+             if snap.ever_reached else "nothing has answered yet", INK2),
+            ("", MUTED, "why", "not known from here: the viewer reads this port and nothing else · " +
+             ("the sidecar publishes it, so a sidecar that is down takes the grange's port with it" if here else
+              "a grange opens it to its own computer only, unless it is set up to open it further"), INK2),
+            ("", MUTED, "look", f"cd docker && docker compose ps, in agent-grange{there}: which of the two "
+                                "containers is up", INK2)]
     rows.append(("", MUTED, "so", "lead agents and frolic can't reach it either, and your teammates' granges drop "
-                                  "yours within 60 s (R6.4)", INK2))
-    rows.append(("▲", WAITING, "fix", "nothing restarts by itself (R8.9): cd docker && make up", WAITING))
+                                  "yours within 60 s (R6.4)" if here else
+                                  "nothing is known of it from here: whether it runs, and what its teammates' "
+                                  "granges hold of it", INK2))
+    rows.append(("▲", WAITING, "fix", "nothing restarts by itself (R8.9): cd docker && make up" + there +
+                 ("" if here else " · another address: s"), WAITING))
     return _facts("the grange can't be reached", rows, width)
 
 
@@ -706,7 +713,7 @@ def not_running(snap: Snapshot, width: int) -> Text:
     so the fix is in view in the smallest window."""
     me = snap.me
     since = f" for {age(me.stale_for)}" if me.stale_for is not None else ""
-    rows = [("✗", CRIT, f"127.0.0.1:{snap.port}",
+    rows = [("✗", CRIT, snap.where,
              f"answers 503 to every request{since} · built {me.built or '?'}, tag at {me.tag_commit or '?'} · "
              f"{me.fresh_summary or 'image out of date'}", INK2)]
     rows.append(("", MUTED, "so", "it gossips with nobody (R5.16): lead agents and frolic get 503 too, and your "
@@ -714,7 +721,8 @@ def not_running(snap: Snapshot, width: int) -> Text:
     rows.append(("", MUTED, "not shown", "what it held before (gossip, reports, lead agents): nothing keeps it up · "
                                          "nor what its sidecar says: that comes through the grange, and is 503 too",
                  INK2))
-    rows.append(("▲", WAITING, "fix", "cd docker && make update, in agent-grange", WAITING))
+    rows.append(("▲", WAITING, "fix", "cd docker && make update, in agent-grange" +
+                 ("" if is_here(snap.host) else ", on its computer"), WAITING))
     return _facts("your grange is not running: its image is out of date", rows, width)
 
 
@@ -726,7 +734,9 @@ def _facts(subtitle: str, rows: list, width: int) -> Text:
     lines = [head]
     for mark, mstyle, key, text, tstyle in rows:
         line = Text(f" {mark or ' '} ", style=mstyle)
-        line.append(f"{key:<16}", style=f"bold {INK}" if mark else MUTED)
+        # the keys stand in a column of their own, 16 wide; an address that would fill it, or is too long
+        # for it, pushes its own row along. One of 15 fits, with a space after it: 127.0.0.1:17788
+        line.append(f"{key:<16}" if len(key) < 16 else f"{key}  ", style=f"bold {INK}" if mark else MUTED)
         line.append(text, style=tstyle)
         lines.append(line)
     for line in lines:                                # a row is cut, never wrapped: the fix stays in view

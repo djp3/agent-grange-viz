@@ -296,6 +296,7 @@ In a narrow column a verdict is cut to fit: `t/o`, `refuse`, `503`, `gone`, `oth
 | g | show the next group, where the grange carries more than one |
 | t | order the columns by role, or by address (the order the gossip ring walks) |
 | hover | a cell's mark, what it says, and the exact numbers; on a row's name, the key to the row |
+| s | open the settings: the address and the port of the grange to read ([a grange somewhere else](#a-grange-somewhere-else)) |
 | q | quit |
 
 In the demo also: space pauses, `e` jumps to the next scripted moment, `+` and `-` change the
@@ -332,7 +333,7 @@ grange, and the grange answers 503 to that as well.
 
 ## Where each row comes from
 
-The app reads the grange's local port and nothing else.
+The app reads the grange's API and nothing else.
 
 | route | what the app takes from it |
 |-------|----------------------------|
@@ -366,8 +367,8 @@ number in it is invented, and the screen says so.
 
 ## What it reads, and what it never does
 
-- **The grange's local API**, on `127.0.0.1` and the port in the settings (7788 unless you
-  changed `GRANGE_PORT`): the routes above. It never sends `PUT /v1/statement` or
+- **The grange's API**, on `127.0.0.1` and port 7788 unless the settings name another address
+  or another port: the routes above. It never sends `PUT /v1/statement` or
   `PUT /v1/key`: those are a lead agent's voice and a super user's, and the app has none. Its
   one `POST` asks the grange for a ping to one
   teammate's sidecar. A packet goes out, and nothing the grange holds changes but the last
@@ -424,26 +425,55 @@ The log records what changed about reaching the grange and its sidecar, why anyt
 and any crash; never who is on the board, nor any agent's name. If the viewer inside the window ever stops, the
 window says so and **Restart Viewer** in the menu (⌘R, or Ctrl+Shift+R on Linux) starts it again.
 
-The settings file holds one thing, and no secret (the app has none):
+The settings file holds which grange is read, and no secret (the app has none):
 
 | key | default | meaning |
 |-----|---------|---------|
-| `grange_port` | `7788` | the grange's local port on 127.0.0.1 (1 to 65535) |
+| `grange_host` | `127.0.0.1` | the address of the grange to read: an IP address or a host's name |
+| `grange_port` | `7788` | its port there (1 to 65535) |
 
 A key the file gets wrong is ignored, and the default used. So is a key the app no longer
 has.
 
-### A grange on another computer
+### A grange somewhere else
 
-The viewer reads the grange of the computer it runs on, and no other. The grange answers on
-127.0.0.1 only, since its local API asks for no login. To look at the grange of another
-computer, bring its port here through SSH, which does ask:
+The viewer reads the grange of the computer it runs on until it is told another: one on your
+network, one in a container beside the viewer's, one at the near end of a tunnel. There are
+two ways to tell it.
+
+- **In the window.** `s` opens the settings. Type the address, or the port, and Enter saves
+  it. The viewer goes over to that grange at once, and the line under the two fields says
+  whether anything answers there.
+- **In the environment**, for one run, with the file left as it is:
+
+      AGENT_GRANGE_VIZ_GRANGE=192.168.1.20          another address, the port as the settings have it
+      AGENT_GRANGE_VIZ_GRANGE=192.168.1.20:17981    another address and another port
+      AGENT_GRANGE_VIZ_GRANGE=:17981                another port
+      AGENT_GRANGE_VIZ_GRANGE=[fd7a::5]:7788        an IPv6 address is in brackets before a port
+
+  It wins over the settings as the viewer starts, and the settings screen says what was taken
+  from it: without the brackets, `::1:7788` is one address and no port. `--port N`, from a
+  checkout, still names another port.
+
+A grange opens its port to its own computer only, because its API asks for no login: whoever
+can reach the port reads everything this window shows. So the port of a grange on another
+computer has to be brought to you, and SSH does that and asks who you are:
 
     ssh -N -L 17788:127.0.0.1:7788 you@the-other-computer
 
-While that runs, set `grange_port` to `17788` and restart the viewer, or run
-`python main.py --port 17788` from a checkout. What the viewer calls yours is then the other
-computer's.
+While that runs the grange is at `127.0.0.1`, port `17788`. Where a grange's port is
+published on an address of its computer instead, give that address, and publish it only to a
+network you trust. Whichever way it is reached, what the viewer calls yours is then that
+grange's, and the fixes it names are for the computer that grange runs on. Its clock need
+not agree with yours: the time a statement has left is held against the grange's own clock,
+which each of its answers is stamped with.
+
+The Mac app has to be let onto your network to read a grange there. macOS asks the first
+time the app reaches an address on your Wi-Fi or Ethernet, and shows the app's reason.
+Without that leave macOS keeps the app's calls from going out, and the window says that
+nothing answers. The switch is in System Settings ▸ Privacy & Security ▸ Local Network. A
+grange on this Mac needs no leave. Nor does one at the end of a tunnel or a VPN, nor the
+viewer run from a terminal.
 
 ## How it works
 

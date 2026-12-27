@@ -42,13 +42,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
+from address import written
+
 # The grange's defaults (agent-grange content/grange/config.py); the views measure against them.
 PROTO = 4                        # the protocol version this viewer reads,
 RELEASE = "1.3.0"                # and the release of agent-grange that speaks it
 EXPIRE_S = 60.0                  # R6.4: a grange not heard from for this long is taken off the group's list
 FORGET_S = 600.0                 # R6.6: how long a grange taken off the list is remembered
 REKEY_S = 120.0                  # WireGuard re-keys a session this old when it next sends
-DEFAULT_PORT = 7788              # GRANGE_PORT: the grange's local API on 127.0.0.1
+DEFAULT_HOST = "127.0.0.1"       # where a grange serves its API: on its own computer, unless it is opened further
+DEFAULT_PORT = 7788              # GRANGE_PORT: the port of that API
 GOSSIP_PORT = 7789               # GRANGE_GOSSIP_PORT, on the tailnet only
 
 ROLES = ("successor", "neighbour", "pool", "outside")           # R6.10
@@ -282,9 +285,16 @@ class Snapshot:
                                          # is then False, and the views say which of the two it is
     has_tailnet: bool = False            # GET /v1/tailnet answered: the sidecar and the devices are real
     demo: bool = False                   # every name and number is made up
-    port: int = DEFAULT_PORT
+    host: str = DEFAULT_HOST             # where the grange that is read serves its API: an IP address or a
+    port: int = DEFAULT_PORT             # host's name, and the port
     loop: str = ""                       # the demo's place in its loop, for the top line; else nothing
     note: str = ""                       # one line a source wants shown, e.g. what the grange answered oddly
+
+    @property
+    def where(self) -> str:
+        """The address and port of the grange that is read, as they are written together:
+        127.0.0.1:7788, and [fd7a::5]:7788 for an IPv6 address."""
+        return written(self.host, self.port)
 
     @property
     def refusing(self) -> bool:

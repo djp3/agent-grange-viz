@@ -126,6 +126,9 @@ def test_without_a_message_the_pane_says_why():
 
     snap.raw, snap.reachable = None, False
     assert says() == "Nothing answers on 127.0.0.1:7788."
+    snap.host, snap.port = "fd7a::5", 17981
+    assert says() == "Nothing answers on [fd7a::5]:17981.", "wherever the grange that is read is"
+    snap.host, snap.port = "127.0.0.1", 7788
     down = not_running([healthy("alice")])
     down.leads, down.raw = [Lead("alice-web", 1, 12)], Raw("alice-web", "ok", "{}", 0.1)
     assert " ".join(shown(down).plain.splitlines()[1:]) == "Your grange is not running, so it has no gossip to show."
