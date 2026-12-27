@@ -5,6 +5,8 @@ written together."""
 import pytest
 
 import address
+import stack
+from model import Snapshot
 
 
 @pytest.mark.parametrize("given, kept", [
@@ -79,4 +81,15 @@ def test_an_address_and_a_port_are_written_with_a_colon_and_ipv6_in_brackets():
 
 def test_which_addresses_are_this_computers_own():
     assert all(address.is_here(host) for host in ("127.0.0.1", "127.0.0.2", "::1", "localhost", "grange.localhost"))
-    assert not any(address.is_here(host) for host in ("192.168.1.20", "10.0.0.5", "fd7a::5", "grange", "0.0.0.0"))
+    assert not any(address.is_here(host) for host in ("192.168.1.20", "10.0.0.5", "fd7a::5", "grange", "0.0.0.1"))
+
+
+def test_the_address_a_grange_listens_on_for_every_network_is_this_computer():
+    """0.0.0.0 is what a grange's own settings give for a port open to every network, and it may
+    be typed here for that. A call to it goes to this computer, so a grange that does not
+    answer there is this computer's, and the fix is not on another."""
+    for typed in ("0.0.0.0", "::", "[::]"):
+        assert address.is_here(address.host_of(typed)), typed
+    stopped = Snapshot(reachable=False, ever_reached=True, unreachable_for=12.0, host="0.0.0.0", port=7788)
+    said = stack.unreachable(stopped, 200).plain
+    assert "connection refused for 12s" in said and "on its computer" not in said
