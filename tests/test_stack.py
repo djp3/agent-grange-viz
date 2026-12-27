@@ -660,6 +660,24 @@ def test_a_teammates_report_cell_is_a_bar_with_its_counter_or_a_word_for_why_the
     assert "c64258" in narrow and "ctr" not in narrow, "a narrow cell keeps the whole counter, under a shorter name"
 
 
+def test_a_counter_too_long_for_a_narrow_column_is_not_cut_into_another_number():
+    """A grange up twelve days is past 100000 heartbeats. Fourteen columns in a window of 150 leave
+    a cell six cells for it: "c123457" has seven. Its end is not cut off, which would read as
+    12345: it is a … and the digits that move, in a teammate's column and in your own."""
+    old = healthy("alice", bound=True)
+    old.report.counter = 123457
+    snap = mesh_of([old], counter=9876543)
+    cols = stack.build(snap)
+    assert col(cols, "alice").at("report").lines[1] == ("fit", "ctr 123457", "c123457", "…23457")
+    assert cols[0].at("report").lines[0] == ("fit", "ctr 9876543", "c9876543", "…76543")
+    wide = stack.grid(cols, 150, 2, 0, stack.View()).plain
+    assert "ctr 123457" in wide and "c9876543" in wide, "whole where there is room, under a shorter name if need be"
+    crowd = cols + [col(stack.build(mesh_of([healthy(f"n{i}", bound=True)])), f"n{i}") for i in range(12)]
+    narrow = stack.grid(crowd, 150, 2, 0, stack.View()).plain
+    assert "…23457" in narrow and "…76543" in narrow and "c12345" not in narrow and "c98765" not in narrow
+    assert "counter 123457" in stack.tip_for(snap, cols, f"report:{col(cols, 'alice').key}").plain, "whole in its tip"
+
+
 def test_your_own_report_cell_is_your_counter():
     """Your grange reports itself: its counter when GET /v1/mesh has said it, the word
     "reporting" when it has not, and "dup id" when another grange runs under your id."""

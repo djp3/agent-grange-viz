@@ -74,6 +74,17 @@ MESH = "GET /v1/mesh"                           # gossip per address, bindings a
 TAILNET = "GET /v1/tailnet"                     # the sidecar and every device it lists come from it
 GRANGE_DOWN = "not known: your grange is not running"     # the pane of lead agents says it of them all then
 UNKNOWN = ("fit", "not known", "unknown", "?")  # what a cell reads when nothing can vouch for it
+COUNTER_MIN = 5                                 # the digits the narrowest cell has room for after a letter or a …
+
+
+def _counter(n: int) -> tuple:
+    """A counter for a cell: "ctr 535", "c535" where the column is narrow, and where the narrowest
+    has no room for the whole number, a … and its last digits. Those are the ones that move
+    with every heartbeat, and the … keeps what is left from being read as the number: cut at
+    its end, 123457 would read as 12345."""
+    digits = str(n)
+    whole = ("fit", f"ctr {digits}", f"c{digits}")
+    return whole + (f"…{digits[-COUNTER_MIN:]}",) if len(digits) > COUNTER_MIN else whole
 
 
 @dataclass
@@ -248,7 +259,7 @@ def _peer(snap: Snapshot, p: Peer) -> Column:
         if p.back_age is not None and p.back_age < 60:
             second = f"↻ {age(p.back_age)}"
         else:
-            second = ("fit", f"ctr {rep.counter}", f"c{rep.counter}") if rep.counter is not None else ""
+            second = _counter(rep.counter) if rep.counter is not None else ""
         col.cells.append(Cell(tone, [("bar", rep.seen_age / EXPIRE_S, tone), second]))
     elif p.gone is not None:
         ago = p.gone.age
@@ -370,7 +381,7 @@ def _me(snap: Snapshot) -> Column:
     if me.duplicate_id:
         report = Cell("you", ["dup id", ""])
     elif me.counter is not None:
-        report = Cell("ok", [("fit", f"ctr {me.counter}", f"c{me.counter}"), ""])
+        report = Cell("ok", [_counter(me.counter), ""])
     else:
         report = Cell("ok", [("fit", "reporting", "ok"), ""])
     nobody = nobody_to_gossip_with(snap) if quiet else None
