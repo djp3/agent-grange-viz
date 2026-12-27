@@ -162,6 +162,12 @@ def removed_in(mesh: dict) -> dict:
             and "public_key_hash" in la and la["public_key_hash"] is None}
 
 
+def _newer(serial, than) -> bool:
+    """Whether the key entry with `serial` is a newer one than the entry with the serial `than`
+    (R4.14). An entry whose serial is not a number is newer than none."""
+    return isinstance(serial, int) and (not isinstance(than, int) or serial > than)
+
+
 def boards(picture: dict) -> dict:
     """group -> {lead agent id -> Said}, for every group a /v1/agents answer lists, in its order."""
     out: dict = {}
@@ -495,14 +501,16 @@ class LiveSource:
                 # lead agent is taken (R5.6). Which it was is told by the time it had left. A newer
                 # entry is another key or a removal (R4.23), and the mesh says which: as it was
                 # last read here, and as it is read next (_on_mesh), which is where a removal that
-                # was just taken shows.
+                # was just taken shows. The mesh in hand may be older than the statement: a removal
+                # it shows is the newer entry only with a higher serial than the statement's key.
                 why, removed = {}, self._removed(group)
                 for lead, was in self._boards.get(group, {}).items():
                     if lead not in leads and was.expires_at is not None:
                         expired = was.expires_at / 1000.0 <= wall + EXPIRY_SLACK_S
+                        gone = _newer(removed.get(lead), was.key_serial)
                         why[lead] = ("its statement expired" if expired else
-                                     "its key was removed" if lead in removed else "its key was replaced")
-                        if not expired and not quiet and lead not in removed:
+                                     "its key was removed" if gone else "its key was replaced")
+                        if not expired and not quiet and not gone:
                             self._cut_short[(group, lead)] = (was.key_serial, now)
                 self._watches.setdefault(group, Watch()).take({lead: s.agents for lead, s in leads.items()}, now,
                                                               quiet=quiet, why=why)
@@ -570,7 +578,7 @@ class LiveSource:
         for (of, lead), (was, at) in list(self._cut_short.items()):
             if of != group:
                 continue                             # of another group, whose own mesh is to say
-            newer = isinstance(serial.get(lead), int) and (not isinstance(was, int) or serial[lead] > was)
+            newer = _newer(serial.get(lead), was)
             late = now - at > CUT_SHORT_S
             if not newer and not late:
                 continue                             # the entry that took its place is not in this answer yet
