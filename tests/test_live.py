@@ -495,6 +495,41 @@ def test_why_a_statement_went_waits_for_the_mesh_to_show_the_entry_that_was_take
     assert off()[1] == ("carol-api", "its key was replaced") and src.snapshot().leads == []
 
 
+def test_why_a_statement_went_in_a_group_that_is_not_shown_waits_for_that_groups_mesh(grange):
+    """Only the mesh of the group shown is read. A statement that goes before its time in
+    another group waits for that group's own mesh to say which entry took its key's place,
+    and that mesh is read when the group is next shown: however long after."""
+    two_groups(grange)
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(5)
+    grange.set_leads([], group="staging")                # bob-docs's key is removed, with default shown
+    grange.mesh["staging"]["lead_agents"] = [removed("bob-docs", 2), known("carol-api")]
+    src.poll_api()
+    clock.tick(15)
+    src.poll_api()                                       # rounds of default go by, and say nothing of staging
+    assert grange.asked_mesh() == ["default"] * 3
+    src.choose("staging")
+    assert src.poll_group()
+    snap = src.snapshot()
+    assert [(c.lead, c.kind, c.note) for c in snap.news] == [("bob-docs", "off", "its key was removed")]
+    assert [la.name for la in snap.leads] == ["carol-api"]
+
+
+def test_nothing_waits_for_the_mesh_of_a_group_the_grange_no_longer_carries(grange):
+    two_groups(grange)
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(5)
+    grange.set_leads([], group="staging")
+    src.poll_api()
+    assert list(src._cut_short) == [("staging", "bob-docs")]
+    grange.carry("default")                              # staging is taken out of its .env
+    grange.set_leads([lead("alice-web", 2)])
+    src.poll_api()
+    assert src.snapshot().me.groups == ("default",) and not src._cut_short
+
+
 def test_a_lead_agent_that_expired_before_its_key_was_removed_expired(grange):
     """What is said of why it went is why its statement went. A removal that comes later takes
     it off the list of lead agents and changes nothing that was told."""

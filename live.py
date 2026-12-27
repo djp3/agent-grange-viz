@@ -257,7 +257,7 @@ class LiveSource:
                                                      # how long that statement had left when first seen)
         self._cut_short: dict = {}                   # (group, lead agent id) -> (the key serial of a statement
                                                      # that went off the board before its time, when): the mesh
-                                                     # has yet to say what took that key's place
+                                                     # of that group has yet to say what took that key's place
 
     # ------------------------------------------------------------------ model.Source
     def start(self) -> None:
@@ -517,6 +517,8 @@ class LiveSource:
                 del self._terms[key]
             for group in [g for g in self._watches if g not in said]:     # a group it no longer carries
                 del self._watches[group]
+            for key in [k for k in self._cut_short if k[0] not in said]:  # and its mesh will not be read
+                del self._cut_short[key]
             self._picture, self._picture_at, self._boards = body, now, said
             self._cursor, self._incarnation = cursor, incarnation
             return restarted
@@ -552,21 +554,22 @@ class LiveSource:
         """A statement that went off the board before its time was told to have gone because its
         key was replaced. With a mesh answer in hand, say so where the key was removed instead
         (R4.23). An answer may be of a moment before the grange took the newer entry, so the
-        question stays open until one shows that entry, or CUT_SHORT_S have passed."""
+        question stays open until one shows that entry, or CUT_SHORT_S have passed.
+
+        Only the mesh of the group shown is read. What went in another group waits for that
+        group's own mesh, however long it is until that group is shown."""
         removed = removed_in(mesh)
         serial = {la.get("lead_agent"): la.get("key_serial") for la in mesh.get("lead_agents") or ()
                   if isinstance(la, dict)}
         for (of, lead), (was, at) in list(self._cut_short.items()):
-            waited = now - at > CUT_SHORT_S
-            if of == group:
-                newer = isinstance(serial.get(lead), int) and (not isinstance(was, int) or serial[lead] > was)
-                if not newer and not waited:
-                    continue                         # the entry that took its place is not in this answer yet
-                watch = self._watches.get(group)
-                if newer and lead in removed and watch is not None:
-                    watch.explain(lead, "its key was removed")
-            elif not waited:
+            if of != group:
                 continue                             # of another group, whose own mesh is to say
+            newer = isinstance(serial.get(lead), int) and (not isinstance(was, int) or serial[lead] > was)
+            if not newer and now - at <= CUT_SHORT_S:
+                continue                             # the entry that took its place is not in this answer yet
+            watch = self._watches.get(group)
+            if newer and lead in removed and watch is not None:
+                watch.explain(lead, "its key was removed")
             del self._cut_short[(of, lead)]
 
     def _appeared(self, gid: str, entry: dict, now: float) -> None:
