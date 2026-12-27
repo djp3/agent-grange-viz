@@ -678,11 +678,13 @@ def selfcheck() -> int:
     """For the build (scripts/build_app.sh): prove this copy of the app is whole, and say so.
 
     It loads every part a packaged copy could be missing, the live readers included, and draws
-    the demo without a screen. It reads no grange. Returns 0 when the Stack drew with its rows
-    and a verdict for every column."""
+    the demo without a screen, then the settings over it: they are loaded only when s is
+    pressed, so nothing else here would miss them. It reads no grange. Returns 0 when the
+    Stack drew with its rows and a verdict for every column, and the settings with their fields."""
     import grangeapi  # noqa: F401  only that they load
     import live       # noqa: F401
     from demo import DemoSource
+    from settingsscreen import SettingsScreen
 
     async def look() -> str:
         app = GrangeViz(DemoSource(start=165.0), live=False)
@@ -694,7 +696,12 @@ def selfcheck() -> int:
             missing = [word for word in ("headscale", "tailnet", "gossip", "report", "verdict", agentrow.SOURCE,
                                          "diagnosis", "lead agents")
                        if word not in shown]
-            return f"not drawn: {', '.join(missing)}" if missing else ""
+            if missing:
+                return f"not drawn: {', '.join(missing)}"
+            await pilot.press("s")
+            await pilot.pause()
+            fields = [box.id for box in app.screen.query("Input")] if isinstance(app.screen, SettingsScreen) else None
+            return "" if fields == ["grange-host", "grange-port"] else "the settings did not open with their fields"
 
     trouble = asyncio.run(look())
     print(f"{APP_NAME} {app_version() or '(no version)'}: "

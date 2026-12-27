@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -794,6 +795,19 @@ def test_the_command_line():
     with pytest.raises(SystemExit):
         main.parse(["--no-docker"])                                # there is no Docker to leave unasked
     assert isinstance(main.make_source(main.parse(["--demo"])), DemoSource)
+
+
+def test_the_self_check_opens_the_settings_too(capsys, monkeypatch):
+    """A build runs it to prove a packaged copy is whole. The settings are loaded when s is
+    pressed and at no other time, so a copy without them drew its demo and passed, and would
+    have ended at the first s. The check opens them, and a copy without them does not pass."""
+    assert main.selfcheck() == 0 and "self-check passed" in capsys.readouterr().out
+    monkeypatch.setattr(main.GrangeViz, "action_settings", lambda self: None)     # s opens nothing
+    assert main.selfcheck() == 1
+    assert "self-check FAILED: the settings did not open with their fields" in capsys.readouterr().out
+    monkeypatch.setitem(sys.modules, "settingsscreen", None)                       # the copy has no such part
+    with pytest.raises(ImportError):
+        main.selfcheck()
 
 
 @pytest.mark.parametrize("given", ["0", "70000", "-1", "1.5", "x", "", " "])
