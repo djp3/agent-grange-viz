@@ -16,7 +16,7 @@ import random
 from pathlib import Path
 
 import pytest
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, mldsa
 
@@ -279,6 +279,30 @@ def test_a_file_locked_some_other_way_is_refused_at_once_whatever_work_it_asks_f
     monkeypatch.setattr(serialization, "load_pem_private_key", lambda *a, **k: pytest.fail("handed on"))
     p = problem(pem_of(body.replace(old, new), "ENCRYPTED PRIVATE KEY"), PASSPHRASE)
     assert p.kind == "not a key" and "make new-key" in str(p)
+
+
+def without_ml_dsa(monkeypatch) -> None:
+    """The cryptography library as it is where the OpenSSL it was built on is older than 3.5."""
+    def refuses(cls, data):
+        raise UnsupportedAlgorithm("ML-DSA-44 is not supported by this backend.")
+    monkeypatch.setattr(mldsa.MLDSA44PrivateKey, "from_seed_bytes", classmethod(refuses))
+
+
+def test_a_library_without_ml_dsa_is_a_problem_with_a_name_never_an_error(monkeypatch):
+    """The file is a good key, so it is no "not a key": this copy of the viewer cannot use it."""
+    assert signkey.cannot_sign() == ""
+    plain = mldsa.MLDSA44PrivateKey.generate().private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    without_ml_dsa(monkeypatch)
+    for p in (problem(PEM, PASSPHRASE), problem(plain), problem(plain, "a passphrase it does not need")):
+        assert p.kind == "unsupported" and "ML-DSA-44" in str(p)
+    assert problem(PEM).kind == "locked" and problem(PEM, "not it").kind == "wrong passphrase"
+    assert "ML-DSA-44" in signkey.cannot_sign()
+
+
+def test_a_signature_that_does_not_check_is_why_a_copy_cannot_sign(monkeypatch):
+    monkeypatch.setattr(signkey.Key, "sign", lambda self, text: bytes(signkey.SIG_BYTES))
+    assert signkey.cannot_sign() == "a signature made here does not check"
 
 
 def test_the_key_module_never_asks_the_library_to_read_a_file():

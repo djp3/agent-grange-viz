@@ -45,6 +45,7 @@ import hashlib
 import re
 from pathlib import Path
 
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import mldsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -57,7 +58,8 @@ EXPANDED_BYTES = 2560           # the private key made from it
 KEY_FILE_MAX = 64 * 1024        # bytes of a key file read; one is under 4 KB
 ROUNDS_MAX = 10_000_000         # PBKDF2 rounds a file may ask for; openssl writes 2048
 
-PROBLEMS = ("missing", "unreadable", "locked", "wrong passphrase", "not a key")   # KeyProblem.kind
+PROBLEMS = ("missing", "unreadable", "locked", "wrong passphrase", "not a key", "unsupported")  # KeyProblem.kind
+NO_ML_DSA = "the cryptography library in this copy of the viewer has no ML-DSA-44"
 
 _PBES2 = bytes.fromhex("2a864886f70d01050d")
 _PBKDF2 = bytes.fromhex("2a864886f70d01050c")
@@ -114,8 +116,9 @@ def load(path: Path, passphrase: str = "") -> Key:
 
 def read(pem: bytes, passphrase: str = "") -> Key:
     """The key in a key file's bytes, or KeyProblem: "locked" when it needs a passphrase and
-    none was given, "wrong passphrase", or "not a key" for anything that isn't an ML-DSA-44
-    private key with its seed."""
+    none was given, "wrong passphrase", "not a key" for anything that isn't an ML-DSA-44
+    private key with its seed, or "unsupported" where the file is such a key and this copy of
+    the viewer cannot use one (cannot_sign())."""
     block = _PEM.search(pem)
     if block is None:
         raise KeyProblem("not a key", "it is not a private key in PEM")
@@ -235,7 +238,10 @@ def _key(der: bytes) -> Key:
         raise ValueError("der")
     if len(seed) != SEED_BYTES:
         raise ValueError("der")
-    private = mldsa.MLDSA44PrivateKey.from_seed_bytes(seed)
+    try:
+        private = mldsa.MLDSA44PrivateKey.from_seed_bytes(seed)
+    except UnsupportedAlgorithm:                        # the library, built on an OpenSSL older than 3.5
+        raise KeyProblem("unsupported", NO_ML_DSA) from None
     if expanded is not None:
         # The wrapper has no check of its own, so a damaged byte in the seed would open as
         # some other key. The long key names its public key twice over (FIPS 204: it begins
@@ -245,6 +251,23 @@ def _key(der: bytes) -> Key:
         if expanded[:32] != public[:32] or expanded[64:128] != hashlib.shake_256(public).digest(64):
             raise KeyProblem("not a key", "it is damaged: its seed does not make the key beside it")
     return Key(private)
+
+
+def cannot_sign() -> str:
+    """Why this copy of the viewer cannot sign, or "" when it can. It makes a key from a seed,
+    signs with it and checks the signature. The library has ML-DSA-44 only where the OpenSSL
+    it was built on does (3.5 and later); the ones on PyPI all do, and one built on a
+    system's own may not. The self-check asks, so that such a copy is caught where it is
+    built and not where a key is first opened."""
+    text = b"agent-grange-viz: can this copy sign?"
+    try:
+        private = mldsa.MLDSA44PrivateKey.from_seed_bytes(bytes(SEED_BYTES))
+        private.public_key().verify(Key(private).sign(text), text)
+    except UnsupportedAlgorithm:
+        return NO_ML_DSA
+    except InvalidSignature:
+        return "a signature made here does not check"
+    return ""
 
 
 def _other_wrapper() -> KeyProblem:

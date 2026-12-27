@@ -661,12 +661,13 @@ def start_log(folder: Path) -> logging.Handler:
 def selfcheck() -> int:
     """For the build (scripts/build_app.sh): prove this copy of the app is whole, and say so.
 
-    It loads every part a packaged copy could be missing, the live readers and the library the
-    viewer signs with included, and draws the demo without a screen. It reads no grange.
-    Returns 0 when the Stack drew with its rows and a verdict for every column."""
+    It loads every part a packaged copy could be missing, the live readers included, signs
+    once with the library the viewer signs with, and draws the demo without a screen. It
+    reads no grange. Returns 0 when a signature made here checked and the Stack drew with its
+    rows and a verdict for every column."""
     import grangeapi  # noqa: F401  only that they load
     import live       # noqa: F401
-    import signkey    # noqa: F401  and with it the cryptography library, which a build must not leave out
+    import signkey    # and with it the cryptography library, which a build must not leave out or have without ML-DSA-44
     from demo import DemoSource
 
     async def look() -> str:
@@ -681,7 +682,7 @@ def selfcheck() -> int:
                        if word not in shown]
             return f"not drawn: {', '.join(missing)}" if missing else ""
 
-    trouble = asyncio.run(look())
+    trouble = signkey.cannot_sign() or asyncio.run(look())
     print(f"{APP_NAME} {app_version() or '(no version)'}: "
           + (f"self-check FAILED: {trouble}" if trouble else "self-check passed"))
     return 1 if trouble else 0
