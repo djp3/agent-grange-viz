@@ -19,6 +19,8 @@ from typing import Callable
 
 from rich.text import Text
 
+from rich.cells import cell_len, set_cell_size
+
 from fmt import age
 from model import EXPIRE_S, Snapshot
 from rows import Drawn
@@ -115,7 +117,8 @@ def liveness(snap: Snapshot, w: int, h: int) -> list:
                 T(("  cd docker && make update, in agent-grange", MUTED))]
     if not snap.has_mesh:                             # who is heard from, and how long ago, is the mesh's to say;
         return [_title("liveness", T(mark("none"), ("not known", INK)), w),      # the board says who is on it
-                T(("  this grange has not answered GET /v1/mesh", MUTED))] + _statements(snap)
+                T(("  GET /v1/mesh answered in a shape this viewer does not read" if snap.mesh_unread else
+                   "  this grange has not answered GET /v1/mesh", MUTED))] + _statements(snap, w)
     seen = {_label(p): p.report.seen_age for p in snap.peers if p.report is not None}
     worst = max(seen.values(), default=0)
     ok = "good" if worst < 20 else ("warn" if worst < 45 else "serious")
@@ -181,20 +184,35 @@ def liveness(snap: Snapshot, w: int, h: int) -> list:
     out.append(T(("last 5 min  ", MUTED), *[x for i, k in enumerate(shown) for x in
                                             ((" · " if i else "", MUTED), (str(life[k]), INK if life[k] else MUTED),
                                              (f" {words[k]}", INK2 if life[k] else MUTED))]))
-    return out + _statements(snap)
+    return out + _statements(snap, w)
 
 
-def _statements(snap: Snapshot) -> list:
+ID_MIN = 5                               # the least of a lead agent's id worth showing cut
+
+
+def _statements(snap: Snapshot, w: int) -> list:
     """The liveness panel's last row: how many of the lead agents have a statement standing, and
-    which statement is the next to expire. No row where no lead agent is known."""
+    which statement is the next to expire. No row where no lead agent is known. It is written
+    for a panel `w` wide: where the whole row has no room its words are fewer, then the id of
+    the lead agent is cut, and when it expires is never cut off the end."""
     if not snap.leads:
         return []
     held = [lead for lead in snap.leads if lead.held]
-    some = f"{len(held)} of {len(snap.leads)} lead agent{'' if len(snap.leads) == 1 else 's'} on the board"
+    whole = f"{len(held)} of {len(snap.leads)} lead agent{'' if len(snap.leads) == 1 else 's'} on the board"
+    brief = f"{len(held)} of {len(snap.leads)} on the board"
+    label, room = ("statements  ", MUTED), w - len("statements  ")
     soonest = min((lead for lead in held if lead.left is not None), key=lambda lead: lead.left, default=None)
-    return [T(("statements  ", MUTED), (some, INK2),
-              *((("  next to expire ", MUTED), (f"{soonest.name} in {age(soonest.left)}", INK2))
-                if soonest is not None else ()))]
+    if soonest is None:
+        return [T(label, (whole if len(whole) <= room else brief, INK2))]
+    when = f" in {age(soonest.left)}"
+    for some, next_is in ((whole, "  next to expire "), (brief, "  next to expire "), (brief, "  next: ")):
+        if len(some) + len(next_is) + cell_len(soonest.name) + len(when) <= room:
+            return [T(label, (some, INK2), (next_is, MUTED), (soonest.name + when, INK2))]
+    spare = room - len(brief) - len("  next: ") - len(when)          # what is left for the id
+    if spare >= ID_MIN + 1:
+        return [T(label, (brief, INK2), ("  next: ", MUTED),
+                  (set_cell_size(soonest.name, spare - 1).rstrip() + "…" + when, INK2))]
+    return [T(label, (brief, INK2))]
 
 
 # ---- tailnet ---------------------------------------------------------------------------------------
@@ -247,7 +265,9 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
                      ("  since start", MUTED)))
     else:
         out.append(T(("bytes  ", MUTED), ("by path: not available from this sidecar", MUTED)))
-    rtts = sorted((p.tailnet.rtt_ms, _label(p), p.tailnet.path) for p in online if p.tailnet.rtt_ms is not None)
+    # by round trip and then by name, and by nothing else: a path is None where none is in use
+    rtts = sorted(((p.tailnet.rtt_ms, _label(p), p.tailnet.path) for p in online if p.tailnet.rtt_ms is not None),
+                  key=lambda r: r[:2])
     relayed = [f"{name} {v:.0f} ms" for v, name, path in rtts if path in RELAYS]    # not one with no path in use
     home = (f"'{sc.home_derp}'" + (f" {sc.derp_ms:.0f} ms" if sc.derp_ms is not None else "")) if sc.home_derp else "not known"
     out.append(T(("relay  ", MUTED), ("home DERP ", MUTED), (home, INK2),

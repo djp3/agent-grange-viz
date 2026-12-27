@@ -193,10 +193,23 @@ def test_a_tally_too_long_for_its_cell_is_cut_at_a_whole_count():
 
 # ---- nothing to count -----------------------------------------------------------------------------------
 def test_with_no_lead_agent_it_says_so_and_keeps_its_height():
-    lines = rows(snap_with())
+    """As the pane of lead agents says it: nothing of keys until GET /v1/mesh has answered."""
+    snap = snap_with()
+    snap.has_mesh = True
+    lines = rows(snap)
     assert len(lines) == agentrow.HEIGHT
     assert words(lines[1]) == "agents │ none known: no statement is held, and no key is remembered"
     assert words(lines[2]) == "by lead │" and words(lines[3]) == "│"
+    assert words(rows(snap_with())[1]) == "agents │ none on the board: no statement is held"
+
+
+def test_a_board_that_lists_no_group_is_not_known_rather_than_empty():
+    """A grange older than agent-grange 1.2.0 answers a board that is not by group."""
+    older = snap_with()
+    older.me.group, older.me.groups = "", ()
+    lines = rows(older)
+    assert len(lines) == agentrow.HEIGHT
+    assert words(lines[1]) == "agents │ not known: your grange's board lists no group"
 
 
 def test_while_the_grange_refuses_everything_no_agent_is_counted():
@@ -238,6 +251,15 @@ def test_the_tip_of_a_statement_not_signed_again_says_what_follows():
         "Its statement expires in 1m35, and its agents leave the board with it."]
 
 
+def test_a_statement_past_its_time_is_not_signed_again_in_the_cell_and_in_its_tip():
+    """One first seen here after its time has nothing left and nothing to measure that against."""
+    late = Lead("bob-docs", 1, 1, left=0.0, term=0.0, count=1, agents=[Agent("pr-3 typo", "idle")])
+    assert words(rows(snap_with(late), picked="bob-docs")[1]) == "agents │ ◐ bob-docs"
+    assert tip(snap_with(late), "lead:bob-docs") == [
+        "◐ bob-docs = 1 agent, statement not signed again", "○ 1 idle",
+        "Its statement is past its time, and its agents leave the board with it."]
+
+
 def test_the_tip_of_a_lead_agent_with_no_statement_says_it_lists_nobody():
     assert tip(snap_with(ALICE, CAROL), "lead:carol-api") == [
         "○ carol-api = no statement held",
@@ -261,7 +283,7 @@ def test_the_rows_tip_says_what_each_line_is_and_why_it_is_not_under_the_columns
     assert lines[0] == "agents · how many agents each lead agent lists, and what state they are in"
     assert lines[1] == "● statement fresh  ◐ not signed again when due  ○ no statement held"
     assert lines[4] == "third line   how many of them are ◐ waiting · ● busy · ○ idle"
-    assert lines[-1] == "A cell is a lead agent, not a grange: no statement says which Mac its agents run on."
+    assert lines[-1] == "A cell is a lead agent, not a grange: no statement says which computer its agents run on."
 
 
 def test_the_tip_of_those_out_of_view_says_how_many_and_how_to_reach_them():

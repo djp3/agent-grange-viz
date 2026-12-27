@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+import news
 from grangeapi import Unreachable
 from live import LiveSource, path_of
 from model import FORGET_S
@@ -209,14 +210,15 @@ def test_a_snapshot_is_of_the_first_group_by_name_until_another_is_chosen(grange
     assert grange.asked_mesh() == ["default"], "by name: asked for none, a grange that carries several answers 400"
 
     src.choose("staging")
-    snap = src.snapshot()                                # before the next round: its board is known already,
-    assert snap.me.group == "staging" and [la.name for la in snap.leads] == ["bob-docs"]      # and its mesh is not
-    assert not snap.has_mesh and snap.peers == [], "the granges of default are not shown as those of staging"
-    assert src.poll_api() and grange.asked_mesh() == ["default", "staging"], "asked at the next round"
+    snap = src.snapshot()                                # until its mesh is read the picture is default's, whole:
+    assert snap.me.group == "default" and snap.has_mesh and set(by_name(snap)) == {"alice"}       # no board of one
+    assert [la.name for la in snap.leads] == ["alice-web"]                                        # group beside
+    assert src.poll_group() and grange.asked_mesh() == ["default", "staging"], "asked at once"    # no mesh of it
     snap = src.snapshot()
     assert snap.has_mesh and set(by_name(snap)) == {"bob"}
     assert [(la.name, la.held) for la in snap.leads] == [("bob-docs", True), ("carol-api", False)]
     assert (snap.me.group, snap.me.groups) == ("staging", ("default", "staging"))
+    assert not src.poll_group() and grange.asked_mesh() == ["default", "staging"], "it is the one shown: nothing to ask"
 
     src.choose(None)                                     # the first again
     assert src.poll_api() and grange.asked_mesh()[-1] == "default"
@@ -279,12 +281,76 @@ def test_each_group_has_news_of_its_own(grange):
     src.poll_api()
     assert src.snapshot().news == [], "nothing changed in the group shown"
     src.choose("staging")
+    src.poll_group()
     clock.tick(2)
     snap = src.snapshot()
     assert told(snap) == [("bob-docs", "state", "bob-docs-pr-0 task", "busy", "idle")], "it was watched all along"
     assert snap.news[0].age == pytest.approx(2) and snap.watched == pytest.approx(7)
     src.choose("default")
+    src.poll_group()
     assert src.snapshot().news == []
+
+
+def test_choosing_a_group_is_not_the_mesh_going_quiet(grange):
+    """The key that steps to the next group is pressed between two rounds of the grange. Until
+    the mesh of the group chosen is read, every Snapshot is of the one shown before, with its
+    mesh: no column reads "unknown" for a second, and none is lost with what was selected."""
+    two_groups(grange)
+    src, _ = source(grange)
+    src.poll_api()
+    src.choose("staging")
+    seen = []
+    for step in (lambda: None, src.poll_group, src.poll_api):
+        step()
+        snap = src.snapshot()
+        seen.append((snap.me.group, snap.has_mesh, sorted(by_name(snap)), [la.name for la in snap.leads]))
+    assert seen == [("default", True, ["alice"], ["alice-web"]),
+                    ("staging", True, ["bob"], ["bob-docs", "carol-api"]),
+                    ("staging", True, ["bob"], ["bob-docs", "carol-api"])]
+
+
+def test_a_group_just_chosen_is_read_at_once_only_while_there_is_a_grange_to_ask(grange):
+    """Before any mesh was asked for, the round of the grange asks; nothing is asked of a grange
+    that does not answer or is not running; and an answer is not kept when the grange has
+    started again since it was asked, or when another group was chosen meanwhile."""
+    two_groups(grange)
+    src, clock = source(grange)
+    src.choose("staging")
+    assert not src.poll_group() and grange.asked_mesh() == [], "the first read is the round's"
+    src.choose(None)
+    src.poll_api()
+    src.choose("staging")
+    src._lost()
+    assert not src.poll_group(), "nothing answers"
+    src.poll_api()                                       # it answers again, and the round reads the group chosen
+    assert src.snapshot().me.group == "staging"
+    src.choose("default")
+    grange.stale = STALE_BODY
+    src.poll_api()
+    assert not src.poll_group(), "it is not running"
+    grange.stale = None
+    src.poll_api()
+    assert src.snapshot().me.group == "default"
+
+    ask = src.api.mesh
+    src.choose("staging")
+    src.api.mesh = lambda group=None: (src.choose("default"), ask(group))[1]       # another is chosen mid-request
+    assert src.poll_group() and src.snapshot().me.group == "default", "staging's answer is not kept"
+    assert set(by_name(src.snapshot())) == {"alice"}
+
+    def restarts(group=None):
+        src._lost()
+        clock.tick(20)
+        grange.restart(2000, [lead("alice-web", 2)])
+        src._on_picture(dict(grange.picture))            # the round of the grange sees it first
+        return ask(group)
+
+    src.api.mesh = restarts
+    src.choose("staging")
+    src.poll_group()
+    assert src.snapshot().me.group == "default", "an answer asked of the grange before it restarted"
+    src.api.mesh = ask
+    assert src.poll_group() and src.snapshot().me.group == "staging"
 
 
 # ---- the lead agents: the keys remembered (/v1/mesh), and the statements held (/v1/agents) -----------
@@ -472,6 +538,7 @@ def test_a_mesh_that_names_no_group_is_not_taken_for_the_one_shown(grange):
     src.poll_api()
     snap = src.snapshot()
     assert not snap.has_mesh and snap.peers == [] and snap.me.group == "default"
+    assert snap.mesh_unread, "it answered, and what it said is not read: not a route that is silent"
 
 
 def test_a_grange_that_comes_onto_the_list_came_as_the_grange_admitted_it(grange):
@@ -496,6 +563,119 @@ def test_a_grange_that_comes_onto_the_list_came_as_the_grange_admitted_it(grange
     assert by_name(src.snapshot())["carol"].back_age == pytest.approx(30.2)
     clock.tick(31)                                       # a minute on, it is no longer "lately"
     assert by_name(src.snapshot())["carol"].back_kind == ""
+
+
+def test_an_entry_held_all_along_whose_address_is_bound_only_now_is_no_join(grange):
+    """GET /v1/mesh shows an entry under an address bound to its grange, and an address is bound by
+    an exchange (R6.19): with a grange that is no neighbour, that may be half a minute after its
+    entry came by another's gossip. The grange says how long it has held the entry, and that is
+    since before this source was watching."""
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0), mesh_peer("100.64.0.7:7789")])
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(30)
+    grange.mesh["peers"][1] = peer("bob", 7, seen=2.0, held_for=634.0)
+    src.poll_api()
+    snap = src.snapshot()
+    assert snap.events == [] and by_name(snap)["bob"].report.held_for == pytest.approx(634.0)
+
+
+def test_after_this_grange_restarts_those_bound_later_did_not_join(grange):
+    """Its first repair refills the list within the seconds a restart is given, and the addresses
+    of those it does not gossip with directly are bound well after. Each entry was admitted as
+    the list refilled, so nobody joined. One admitted later did."""
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0), peer("bob", 7, seen=1.0), peer("carol", 8, seen=1.0)])
+    src, clock = source(grange)
+    src.poll_api()
+    src._lost()
+    clock.tick(20)
+    grange.restart(2000)
+    grange.mesh["peers"] = [peer("alice", 6, seen=0.1, held_for=0.1), mesh_peer("100.64.0.7:7789"),
+                            mesh_peer("100.64.0.8:7789"), mesh_peer("100.64.0.9:7789")]
+    src.poll_api()
+    clock.tick(9)
+    grange.mesh["peers"][1] = peer("bob", 7, seen=0.3, held_for=9.4)
+    src.poll_api()
+    clock.tick(21)
+    grange.mesh["peers"][2] = peer("carol", 8, seen=0.3, held_for=29.8)
+    src.poll_api()
+    assert kinds(src.snapshot()) == [("restart", "djp3")], "bob and carol were on the list within a second of it"
+    clock.tick(30)
+    grange.mesh["peers"][3] = peer("frank", 9, seen=0.3, held_for=12.0)      # admitted 48 s after the restart
+    src.poll_api()
+    snap = src.snapshot()
+    assert kinds(snap) == [("restart", "djp3"), ("join", "frank")]
+    assert snap.events[1].age == pytest.approx(12.0), "told as of when his entry was admitted, not when he was bound"
+
+
+def test_a_grange_whose_device_changes_address_neither_went_nor_joined(grange):
+    """Her device registers again and gets another address. The old one is no longer discovered,
+    so she is off the list until an exchange binds the new one. Her entry was held all the
+    while, as the grange says when she is listed again: she did not go, and she did not join."""
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0, held_for=600.0), peer("bob", 7, seen=1.0)])
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(10)
+    grange.mesh["peers"][0] = mesh_peer("100.64.0.16:7789")
+    src.poll_api()
+    assert kinds(src.snapshot()) == [("gone", "alice")], "all that is known then: her device is no longer listed"
+    clock.tick(24)
+    grange.mesh["peers"][0] = peer("alice", 16, seen=1.0, held_for=634.0)
+    src.poll_api()
+    snap = src.snapshot()
+    assert snap.events == [] and by_name(snap)["alice"].address == "100.64.0.16:7789"
+
+
+def test_a_grange_that_went_and_came_back_as_another_life_is_told_both(grange):
+    """Her device is gone from the tailnet, and the grange on the one that takes its place has
+    started since: its entry was admitted after she went."""
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0, held_for=600.0)])
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(10)
+    grange.mesh["peers"] = []
+    src.poll_api()
+    clock.tick(24)
+    grange.mesh["peers"] = [peer("alice", 16, seen=1.0, incarnation=2500, admitted="restart", held_for=3.0)]
+    src.poll_api()
+    assert kinds(src.snapshot()) == [("gone", "alice"), ("restart", "alice")]
+
+
+def test_a_join_is_told_once_and_in_its_place_however_late_its_address_is_bound(grange):
+    """Carol's entry came by gossip 35 s before an exchange bound her address; bob's came between
+    the two answers. Events are oldest first. And when carol's device then changes address, the
+    entry listed again is the one already told."""
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0), mesh_peer("100.64.0.8:7789")])
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(10)
+    grange.mesh["peers"].append(peer("bob", 7, seen=0.2, held_for=0.2))
+    src.poll_api()
+    clock.tick(30)
+    grange.mesh["peers"][1] = peer("carol", 8, seen=0.4, held_for=35.0)
+    src.poll_api()
+    snap = src.snapshot()
+    assert [(e.kind, e.peer, round(e.age, 1)) for e in snap.events] == [("join", "carol", 35.0), ("join", "bob", 30.2)]
+    clock.tick(10)
+    grange.mesh["peers"][1] = mesh_peer("100.64.0.18:7789")
+    src.poll_api()
+    clock.tick(5)
+    grange.mesh["peers"][1] = peer("carol", 18, seen=0.4, held_for=50.0)
+    src.poll_api()
+    assert kinds(src.snapshot()) == [("join", "carol"), ("join", "bob")], "neither gone, nor joined a second time"
+
+
+def test_an_entry_that_does_not_say_how_long_it_was_held_is_told_as_it_appears(grange):
+    grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0)])
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(10)
+    bob = peer("bob", 7, seen=0.2)
+    del bob["entry"]["held_for_s"]
+    grange.mesh["peers"].append(bob)
+    src.poll_api()
+    snap = src.snapshot()
+    assert kinds(snap) == [("join", "bob")] and snap.events[0].age == pytest.approx(0.0)
 
 
 def test_events_are_kept_five_minutes_and_a_grange_that_went_for_as_long_as_the_grange_remembers_it(grange):
@@ -617,6 +797,8 @@ def test_a_board_that_is_not_by_group_is_said_to_be_in_one_line_and_nobody_is_re
     snap = src.snapshot()
     assert snap.note == "this grange's board is not by group; this viewer reads protocol 3 (agent-grange 1.2.0)"
     assert snap.leads == [] and snap.news == [] and snap.watched is None and (snap.me.group, snap.me.groups) == ("", ())
+    assert news.unknown(snap) == "not known: your grange's board lists no group", "so no view says nobody is there"
+    assert not snap.has_mesh and not snap.mesh_unread, "404: that route has not answered"
     alice = by_name(snap)["alice"]
     assert len(snap.peers) == 1 and alice.report is None and alice.tailnet is not None, "her device, and no record"
     assert grange.asked_mesh() == [None], "no group is known to ask about"
@@ -628,6 +810,7 @@ def test_a_board_that_is_not_by_group_is_said_to_be_in_one_line_and_nobody_is_re
     snap = src.snapshot()
     assert snap.note == "this grange speaks protocol 2; this viewer reads protocol 3 (agent-grange 1.2.0)"
     assert snap.leads == []
+    assert not snap.has_mesh and snap.mesh_unread, "it answered: the protocol is read from that answer, and no more"
 
 
 # ---- nothing answers, the image is stale, the grange restarts --------------------------------------
@@ -1851,6 +2034,8 @@ def test_the_gossip_message_is_that_of_the_group_shown(grange):
     src.watch("alice-web")
     assert src.poll_gossip() and json.loads(src.snapshot().raw.text)["group"]["name"] == "default"
     src.choose("staging")
+    assert json.loads(src.snapshot().raw.text)["group"]["name"] == "default", "the group shown, until staging is read"
+    assert src.poll_group()
     raw = src.snapshot().raw
     assert (raw.lead, raw.state, raw.text) == ("alice-web", "asking", ""), "default's message is not shown as staging's"
     assert src.poll_gossip()
@@ -1868,7 +2053,7 @@ def test_an_answer_about_a_group_no_longer_shown_is_not_kept(grange):
     src.poll_api()
     src.watch("alice-web")
     ask = src.api.gossip
-    src.api.gossip = lambda who, group=None: (src.choose("staging"), ask(who, group))[1]      # it changes mid-request
+    src.api.gossip = lambda who, group=None: (src.choose("staging"), src.poll_group(), ask(who, group))[2]
     assert not src.poll_gossip()
     raw = src.snapshot().raw
     assert (raw.lead, raw.state, raw.text) == ("alice-web", "asking", ""), "what came back is default's message"

@@ -189,7 +189,7 @@ def test_without_the_mesh_gossip_and_the_report_are_not_known_and_break_nothing(
     assert rows[1:] == ["  this grange has not answered GET /v1/mesh"], "who is heard from is the mesh's to say"
     snap.leads = [Lead("alice-web", 1, 4, left=200.0, term=300.0, count=2), Lead("bob-docs", 1, 0)]
     assert [t.plain for t in panels.liveness(snap, 72, 10)][2:] == [
-        "statements  1 of 2 lead agents on the board  next to expire alice-web in 3m20"], \
+        "statements  1 of 2 on the board  next to expire alice-web in 3m20"], \
         "who is on the board is the board's to say, and it has"
 
     off = Peer(key="100.64.0.13:7789", name="carol", address="100.64.0.13:7789", hostname="grange-carol",
@@ -465,6 +465,32 @@ def test_the_liveness_panels_last_row_is_how_the_lead_agents_statements_stand():
         assert gone not in last(web, docs, keyed), gone
 
 
+def test_the_statements_row_is_never_cut_before_the_time():
+    """The panel is 72 cells wide in a window of 150 columns, and narrower in a smaller one. Where
+    the whole row has no room it says less, then cuts the lead agent's id, and it ends with
+    when that statement expires for as long as there is any room to name it."""
+    def last(w: int, *leads) -> str:
+        snap = mesh_of([healthy("alice", bound=True)])
+        snap.leads = list(leads)
+        row = panels.liveness(snap, w, 10)[-1].plain
+        assert len(row) <= w, (w, row)
+        return row
+
+    web = Lead("alice-web", 1, 4, left=200.0, term=300.0, count=3)
+    docs = Lead("bob-docs", 1, 2, left=95.0, term=300.0, count=1)
+    assert last(87, web, docs) == "statements  2 of 2 lead agents on the board  next to expire bob-docs in 1m35"
+    assert last(72, web, docs) == "statements  2 of 2 on the board  next to expire bob-docs in 1m35"
+    assert last(56, web, docs) == "statements  2 of 2 on the board  next: bob-docs in 1m35"
+    long = Lead("kenji-billing-and-invoicing-for-the-eu", 1, 2, left=35.0, term=300.0, count=4)
+    assert last(72, web, long) == "statements  2 of 2 on the board  next: kenji-billing-and-invoici… in 35s"
+    assert last(52, web, long) == "statements  2 of 2 on the board  next: kenji… in 35s"
+    assert last(51, web, long) == "statements  2 of 2 on the board", "no room to name it: it is not named"
+    assert last(40, Lead("carol-api", 1, 0)) == "statements  0 of 1 on the board"
+    for t in (100, 165, 240):                            # the demo's team, in the panel of the usual window
+        row = panels.liveness(demo_at(t), 72, 10)[-1].plain
+        assert re.search(r"  next(:| to expire) \S+ in \d+(s|m\d\d)$", row), row
+
+
 def test_the_tailnet_panels_title_is_its_name_alone():
     """As the liveness panel's is. At its right are the paths counted, direct and relayed, or
     that they are not known."""
@@ -473,6 +499,17 @@ def test_the_tailnet_panels_title_is_its_name_alone():
         assert title.split()[0] == "tailnet" and "sidecars" not in title and "relayed by your grange" not in title
         assert not title.split()[1][0].isalnum(), "after the name comes the mark of what is at the right"
     assert " direct · " in panels.tailnet(demo_at(165), 72, 10)[0].plain
+
+
+def test_two_devices_of_one_name_with_the_same_round_trip_do_not_break_the_tailnet_panel():
+    """A teammate with two devices under one name, each with a pong of the same latency, one of
+    them idle: it has no path in use, and no path is not compared with one."""
+    direct, idle = healthy("alice"), healthy("alice")
+    idle.key = "100.64.0.19:7789"
+    idle.tailnet = Tailnet(online=True, path=None, rtt_ms=direct.tailnet.rtt_ms, handshake_age=400.0)
+    for peers in ([direct, idle], [idle, direct]):
+        lines = [t.plain for t in panels.tailnet(today(peers), 72, 12)]
+        assert any(line.startswith("       min 4.2 · median 4.2 · max 4 ms alice") for line in lines), lines
 
 
 def test_the_tailnet_panels_title_gives_way_to_its_count_in_a_narrow_panel():
@@ -512,6 +549,35 @@ def test_nothing_says_the_mesh_route_does_not_exist():
     assert "has not answered" in stack.tip_for(snap, cols, f"gossip:{alice.key}").plain
     assert "has not answered" in stack.tip_for(snap, cols, f"report:{judy.key}").plain
     assert alice.at("gossip").lines[0] == stack.UNKNOWN and judy.at("report").lines[0] == stack.UNKNOWN
+
+
+def test_a_mesh_that_answered_in_another_shape_is_not_said_to_be_silent():
+    """An older grange answers GET /v1/mesh, and the protocol it speaks is read from that answer.
+    The line above that one does not say the route has not answered; nor does the panel, nor
+    any tip. Asking again in a minute will not change a shape, so nothing promises it."""
+    note = "this grange speaks protocol 2; this viewer reads protocol 3 (agent-grange 1.2.0)"
+    snap = today([healthy("alice"), device("judy", 14)], mesh_unread=True, note=note)
+    cols = stack.build(snap)
+    for text in everything_said(snap):
+        for line in text.split("\n"):
+            assert not ("/v1/mesh" in line and ("has not answered" in line or "asks again" in line)), line
+    assert stack.diagnosis(cols, snap, 400).plain.split("\n")[-2:] == [
+        " · the gossip and report rows come from GET /v1/mesh, which this grange answered in a shape this viewer does "
+        "not read: they read as not known; --demo shows them on made-up data", " · " + note]
+    judy = col(cols, "judy")
+    assert stack.tip_for(snap, cols, f"report:{judy.key}").plain == (
+        "· judy = not known\nThis comes from GET /v1/mesh, which your grange answered in a shape this viewer does not "
+        "read.")
+    assert stack.tip_for(snap, cols, "report:me").plain.split("\n")[1] == (
+        "Its counter comes from GET /v1/mesh, which your grange answered in a shape this viewer does not read.")
+    assert [t.plain for t in panels.liveness(snap, 72, 10)][1] == \
+        "  GET /v1/mesh answered in a shape this viewer does not read"
+
+    snap.has_tailnet = False                              # and a route that is silent is still said to be
+    said = stack.diagnosis(stack.build(snap), snap, 400).plain.split("\n")
+    assert said[-3].startswith(" · the headscale and tailnet rows come from GET /v1/tailnet, which this grange has "
+                               "not answered:")
+    assert said[-2].startswith(" · the gossip and report rows come from GET /v1/mesh, which this grange answered in")
 
 
 def test_nothing_speaks_of_a_grange_as_release_1_1_did():
@@ -594,6 +660,24 @@ def test_a_teammates_report_cell_is_a_bar_with_its_counter_or_a_word_for_why_the
     assert "c64258" in narrow and "ctr" not in narrow, "a narrow cell keeps the whole counter, under a shorter name"
 
 
+def test_a_counter_too_long_for_a_narrow_column_is_not_cut_into_another_number():
+    """A grange up twelve days is past 100000 heartbeats. Fourteen columns in a window of 150 leave
+    a cell six cells for it: "c123457" has seven. Its end is not cut off, which would read as
+    12345: it is a … and the digits that move, in a teammate's column and in your own."""
+    old = healthy("alice", bound=True)
+    old.report.counter = 123457
+    snap = mesh_of([old], counter=9876543)
+    cols = stack.build(snap)
+    assert col(cols, "alice").at("report").lines[1] == ("fit", "ctr 123457", "c123457", "…23457")
+    assert cols[0].at("report").lines[0] == ("fit", "ctr 9876543", "c9876543", "…76543")
+    wide = stack.grid(cols, 150, 2, 0, stack.View()).plain
+    assert "ctr 123457" in wide and "c9876543" in wide, "whole where there is room, under a shorter name if need be"
+    crowd = cols + [col(stack.build(mesh_of([healthy(f"n{i}", bound=True)])), f"n{i}") for i in range(12)]
+    narrow = stack.grid(crowd, 150, 2, 0, stack.View()).plain
+    assert "…23457" in narrow and "…76543" in narrow and "c12345" not in narrow and "c98765" not in narrow
+    assert "counter 123457" in stack.tip_for(snap, cols, f"report:{col(cols, 'alice').key}").plain, "whole in its tip"
+
+
 def test_your_own_report_cell_is_your_counter():
     """Your grange reports itself: its counter when GET /v1/mesh has said it, the word
     "reporting" when it has not, and "dup id" when another grange runs under your id."""
@@ -635,8 +719,9 @@ def test_a_grange_that_does_not_carry_the_group_shown_is_greyed_and_is_no_fault(
 
     rows = stack.grid(cols, 150, 2, 0, stack.View()).plain.splitlines()
     assert rows[4].rstrip().endswith("· other grp"), "the widest cell there is has no room for the whole word"
-    assert rows[6].rstrip().endswith("· —") and rows[-1].rstrip().endswith("· other")
-    assert stack.grid(cols, 38, 2, 0, stack.View()).plain.splitlines()[4].rstrip().endswith("· other")
+    assert rows[6].rstrip().endswith("· —") and rows[-1].rstrip().endswith("· other grp"), "the verdict as the cell"
+    narrow = stack.grid(cols, 38, 2, 0, stack.View()).plain.splitlines()
+    assert narrow[4].rstrip().endswith("· other") and narrow[-1].rstrip().endswith("· other")
     for li in (1, 2):                                    # the dot and the word in the grid's greys, not in red
         drawn = stack._cell(c, li, 0, 13, False)
         assert {str(span.style) for span in drawn.spans if drawn.plain[span.start:span.end].strip()} == {

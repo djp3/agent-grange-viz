@@ -217,6 +217,7 @@ class GrangeViz(App):
         self.answered = False                         # whether there is such a one
         self.columns: list = []
         self.view = stack.View()
+        self.group: Optional[str] = None              # the group last chosen with g; None: none was
         self.lead: Optional[str] = None               # the lead agent picked, by id
         self.strip = agentrow.View()                  # where the agents' strip is scrolled to
         self.show_detail = False                      # whether the raw gossip pane is open
@@ -301,9 +302,9 @@ class GrangeViz(App):
         if before.sidecar.state != now.sidecar.state:
             log.info("sidecar: %s (was %s)%s", now.sidecar.state, before.sidecar.state,
                      f": {', '.join(now.sidecar.health)}" if now.sidecar.health else "")
-        if before.has_mesh != now.has_mesh and not now.refusing:
+        if (before.has_mesh, before.mesh_unread) != (now.has_mesh, now.mesh_unread) and not now.refusing:
             log.info("GET /v1/mesh %s", "answers: gossip and reports are live" if now.has_mesh else
-                     "has not answered")
+                     "answers in a shape this viewer does not read" if now.mesh_unread else "has not answered")
         if before.has_tailnet != now.has_tailnet and not now.refusing:
             log.info("GET /v1/tailnet %s", "answers: the sidecar and its devices are live" if now.has_tailnet else
                      "has not answered")
@@ -368,8 +369,10 @@ class GrangeViz(App):
         groups = list(self.shown.me.groups)
         if len(groups) < 2:
             return
-        i = groups.index(self.shown.me.group) if self.shown.me.group in groups else -1
-        self.source.choose(groups[(i + 1) % len(groups)])
+        # from the one last chosen: the picture goes over to it once its mesh is read, a moment after the key
+        at = self.group if self.group in groups else self.shown.me.group
+        self.group = groups[(groups.index(at) + 1 if at in groups else 0) % len(groups)]
+        self.source.choose(self.group)
         self.tick()
 
     def action_detail(self) -> None:
@@ -429,6 +432,10 @@ class GrangeViz(App):
             self.columns = stack.build(self.shown, self.view.by_address)
         if self.view.sel_key not in {c.key for c in self.columns}:
             self.view.sel_key = "me"
+        names = [lead.name for lead in self.shown.leads]
+        if self.lead not in names:                    # the one picked is gone, or none was: the first there is.
+            self.lead = names[0] if names else None   # Before anything is drawn: the pane marks it, the strip
+            self.strip.follow = True                  # lights it, and the raw pane shows its message
         band, lines, gap = stack.fit_height(height)
         panels = self.query_one("#panels")
         if panels.styles.height is None or panels.styles.height.value != band:
@@ -445,10 +452,6 @@ class GrangeViz(App):
                                                stack.not_running(snap, diag_width) if snap.refusing else
                                                stack.diagnosis(self.columns, snap, diag_width))
         sel = next((c for c in self.columns if c.key == self.view.sel_key), None)
-        names = [lead.name for lead in self.shown.leads]
-        if self.lead not in names:                    # the one picked is gone, or none was: the first there is
-            self.lead = names[0] if names else None
-            self.strip.follow = True
         strip = self.query_one("#agents", Rows)
         if strip.display != bool(self.columns):       # under a grid only: it has no place of its own before one
             strip.display = bool(self.columns)
@@ -501,10 +504,12 @@ class GrangeViz(App):
             if width >= 140:
                 found = me.peers_discovered if me.peers_discovered is not None else len(self.shown.peers)
                 right.append(f"{found} found" + (f" · {me.peers_live} live" if me.peers_live is not None else ""), style=MUTED)
-                silent = [route for route, has in (("/v1/mesh", snap.has_mesh), ("/v1/tailnet", snap.has_tailnet))
-                          if not has and not snap.demo]
+                silent = [route for route, has in (("/v1/mesh", snap.has_mesh or snap.mesh_unread),
+                                                   ("/v1/tailnet", snap.has_tailnet)) if not has and not snap.demo]
                 if silent:
                     right.append(f" · {', '.join(silent)}: no answer", style=MUTED)
+                if snap.mesh_unread and not snap.has_mesh and not snap.demo:     # it answered, and is not read
+                    right.append(" · /v1/mesh: another shape", style=MUTED)
         if snap.demo:                                 # where the demo is in its loop, and how fast it runs
             right.append(("   " if right.cell_len else "") + snap.loop, style=INK2)
             paused = getattr(self.source, "paused", False)

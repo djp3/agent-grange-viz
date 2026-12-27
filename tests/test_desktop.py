@@ -11,10 +11,16 @@ from pathlib import Path
 
 import pytest
 
+import agentrow
 import desktop
+import hints
 import linux_desktop
 import mac_desktop
+import news
+import panels
+import raw
 import stack
+from demo import DemoSource
 from desktop import current                        # the real one: conftest.py pins the one the app asks
 from standins import healthy, today
 
@@ -98,6 +104,23 @@ def test_nothing_on_the_screen_calls_a_computer_a_mac_where_it_is_not_one(monkey
            [f"{kind}:{c.key}" for kind in ("head", *stack.LAYERS, "verdict") for c in columns]
     said = " ".join(stack.tip_for(snap, columns, key).plain for key in keys) + stack.diagnosis(columns, snap, 300).plain
     assert said and "Mac" not in said
+
+
+def test_nor_does_the_strip_a_pane_a_panel_or_the_bar_of_keys(monkeypatch):
+    """The agents' strip and its tips, the pane of lead agents and its tip, the raw gossip pane,
+    the two panels and the bar of keys, of the demo's team and of a grange with nothing to show:
+    a teammate's computer is not known to be a Mac either."""
+    monkeypatch.setattr(desktop, "current", linux_desktop.LinuxDesktop)
+    quiet = today([healthy("alice", bound=True)], has_mesh=True)
+    for snap in (DemoSource(start=165.0).snapshot(), quiet):
+        picked = snap.leads[0].name if snap.leads else None
+        said = [agentrow.draw(snap, picked, 150, agentrow.View()).plain, news.tip(snap.demo).plain,
+                raw.draw(snap, picked, None, 60).plain, hints.foot(False, snap.demo, 200, True, True).plain]
+        said += [agentrow.tip_for(snap, key).plain for key in
+                 ["layer:agents", "all", "more:2", "more:-1"] + [f"lead:{lead.name}" for lead in snap.leads]]
+        said += [t.plain for t in news.draw(snap, picked, 150, 20)]
+        said += [t.plain for panel in (panels.liveness, panels.tailnet) for t in panel(snap, 72, 11)]
+        assert all(said) and "Mac" not in " ".join(said)
 
 
 def test_a_system_without_sighup_is_left_with_the_signals_it_has(monkeypatch):

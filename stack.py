@@ -28,7 +28,8 @@ carries (agent-grange 1.2.0). So no row here counts agents by grange.
 This module is the logic and the drawing, as functions of a model.Snapshot; main.py is the
 window around it. Whatever a Snapshot does not know (None) is drawn as not known, greyed, and
 never counts as a break: each peer's gossip and report cells where the grange has not
-answered GET /v1/mesh; the headscale and tailnet rows where it has not answered GET /v1/tailnet,
+answered GET /v1/mesh, or answered it in a shape this viewer does not read, as an older grange
+does; the headscale and tailnet rows where it has not answered GET /v1/tailnet,
 through which it relays its sidecar (docs/openapi.yaml); and every row while its image is out
 of date. It then answers 503 to every request and gossips with nobody (R5.16), so nothing it
 said before is drawn: nothing keeps it up, and an age that stands still reads as live.
@@ -59,9 +60,13 @@ PANEL_MIN = 7
 DIAG_MIN = 7                                   # the diagnosis keeps its rule, title and five rows
 NEWS_MIN = 5                                   # the lead agents under it: a blank line, its title, three rows
 STRIP_H = 4                                    # the agents' strip under the grid: its rule and three rows (agentrow.py)
-SHORT = {"refused": "refuse", "timeout": "t/o", "offline": "off", "expired": "gone", "other group": "other",
-         "outdated": "503", "no report": "none", "no sock": "sock?", "log out": "logout", "stopped": "stop",
+# A verdict that is too wide for its column, shorter. A column leaves the word ten cells at most.
+SHORT = {"refused": "refuse", "timeout": "t/o", "offline": "off", "expired": "gone", "outdated": "503",
+         "no report": "none", "no sock": "sock?", "log out": "logout", "stopped": "stop",
          "unknown": "?", "old proto": "older", "new proto": "newer"}
+OTHER_GROUP = ("other group", "other grp", "other")      # of a grange that does not carry the group shown: the
+                                                         # whole word in a tip, and the widest column has room
+                                                         # for the second, in the gossip cell and in the verdict
 SIDECAR_WORD = {"ok": ("ok",), "no-control": ("no control", "no ctrl", "ctrl?"),
                 "no-socket": ("no socket", "no sock", "sock?"), "logged-out": ("logged out", "log out", "logout"),
                 "unknown": ("unknown", "?")}
@@ -69,6 +74,17 @@ MESH = "GET /v1/mesh"                           # gossip per address, bindings a
 TAILNET = "GET /v1/tailnet"                     # the sidecar and every device it lists come from it
 GRANGE_DOWN = "not known: your grange is not running"     # the pane of lead agents says it of them all then
 UNKNOWN = ("fit", "not known", "unknown", "?")  # what a cell reads when nothing can vouch for it
+COUNTER_MIN = 5                                 # the digits the narrowest cell has room for after a letter or a …
+
+
+def _counter(n: int) -> tuple:
+    """A counter for a cell: "ctr 535", "c535" where the column is narrow, and where the narrowest
+    has no room for the whole number, a … and its last digits. Those are the ones that move
+    with every heartbeat, and the … keeps what is left from being read as the number: cut at
+    its end, 123457 would read as 12345."""
+    digits = str(n)
+    whole = ("fit", f"ctr {digits}", f"c{digits}")
+    return whole + (f"…{digits[-COUNTER_MIN:]}",) if len(digits) > COUNTER_MIN else whole
 
 
 @dataclass
@@ -222,7 +238,7 @@ def _peer(snap: Snapshot, p: Peer) -> Column:
         code = "t/o" if g.last_status is None else str(g.last_status)
         other = other_proto(snap, g)
         if elsewhere:                                  # nothing is sent it about this group, and that is no fault:
-            col.cells.append(Cell("none", [("fit", "other group", "other grp", "other"), updown],     # its refusal
+            col.cells.append(Cell("none", [("fit",) + OTHER_GROUP, updown],                          # its refusal
                                   glyph="·", ghost=True))                                              # was the answer
         elif other is not None:                        # another version of the protocol: that is why, whatever
             word = "older" if other[0] < other[1] else "newer"     # the last code. Newer: yours is the old one
@@ -243,7 +259,7 @@ def _peer(snap: Snapshot, p: Peer) -> Column:
         if p.back_age is not None and p.back_age < 60:
             second = f"↻ {age(p.back_age)}"
         else:
-            second = ("fit", f"ctr {rep.counter}", f"c{rep.counter}") if rep.counter is not None else ""
+            second = _counter(rep.counter) if rep.counter is not None else ""
         col.cells.append(Cell(tone, [("bar", rep.seen_age / EXPIRE_S, tone), second]))
     elif p.gone is not None:
         ago = p.gone.age
@@ -365,7 +381,7 @@ def _me(snap: Snapshot) -> Column:
     if me.duplicate_id:
         report = Cell("you", ["dup id", ""])
     elif me.counter is not None:
-        report = Cell("ok", [("fit", f"ctr {me.counter}", f"c{me.counter}"), ""])
+        report = Cell("ok", [_counter(me.counter), ""])
     else:
         report = Cell("ok", [("fit", "reporting", "ok"), ""])
     nobody = nobody_to_gossip_with(snap) if quiet else None
@@ -602,7 +618,8 @@ def grid(cols: list, width: int, nlines: int, gap: int, view: View) -> Text:
         word = Text()
         word.append(f" {'●' if c.vtone == 'ok' else '·' if c.vtone == 'none' else MARK[c.vtone]} ",
                     style=TONE[c.vtone] + bg(c))
-        word.append(f"{fit(cw - 3, c.verdict, SHORT.get(c.verdict, c.verdict)):<{cw - 3}}",
+        shorter = OTHER_GROUP[1:] if c.verdict == OTHER_GROUP[0] else (SHORT.get(c.verdict, c.verdict),)
+        word.append(f"{fit(cw - 3, c.verdict, *shorter):<{cw - 3}}",
                     style=(INK2 if c.vtone == "ok" else MUTED if c.vtone == "none" else f"bold {INK}") + bg(c))
         word.stylize(_tip(f"verdict:{c.key}"))
         out.append_text(word)
@@ -642,13 +659,19 @@ def diagnosis(cols: list, snap: Snapshot, width: int) -> Text:
         t = Text(" ● ", style=GOOD if whole else MUTED)
         t.append("every column reads green down to its report" if whole else "no column breaks", style=INK2)
         lines.append(t)
-    silent = tuple(route for route, has in ((MESH, snap.has_mesh), (TAILNET, snap.has_tailnet)) if not has)
+    unread = snap.mesh_unread and not snap.has_mesh   # it answered: that is not the route being silent
+    silent = tuple(route for route, has in ((MESH, snap.has_mesh or unread), (TAILNET, snap.has_tailnet)) if not has)
     if silent and not snap.demo:
         t = Text(" · ", style=MUTED)
         what = {(MESH,): "the gossip and report rows come", (TAILNET,): "the headscale and tailnet rows come",
                 (MESH, TAILNET): "the headscale, tailnet, gossip and report rows come"}[silent]
         t.append(f"{what} from {' and '.join(silent)}, which this grange has not answered: "
                  f"they read as not known until it does; --demo shows them on made-up data", style=MUTED)
+        lines.append(t)
+    if unread and not snap.demo:
+        t = Text(" · ", style=MUTED)
+        t.append(f"the gossip and report rows come from {mesh_silent(snap, 'this')}: they read as not known; "
+                 f"--demo shows them on made-up data", style=MUTED)
         lines.append(t)
     if snap.note:
         t = Text(" · ", style=MUTED)
@@ -727,8 +750,28 @@ LEGEND = {   # what the marks in each row mean, for the end of every tip in that
     "verdict": (("● ", GOOD), ("ok  ", INK2), ("◐ ", WARN), ("degraded  ", INK2), ("✗ ", CRIT), ("breaks  ", INK2),
                 ("· ", MUTED), ("not known  ", INK2), ("yellow: ", MUTED), ("yours to fix", WAITING)),
 }
-NO_MESH_TIP = (f"Not known: this comes from {MESH}, which this grange has not answered. The viewer asks again "
-               f"every minute and fills it in when it does. Run with --demo to see this row on made-up data.")
+
+
+def mesh_silent(snap: Snapshot, whose: str = "your") -> str:
+    """GET /v1/mesh and why nothing of it is in hand, to end a sentence with: the grange has not
+    answered it, or it has, in a shape this viewer does not read, as an older grange does.
+    `whose` is "your" or "this"."""
+    if snap.mesh_unread:
+        return f"{MESH}, which {whose} grange answered in a shape this viewer does not read"
+    return f"{MESH}, which {whose} grange has not answered"
+
+
+def _asks_again(snap: Snapshot) -> str:
+    """What follows it where asking again may bring an answer. Another shape is not that."""
+    return "" if snap.mesh_unread else " The viewer asks again every minute."
+
+
+def no_mesh_tip(snap: Snapshot) -> str:
+    return (f"Not known: this comes from {mesh_silent(snap, 'this')}." +
+            ("" if snap.mesh_unread else " The viewer asks again every minute and fills it in when it does.") +
+            " Run with --demo to see this row on made-up data.")
+
+
 NO_TAILNET_TIP = (f"Not known: this comes from {TAILNET}, through which a grange relays what its sidecar says. This "
                   f"grange has not answered it. The viewer asks again every minute and fills it in when it does. "
                   f"Run with --demo to see this row on made-up data.")
@@ -743,14 +786,14 @@ REFUSED = {"proto": "of another protocol version", "group": "about a group yours
            "overflow": "over the size limits"}
 
 
-def _versions(counter, incarnation, whose: str) -> list:
+def _versions(counter, incarnation, whose: str, silent: str) -> list:
     """A report's two numbers, each with what moves it: rows of (text, style) parts. `whose` is
-    "your" or "its"."""
+    "your" or "its"; `silent` is mesh_silent()'s words, for a counter that is not known."""
     rows = []
     if counter is not None:
         rows.append((("counter ", MUTED), (str(counter), INK), (" · moves with every heartbeat", INK2)))
     else:
-        rows.append(((f"Its counter comes from {MESH}, which your grange has not answered.", MUTED),))
+        rows.append(((f"Its counter comes from {silent}.", MUTED),))
     if incarnation:
         rows.append((("incarnation ", MUTED), (str(incarnation), INK),
                      (f" · set when {whose} grange started; a restart makes a new one", INK2)))
@@ -897,7 +940,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
         if stopped:
             line((STOPPED_TIP, MUTED))
         elif not snap.has_mesh:
-            line((NO_MESH_TIP, MUTED))
+            line((no_mesh_tip(snap), MUTED))
     elif key == "layer:report":
         line(("report", f"bold {INK}"), (" · what each teammate's grange says of itself, as your grange holds it", INK2))
         line(*LEGEND["report"])
@@ -931,8 +974,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
                   "column is known.", INK2))
         elif col.vtone == "none" and not snap.has_mesh:
             line(mark, (col.name, f"bold {INK}"), (" = not known", INK2))
-            line((f"Only the tailnet row is there to judge by: the rest comes from {MESH}, which your grange has not "
-                  f"answered.", INK2))
+            line((f"Only the tailnet row is there to judge by: the rest comes from {mesh_silent(snap)}.", INK2))
         elif col.vtone == "none":                      # its grange is of another group: the gossip cell's own words
             line(mark, (col.name, f"bold {INK}"), (f" = {col.verdict}", INK2))
             line((f"Its grange does not carry {me.group or 'this group'}, so the two exchange nothing about it.", INK2))
@@ -987,7 +1029,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
                   MUTED))
         elif p.bound is None:
             line((f"The name is its device's hostname. Whether an exchange has named who answers there is in "
-                  f"{MESH}, which this grange has not answered.", MUTED))
+                  f"{mesh_silent(snap, 'this')}.", MUTED))
         return t
     elif kind == "tailnet" and which == "me":          # your own sidecar: the cell's mark, and what it means here
         since = age(sc.since) if sc.since is not None else "a while"
@@ -1125,8 +1167,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
                 line((more, INK2))
 
         if g is None and not snap.has_mesh:
-            means("not known", f"This comes from {MESH}, which your grange has not answered. The viewer asks "
-                                    f"again every minute.")
+            means("not known", f"This comes from {mesh_silent(snap)}.{_asks_again(snap)}")
         elif g is None and not p.address:              # the grange answered: it is in the forget map only
             means("none", "No address is known for this grange now, so yours has nobody to exchange with under "
                                "this name.")
@@ -1179,7 +1220,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
             line(("Another grange runs with your GRANGE_ID. Pick another.", INK2))
         else:
             line(drawn, ("you", f"bold {INK}"))
-        for parts in _versions(me.counter, me.incarnation, "your"):
+        for parts in _versions(me.counter, me.incarnation, "your", mesh_silent(snap)):
             line(*parts)
         return t
     elif kind == "report" and p is not None:           # the cell's mark and what it says, then its versions
@@ -1192,7 +1233,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
 
         if rep is not None:
             means(f"heard from {rep.seen_age:.0f} s ago")
-            for parts in _versions(rep.counter, rep.incarnation, "its"):
+            for parts in _versions(rep.counter, rep.incarnation, "its", mesh_silent(snap)):
                 line(*parts)
             if p.back_age is not None and p.back_age < 60:
                 came = {"restart": "restarted", "readmit": "rejoined", "join": "joined"}.get(p.back_kind, "came back")
@@ -1206,8 +1247,7 @@ def tip_for(snap: Snapshot, cols: list, key: str) -> Optional[Text]:
             means("other group", f"Its grange does not carry {me.group or 'this group'}, so yours holds no report "
                                    f"of it there.")
         elif not snap.has_mesh:                        # as the gossip cell says it: nothing says none is held
-            means("not known", f"This comes from {MESH}, which your grange has not answered. The viewer asks "
-                                    f"again every minute.")
+            means("not known", f"This comes from {mesh_silent(snap)}.{_asks_again(snap)}")
         elif p.bound is False:
             means("not tied to an id yet",
                   "Reports are kept by id. Until an exchange names who answers at this address, none can be shown here.")

@@ -39,7 +39,12 @@ instead of "nobody" or "no news":
 
   • while the grange refuses every request: nothing keeps up what it said before;
   • before the grange has answered for the first time: a viewer started while it is down
-    still has the tailnet's devices to show, but what the grange holds has never been read.
+    still has the tailnet's devices to show, but what the grange holds has never been read;
+  • where the grange's board lists no group: one older than agent-grange 1.2.0 answers a board
+    that is not by group, and nothing of it is read.
+
+Where a board was read and lists nobody it says so, and says that no key is remembered only
+when GET /v1/mesh has answered: which keys a grange remembers is that route's to say.
 """
 from __future__ import annotations
 
@@ -65,6 +70,28 @@ LATE = 0.5                                       # a statement this far through 
                                                  # when it should have been: a lead agent signs at about a third
 ROLL_MIN = 4                                     # the least of a first agent's name worth showing cut
 NEVER_ANSWERED = "not known: your grange has not answered yet"
+NO_BOARD = "not known: your grange's board lists no group"
+NONE_KNOWN = "none known: no statement is held, and no key is remembered"
+NONE_HELD = "none on the board: no statement is held"
+
+
+def unknown(snap: Snapshot) -> Optional[str]:
+    """Why there is no board to draw from, in words; None when there is one. The agents' strip
+    asks the same, so the two never disagree."""
+    if snap.refusing:
+        return GRANGE_DOWN
+    if not snap.ever_reached:
+        return NEVER_ANSWERED
+    if not snap.me.groups:                           # a 1.2.0 grange carries one group at least (R5.39)
+        return NO_BOARD
+    return None
+
+
+def nobody(snap: Snapshot) -> str:
+    """What a board that was read and lists no lead agent comes to. The board says which
+    statements are held; which keys are remembered is GET /v1/mesh's to say, so nothing is
+    said of keys until it has answered."""
+    return NONE_KNOWN if snap.has_mesh else NONE_HELD
 
 
 def look(state: str) -> tuple:
@@ -95,8 +122,13 @@ def said(c: Change) -> str:
 
 def used(lead: Lead) -> Optional[float]:
     """How much of its statement's time is used, 0 to 1; None when it holds none, or the time
-    is not known."""
-    if lead.left is None or not lead.term:
+    is not known. A statement with no time left has used all of it, whatever that is measured
+    against: one first seen past its time has nothing to be measured against."""
+    if lead.left is None:
+        return None
+    if lead.left <= 0:
+        return 1.0
+    if not lead.term:
         return None
     return max(0.0, min(1.0, 1.0 - lead.left / lead.term))
 
@@ -202,9 +234,9 @@ def _window(n: int, at: int, room: int) -> range:
 def draw(snap: Snapshot, picked: Optional[str], w: int, h: int) -> list:
     """The pane as lines of Text, title first, for a pane w wide and h high. `picked` is the id
     of the lead agent picked, or None."""
-    unknown = GRANGE_DOWN if snap.refusing else None if snap.ever_reached else NEVER_ANSWERED
-    if unknown:                                       # no board to draw from: neither lead agents nor "none"
-        head = _title("lead agents", unknown)
+    why = unknown(snap)
+    if why:                                           # no board to draw from: neither lead agents nor "none"
+        head = _title("lead agents", why)
         head.truncate(w, overflow="ellipsis")
         return [head]
     leads, changes = snap.leads, snap.news[::-1]
@@ -213,7 +245,7 @@ def draw(snap: Snapshot, picked: Optional[str], w: int, h: int) -> list:
         on = sum(1 for lead in leads if lead.held)
         head = _title("lead agents", f"{group}{on} of {len(leads)} on the board · ↑ ↓ picks one · enter shows its gossip")
     else:
-        head = _title("lead agents", f"{group}none known: no statement is held, and no key is remembered")
+        head = _title("lead agents", group + nobody(snap))
     head.truncate(w, overflow="ellipsis")
     out = [head]
     rows = max(0, h - 1)
@@ -280,4 +312,4 @@ def tip(demo: bool = False) -> Text:
     return t
 
 
-__all__ = ["draw", "tip", "look", "mark_of", "said", "row", "line", "used", "stands"]
+__all__ = ["draw", "tip", "look", "mark_of", "said", "row", "line", "used", "stands", "unknown", "nobody"]

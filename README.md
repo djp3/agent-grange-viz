@@ -33,7 +33,7 @@ out as its consequence, and one word under the column names it: `timeout`, `refu
 They show in different places. A shut laptop: headscale still says online, and every exchange
 times out. A grange on another version of the protocol: the tailnet is fine, and gossip is
 refused with 409. An image behind the tag: 503 on everything. A grange that carries another
-group breaks nothing, and its column says `other group` in grey. A lead agent that stopped
+group breaks nothing, and its column says `other grp` in grey. A lead agent that stopped
 breaks no column either, since its grange is as alive as before: in the strip under the grid
 its mark turns amber, then its statement runs out and its agents leave the board. Below the
 grid the diagnosis says each break in plain words, with the evidence, the requirement it comes
@@ -185,7 +185,7 @@ on the grange's port or its image is out of date.
 |-----|------------|-------------|
 | **headscale** | a mark before each name: ● online, ○ offline, as headscale tells your sidecar; ★ is you | |
 | **tailnet** | the path and its round trip in whole ms: ● direct, ○ through DERP, ✗ no path | seconds since the last WireGuard handshake (`>999s` past that) |
-| **gossip** | ● how long since the last good exchange; ✗ why the last one failed (`409` another version of the protocol, or another super user for the group, `503` image out of date, `403` not a tagged grange, `t/o` no answer) and how long ago; ○ never tried; `· other group` where its grange does not carry the group shown, which is no fault | exchanges sent ↑ and received ↓ |
+| **gossip** | ● how long since the last good exchange; ✗ why the last one failed (`409` another version of the protocol, or another super user for the group, `503` image out of date, `403` not a tagged grange, `t/o` no answer) and how long ago; ○ never tried; `· other grp` where its grange does not carry the group shown, which is no fault | exchanges sent ↑ and received ↓ |
 | **report** | how long since the grange was last heard from, as a bar filling toward the 60 second expiry | its counter, or ↻ when it came back in the last minute |
 
 In your own column the tailnet cell is your sidecar's state: ★ ok, ◐ it cannot reach
@@ -246,7 +246,10 @@ from one answer of `GET /v1/agents` to the next while the app was open. After yo
 restarts, its board filling again is not told as news. While your grange is not running the
 pane shows no agents at all, like the rows above it. Opened before your grange has answered
 for the first time, it says only that the lead agents are not known: no board has been read,
-so it cannot say that there are none. A long diagnosis takes the rows it needs first.
+so it cannot say that there are none. It says the same of an older grange, whose board lists
+no group. And until your grange has answered `GET /v1/mesh` it says nothing of keys: which
+ones your grange remembers is for that route to say. A long diagnosis takes the rows it needs
+first.
 
 ### The verdicts
 
@@ -263,7 +266,7 @@ so it cannot say that there are none. A long diagnosis takes the rows it needs f
 | `expired`, `left` | report | the report went: it timed out, or their grange said it was leaving |
 | `no report` | report | your grange exchanges with it and holds no report of it |
 | `quiet` | (degraded) | a report that is late, not yet lost |
-| `other group` | (nothing breaks) | its grange does not carry the group shown, so the two exchange nothing about it |
+| `other grp` | (nothing breaks) | its grange carries another group and not the one shown, so the two exchange nothing about it; `other` in a narrow column |
 | `unknown` | (not known) | your own grange is not running, or has not answered `GET /v1/mesh`, so only the tailnet row can be judged |
 
 Your own column reads `you`, or in yellow what only you can fix: `stopped` (your image is out

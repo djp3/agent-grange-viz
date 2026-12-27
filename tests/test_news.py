@@ -87,15 +87,39 @@ def test_a_statement_past_half_its_time_is_marked_as_not_signed_again():
     assert news.stands(Lead("a", 1, 1, left=5.0, term=None, count=1)) == ("●", GOOD), "with nothing to measure against"
 
 
+def test_a_statement_first_seen_past_its_time_is_not_drawn_as_fresh():
+    """The grange's clock is a little behind this Mac's, and a lead agent that has stopped is
+    first seen after its statement's time: none is left, and there is no term to measure it
+    against. All of its time is used."""
+    late = Lead("bob-docs", 1, 1, left=0.0, term=0.0, count=1, agents=[Agent("pr-3 typo", "idle")])
+    assert news.used(late) == 1.0 and news.stands(late) == ("◐", WARN)
+    assert news.used(Lead("a", 1, 1, left=0.0, term=None, count=0, agents=[])) == 1.0
+    assert " ".join(news.row(late, False, 8, 80).plain.split()) == "◐ bob-docs ━━━━━━━━━━ 1 agent ○ pr-3 typo"
+
+
 def test_a_lead_agent_that_lists_nobody_is_still_on_the_board():
     line = words(news.draw(snap_with(leads=[lead("alice-web")]), None, 100, 4))[1]
     assert line == "● alice-web ━━━─────── 0 agents"
 
 
 def test_no_lead_agent_at_all_says_so():
-    lines = plain(news.draw(snap_with(), None, 120, 6))
+    """Which keys a grange remembers is GET /v1/mesh's to say: with it, none is remembered; without
+    it, all that is known is that the board lists nobody."""
+    snap = snap_with()
+    snap.has_mesh = True
+    lines = plain(news.draw(snap, None, 120, 6))
     assert lines == ["lead agents  default · none known: no statement is held, and no key is remembered",
                      "  no statement has changed in the 1m30 this viewer has been watching"]
+    assert plain(news.draw(snap_with(), None, 120, 6))[0] == "lead agents  default · none on the board: no statement is held"
+
+
+def test_a_board_that_lists_no_group_is_not_known_rather_than_empty():
+    """A grange older than agent-grange 1.2.0: its board is not by group, so none of it is read.
+    That nobody was read is not that nobody is there."""
+    older = snap_with()
+    older.me.group, older.me.groups = "", ()
+    assert plain(news.draw(older, None, 120, 6)) == ["lead agents  not known: your grange's board lists no group"]
+    assert news.unknown(older) == news.NO_BOARD and news.unknown(snap_with()) is None
 
 
 def test_more_lead_agents_than_rows_keeps_the_one_picked_in_view_and_counts_the_rest():

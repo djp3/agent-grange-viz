@@ -249,6 +249,31 @@ async def test_up_and_down_pick_a_lead_agent_and_its_row_is_marked():
 
 
 @drive
+async def test_the_pick_is_marked_in_the_very_redraw_in_which_the_window_makes_it():
+    """The first lead agents appear, or the one picked goes: the window picks one by itself. The
+    pane marks that one at once, as the strip lights its cell, and not one redraw later: a
+    picture of one frame would never have the mark."""
+    snap = today([healthy("alice", bound=True)], has_mesh=True)
+    app = main.GrangeViz(Scripted(snap), live=False)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+
+        def marked() -> list:
+            return [line.split()[2] for line in text_of(app, "#news").splitlines() if line.startswith("▸")]
+
+        assert app.lead is None and marked() == []
+        snap.leads = [Lead("alice-web", 1, 4, left=200.0, term=300.0, count=0, agents=[]),
+                      Lead("bob-docs", 1, 4, left=200.0, term=300.0, count=0, agents=[])]
+        app.tick()
+        assert app.lead == "alice-web" and marked() == ["alice-web"]
+        await pilot.press("down")
+        assert marked() == ["bob-docs"]
+        snap.leads = snap.leads[:1]
+        app.tick()
+        assert app.lead == "alice-web" and marked() == ["alice-web"]
+
+
+@drive
 async def test_a_lead_agent_that_is_gone_from_the_board_and_the_keys_is_no_longer_the_one_picked():
     """Its key was the only thing known of it, and the grange has started again and forgotten it."""
     snap = today([healthy("alice", bound=True)], has_mesh=True)
@@ -399,6 +424,11 @@ async def test_g_steps_to_the_next_group_where_the_grange_carries_more_than_one(
         assert "group staging (2 of 2)" in text_of(app, "#head")
         await pilot.press("g")
         assert source.chosen == ["staging", "default"], "and round to the first"
+        snap.me.groups, snap.me.group = ("default", "qa", "staging"), "default"
+        app.tick()
+        await pilot.pause()
+        await pilot.press("g", "g")                                  # twice, before the picture has gone over
+        assert source.chosen[-2:] == ["qa", "staging"], "each press steps on from the one last chosen"
 
 
 @drive
@@ -552,6 +582,21 @@ async def test_the_header_does_not_say_the_mesh_route_is_missing():
 
 
 @drive
+async def test_the_header_tells_a_mesh_in_another_shape_from_one_that_has_not_answered(caplog):
+    """An older grange answers GET /v1/mesh. That is not "no answer", in the header or in the log."""
+    older = today([healthy("alice")], mesh_unread=True, has_tailnet=False)
+    app = main.GrangeViz(Scripted(older), live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        assert "/v1/tailnet: no answer · /v1/mesh: another shape" in text_of(app, "#head")
+    with caplog.at_level("INFO"):
+        main.GrangeViz.note_changes(today([healthy("alice")]), older)
+        main.GrangeViz.note_changes(older, today([healthy("alice")]))
+    said = [r.getMessage() for r in caplog.records if "/v1/mesh" in r.getMessage()]
+    assert said == ["GET /v1/mesh answers in a shape this viewer does not read", "GET /v1/mesh has not answered"]
+
+
+@drive
 async def test_the_header_names_each_route_the_grange_has_not_answered():
     """A grange that has answered neither GET /v1/mesh nor GET /v1/tailnet; one that answers
     both leaves the header nothing to say."""
@@ -638,6 +683,12 @@ async def test_started_while_the_grange_is_down_the_lead_agents_pane_claims_noth
         assert text_of(app, "#news") == "lead agents  not known: your grange has not answered yet"
         screen = "\n".join(screen_of(app))
         assert "none known" not in screen and "has changed" not in screen and "no report" not in screen
+        await pilot.press("enter")                                 # the raw gossip pane claims no more than that
+        await pilot.pause()
+        said = " ".join(text_of(app, "#raw").split())
+        assert said == "raw gossip data Your grange has not answered yet, so there is no gossip to show."
+        await pilot.press("enter")
+        await pilot.pause()
         up = today([healthy("alice", bound=True)], has_mesh=True)
         up.leads = [Lead("alice-web", 1, 4, left=200.0, term=300.0, count=1, agents=[Agent("pr-7 docs", "busy")])]
         up.watched = 2.0
