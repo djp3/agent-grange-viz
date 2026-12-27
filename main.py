@@ -66,7 +66,7 @@ import hints
 import news
 import raw
 import stack
-from address import is_here
+from address import PORT_WORDS, is_here, port_of
 from apppaths import APP_NAME, LOG_NAME, app_version, log_dir
 from fmt import age, one_line
 from model import DEFAULT_PORT, Snapshot
@@ -616,12 +616,21 @@ def live_source(host: str, port: int):
     return LiveSource(port=port, host=host)
 
 
+def a_port(given: str) -> int:
+    """What --port was given, when it is a port. When it is not, the viewer does not start, and
+    says what a port is: the settings and the environment are held to the same."""
+    port = port_of(given)
+    if port is None:
+        raise argparse.ArgumentTypeError(f"not a port: {PORT_WORDS} is one")
+    return port
+
+
 def parse(argv) -> argparse.Namespace:
     ap = argparse.ArgumentParser(prog="agent-grange-viz", description="Watch agent-grange's communication plane.")
     ap.add_argument("--version", action="store_true", help="print the version and exit")
     ap.add_argument("--selfcheck", action="store_true", help="check that this copy of the app is whole, and exit")
     ap.add_argument("--demo", action="store_true", help="a made-up team on a four-minute loop; nothing real is read")
-    ap.add_argument("--port", type=int, default=None, help=f"the grange's port (default {DEFAULT_PORT}, or the settings)")
+    ap.add_argument("--port", type=a_port, default=None, help=f"the grange's port (default {DEFAULT_PORT}, or the settings)")
     ap.add_argument("--shot", metavar="FILE.svg", help="draw one frame headless, write it, and exit")
     ap.add_argument("--at", type=float, default=None, help="with --demo: seconds into the scenario to start at")
     ap.add_argument("--size", default="150x46", help="with --shot: columns x rows")

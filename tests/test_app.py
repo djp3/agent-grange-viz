@@ -796,6 +796,17 @@ def test_the_command_line():
     assert isinstance(main.make_source(main.parse(["--demo"])), DemoSource)
 
 
+@pytest.mark.parametrize("given", ["0", "70000", "-1", "1.5", "x", "", " "])
+def test_what_is_no_port_on_the_command_line_stops_the_viewer_and_says_why(given, capsys):
+    """--port is held to what the settings and the environment are: 70000 would have the window
+    wait for ever on a port there is none of, and 0 would be taken, without a word, as the
+    settings' own."""
+    with pytest.raises(SystemExit) as stopped:
+        main.parse(["--port", given])
+    assert stopped.value.code == 2
+    assert "argument --port: not a port: a number from 1 to 65535 is one" in capsys.readouterr().err
+
+
 @drive
 async def test_nothing_another_machine_says_is_an_order_to_the_terminal():
     """Every text of every answer carries one: to fill the clipboard, to clear the screen. Each
