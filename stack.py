@@ -60,9 +60,13 @@ PANEL_MIN = 7
 DIAG_MIN = 7                                   # the diagnosis keeps its rule, title and five rows
 NEWS_MIN = 5                                   # the lead agents under it: a blank line, its title, three rows
 STRIP_H = 4                                    # the agents' strip under the grid: its rule and three rows (agentrow.py)
-SHORT = {"refused": "refuse", "timeout": "t/o", "offline": "off", "expired": "gone", "other group": "other",
-         "outdated": "503", "no report": "none", "no sock": "sock?", "log out": "logout", "stopped": "stop",
+# A verdict that is too wide for its column, shorter. A column leaves the word ten cells at most.
+SHORT = {"refused": "refuse", "timeout": "t/o", "offline": "off", "expired": "gone", "outdated": "503",
+         "no report": "none", "no sock": "sock?", "log out": "logout", "stopped": "stop",
          "unknown": "?", "old proto": "older", "new proto": "newer"}
+OTHER_GROUP = ("other group", "other grp", "other")      # of a grange that does not carry the group shown: the
+                                                         # whole word in a tip, and the widest column has room
+                                                         # for the second, in the gossip cell and in the verdict
 SIDECAR_WORD = {"ok": ("ok",), "no-control": ("no control", "no ctrl", "ctrl?"),
                 "no-socket": ("no socket", "no sock", "sock?"), "logged-out": ("logged out", "log out", "logout"),
                 "unknown": ("unknown", "?")}
@@ -223,7 +227,7 @@ def _peer(snap: Snapshot, p: Peer) -> Column:
         code = "t/o" if g.last_status is None else str(g.last_status)
         other = other_proto(snap, g)
         if elsewhere:                                  # nothing is sent it about this group, and that is no fault:
-            col.cells.append(Cell("none", [("fit", "other group", "other grp", "other"), updown],     # its refusal
+            col.cells.append(Cell("none", [("fit",) + OTHER_GROUP, updown],                          # its refusal
                                   glyph="·", ghost=True))                                              # was the answer
         elif other is not None:                        # another version of the protocol: that is why, whatever
             word = "older" if other[0] < other[1] else "newer"     # the last code. Newer: yours is the old one
@@ -603,7 +607,8 @@ def grid(cols: list, width: int, nlines: int, gap: int, view: View) -> Text:
         word = Text()
         word.append(f" {'●' if c.vtone == 'ok' else '·' if c.vtone == 'none' else MARK[c.vtone]} ",
                     style=TONE[c.vtone] + bg(c))
-        word.append(f"{fit(cw - 3, c.verdict, SHORT.get(c.verdict, c.verdict)):<{cw - 3}}",
+        shorter = OTHER_GROUP[1:] if c.verdict == OTHER_GROUP[0] else (SHORT.get(c.verdict, c.verdict),)
+        word.append(f"{fit(cw - 3, c.verdict, *shorter):<{cw - 3}}",
                     style=(INK2 if c.vtone == "ok" else MUTED if c.vtone == "none" else f"bold {INK}") + bg(c))
         word.stylize(_tip(f"verdict:{c.key}"))
         out.append_text(word)

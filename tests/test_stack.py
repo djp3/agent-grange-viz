@@ -675,8 +675,9 @@ def test_a_grange_that_does_not_carry_the_group_shown_is_greyed_and_is_no_fault(
 
     rows = stack.grid(cols, 150, 2, 0, stack.View()).plain.splitlines()
     assert rows[4].rstrip().endswith("· other grp"), "the widest cell there is has no room for the whole word"
-    assert rows[6].rstrip().endswith("· —") and rows[-1].rstrip().endswith("· other")
-    assert stack.grid(cols, 38, 2, 0, stack.View()).plain.splitlines()[4].rstrip().endswith("· other")
+    assert rows[6].rstrip().endswith("· —") and rows[-1].rstrip().endswith("· other grp"), "the verdict as the cell"
+    narrow = stack.grid(cols, 38, 2, 0, stack.View()).plain.splitlines()
+    assert narrow[4].rstrip().endswith("· other") and narrow[-1].rstrip().endswith("· other")
     for li in (1, 2):                                    # the dot and the word in the grid's greys, not in red
         drawn = stack._cell(c, li, 0, 13, False)
         assert {str(span.style) for span in drawn.spans if drawn.plain[span.start:span.end].strip()} == {
