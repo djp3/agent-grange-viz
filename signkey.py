@@ -26,6 +26,14 @@ A key file says nothing of whose key it holds: a lead agent's, a read-only agent
 super user's are the same kind of file. What this module opens is a key, and no more is known
 of it here than its public half.
 
+Nor does every key file say whether it is whole. The form openssl writes holds the seed and
+the key made from it, and a seed that does not make that key is refused as damage. A file
+that holds the seed alone has nothing to hold the seed to, and the passphrase's wrapper
+checks nothing either: with a byte of the seed changed it opens as another key, as good a key
+as any. What tells is the public half. Whoever is to sign with a Key first compares `public`
+or `public_hash` with the one the group lists for the agent, which is also what says whose
+key it is; nothing here can do it, for nothing here knows the group.
+
 Nothing here logs, and nothing here keeps the passphrase: read() uses it and lets it go. A
 Key shows nothing of itself in repr().
 """
@@ -218,8 +226,8 @@ def _key(der: bytes) -> Key:
         seed, expanded = _fields(value, _OCTETS, _OCTETS)
         if len(expanded) != EXPANDED_BYTES:
             raise ValueError("der")
-    elif tag == _SEED_ALONE:
-        seed = value
+    elif tag == _SEED_ALONE:                            # with nothing beside it to hold it to: whoever
+        seed = value                                    # uses the key compares its public half (above)
     elif tag == _OCTETS:
         raise KeyProblem("not a key", "it holds the key without the seed it was made from, "
                                       "which the viewer needs")
