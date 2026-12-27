@@ -1,12 +1,26 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Linux's side of desktop.py: the XDG folders."""
+"""Linux's side of desktop.py: the XDG folders, and the desktop's keyring.
+
+A secret of the viewer's is kept in the keyring the desktop has (GNOME Keyring, KWallet),
+through libsecret's secret-tool, as agent-farm does it. Where that tool is not installed
+there is nowhere to keep one, and the Desktop says so."""
 from __future__ import annotations
 
+import logging
 import os
+import re
+import subprocess
 from pathlib import Path
 
 import desktop
+
+log = logging.getLogger("agent_grange_viz.linux")
+
+SECRET_TOOL = "/usr/bin/secret-tool"    # libsecret-tools: the desktop's keyring (GNOME Keyring, KWallet)
+SECRET_SERVICE = "agent-grange-viz"     # the keyring items the viewer keeps for itself
+SECRET_NAME = re.compile(r"[A-Za-z0-9._/-]{1,200}")
+SECRET_TIMEOUT_S = 30           # the keyring may be asking the user to unlock it
 
 
 def xdg_folder(name: str, otherwise: str) -> Path:
@@ -14,6 +28,56 @@ def xdg_folder(name: str, otherwise: str) -> Path:
     ignored, as one that is not set."""
     value = os.environ.get(name, "")
     return Path(value) if os.path.isabs(value) else Path.home() / otherwise
+
+
+def secret_tool() -> str:
+    """libsecret's command-line tool, which talks to the desktop's keyring; "" when it is not
+    installed. Ubuntu has it in the libsecret-tools package."""
+    return SECRET_TOOL if os.access(SECRET_TOOL, os.X_OK) else ""
+
+
+def read_secret(name: str) -> tuple[tuple[str, ...], str]:
+    """A secret keep_secret() put in the keyring, as (forms, why not)."""
+    tool = secret_tool()
+    if not tool:
+        return (), "secret-tool is not installed"
+    if not SECRET_NAME.fullmatch(name):
+        return (), "not a name a secret is kept under"
+    try:
+        r = subprocess.run([tool, "lookup", "service", SECRET_SERVICE, "account", name],
+                           capture_output=True, text=True, timeout=SECRET_TIMEOUT_S, check=False)
+    except subprocess.TimeoutExpired:
+        return (), "the keyring did not answer"
+    except OSError:
+        return (), "secret-tool would not run"
+    said = r.stdout[:-1] if r.stdout.endswith("\n") else r.stdout
+    if r.returncode != 0 or not said:
+        return (), "the keyring holds none"
+    return (said,), ""
+
+
+def keep_secret(name: str, secret: str) -> str:
+    """Put a secret in the keyring under a name, in place of the one there; "" when done.
+    secret-tool reads it from its standard input, so it is on no command line."""
+    tool = secret_tool()
+    if not tool:
+        return "secret-tool is not installed (the libsecret-tools package), so there is nowhere to keep it"
+    if not SECRET_NAME.fullmatch(name):
+        return "that is not a name a secret can be kept under"
+    if not secret:
+        return "there is nothing to keep"
+    try:
+        r = subprocess.run([tool, "store", "--label", f"{SECRET_SERVICE}: {name}",
+                            "service", SECRET_SERVICE, "account", name],
+                           input=secret, capture_output=True, text=True, timeout=SECRET_TIMEOUT_S, check=False)
+    except subprocess.TimeoutExpired:
+        return "the keyring did not answer"
+    except OSError:
+        return "secret-tool would not run"
+    if r.returncode != 0:
+        log.info("keeping a secret in the keyring failed (exit %d)", r.returncode)
+        return "the keyring would not take it"
+    return ""
 
 
 class LinuxDesktop(desktop.Desktop):
@@ -24,3 +88,13 @@ class LinuxDesktop(desktop.Desktop):
 
     def app_data_dir(self, app: str) -> Path:
         return xdg_folder("XDG_CONFIG_HOME", ".config") / app
+
+    @property
+    def secret_store(self) -> str:
+        return "your keyring" if secret_tool() else ""
+
+    def read_secret(self, name: str) -> tuple[tuple[str, ...], str]:
+        return read_secret(name)
+
+    def keep_secret(self, name: str, secret: str) -> str:
+        return keep_secret(name, secret)

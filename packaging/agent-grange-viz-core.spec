@@ -23,7 +23,7 @@ for pkg in ("textual", "rich"):
 # is only ever reached by its name in a string (a source chosen at run time) is not left out.
 OURS = ("apppaths", "settings", "settingsscreen", "address", "model", "theme", "fmt", "stack", "panels", "agentrow",
         "news", "raw", "board", "hints", "rows", "grangeapi", "live", "demo", "demosim", "desktop", "mac_desktop",
-        "linux_desktop")
+        "linux_desktop", "signkey")
 hiddenimports += [name for name in OURS if os.path.exists(os.path.join(ROOT, name + ".py"))]
 
 a = Analysis(

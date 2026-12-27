@@ -661,11 +661,12 @@ def start_log(folder: Path) -> logging.Handler:
 def selfcheck() -> int:
     """For the build (scripts/build_app.sh): prove this copy of the app is whole, and say so.
 
-    It loads every part a packaged copy could be missing, the live readers included, and draws
-    the demo without a screen. It reads no grange. Returns 0 when the Stack drew with its rows
-    and a verdict for every column."""
+    It loads every part a packaged copy could be missing, the live readers and the library the
+    viewer signs with included, and draws the demo without a screen. It reads no grange.
+    Returns 0 when the Stack drew with its rows and a verdict for every column."""
     import grangeapi  # noqa: F401  only that they load
     import live       # noqa: F401
+    import signkey    # noqa: F401  and with it the cryptography library, which a build must not leave out
     from demo import DemoSource
 
     async def look() -> str:
