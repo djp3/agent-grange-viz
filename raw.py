@@ -11,7 +11,8 @@ would send at that moment (GET /v1/mesh/gossip, docs/openapi.yaml), shown as JSO
     granges               one entry for each grange it holds, its own included:
                           [incarnation, counter, leaving]. The selected column's is lit
     lead_agent_digest     one entry for each lead agent it remembers a key for:
-                          [key_serial, statement_serial]. The picked lead agent's is lit
+                          [key_serial, statement_serial]. The picked lead agent's is lit.
+                          Not those whose key was removed: see below
     key_entries           that lead agent's key entry, or none when none is remembered
     lead_agent_statements its statement, with its agents in full, or none when none is held
 
@@ -21,6 +22,11 @@ what the rest of the window says of the same lead agent and the same grange. Two
 done to it for the pane's sake and say so where they are: a text too long to read, a key or a
 signature, is shown by its two ends with its length, and a row too wide for the pane goes on
 in the next.
+
+One thing is taken out of it. A grange remembers a removed key as its lead agent's newest
+entry, so its digest lists that lead agent too (R4.23), and the viewer shows no lead agent
+whose key was removed. The source takes those entries out before the text is made, and the
+pane's first row says how many: that they are missing is said, and who they are is not.
 
 The pane asks only while it is open, and only for the lead agent picked: main.py tells the
 source whom to watch, with `wanted`.
@@ -136,6 +142,8 @@ def draw(snap: Snapshot, lead: Optional[str], grange: Optional[str], width: int)
         return says(f"Your grange would not answer for this id ({raw.note or 'refused'}).")
     if raw.age is not None and raw.age >= OLD_S:
         head.append(f"  read {age(raw.age)} ago", style=WARN)
+    if raw.left_out:
+        head.append(f"  without {raw.left_out} removed key{'' if raw.left_out == 1 else 's'}", style=MUTED)
     lit = {"granges": f'   "{grange}": [' if grange else None,      # an entry is three levels in: the message,
            "lead_agent_digest": f'   "{name}": ['}                  # its group, and the map it is in
     head.truncate(width, overflow="ellipsis")                       # the one row that is cut: it is the pane's own

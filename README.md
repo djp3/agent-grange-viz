@@ -99,7 +99,7 @@ with its notes. **agent-grange-viz ▸ Check for Updates…** checks now. (Versi
 once.)
 
 You need macOS 27 (Golden Gate) or later on Apple silicon. To watch something real you also
-need a grange running on this Mac ([agent-grange](https://github.com/djp3/agent-grange) 1.2.0
+need a grange running on this Mac ([agent-grange](https://github.com/djp3/agent-grange) 1.3.0
 or later: `cd docker && make up`). Without one the app says so, and **Viewer ▸ Show the Demo** (⌘D)
 shows a made-up team instead.
 
@@ -167,7 +167,9 @@ Under the title bar, from top to bottom:
   column's lit) and its digest of lead agents (the picked one's lit), then that lead agent's
   key entry and its statement with its agents. It
   is the grange's answer, not something the app worked out, so it can be held against what the
-  rows above say. A key or a signature is shown by its two ends, with its length.
+  rows above say. A key or a signature is shown by its two ends, with its length. One thing is
+  taken out: the digest's entry for a lead agent whose key was removed, and the pane's first
+  row then says how many it is without.
 - **The bar at the foot**: the [keys](#keys), each one lit beside what it does, and at the
   far end what a column's three marks mean.
 
@@ -223,6 +225,11 @@ Where the row cannot hold them all it ends with how many more there are. A lead 
 key your grange remembers and of which it holds no statement is listed too, as `no statement
 held`. One row is picked (↑ ↓), and the raw gossip pane shows that lead agent's message.
 
+A group's super user can remove a lead agent's key. Your grange drops the statement that key
+signed and remembers the removal, so that the old key is never taken again. A lead agent
+whose key was removed is not shown anywhere: it has no row here, no cell in the strip, and
+is not counted. It is listed again once the super user signs it a new key.
+
 Under them, each line is one thing a statement said, with how long ago it reached your
 grange, whose statement it was, a mark, the agent, and what happened:
 
@@ -233,7 +240,7 @@ grange, whose statement it was, a mark, the agent, and what happened:
 | `◐` | an agent began waiting for its human |
 | `●` | an agent went busy |
 | `○` | an agent went idle |
-| `✕` | a lead agent went off the board, and its agents with it: its statement expired, or its key was replaced |
+| `✕` | a lead agent went off the board, and its agents with it: its statement expired, or its key was replaced or removed |
 
 The marks are agent-farm's. A statement may use a state that is none of those three: such an
 agent is drawn with `·`, and the state in words, as in `· pr-7 docs (compacting)`. A window
@@ -336,7 +343,7 @@ The app reads the grange's local port and nothing else.
 | `POST /v1/tailnet/ping` | the round trip in the tailnet row: the grange asks its sidecar for one ping when the app asks for one |
 | `GET /v1/mesh/gossip` | the **raw gossip pane**: one lead agent's gossip message, asked for only while the pane is open, for the lead agent picked, once a second |
 
-The app reads a grange of agent-grange 1.2.0, which speaks version 3 of the gossip protocol.
+The app reads a grange of agent-grange 1.3.0, which speaks version 4 of the gossip protocol.
 An older grange answers in another shape: the diagnosis then says which version it speaks, and
 the rows the app cannot read from it say *not known*. Where a grange has not answered a route
 at all, the app asks again once a minute, and at once when the grange restarts; until then the
@@ -451,7 +458,8 @@ turn. So a grange nobody is watching does no more work than it did before these 
 What the grange keeps no history of, the app works out from one reading to the next: an agent
 that is in one answer of `GET /v1/agents` and not in the next ended, a lead agent that goes off
 the board within a few seconds of its statement's time expired and one that goes earlier had
-its key replaced, and a path that changes between direct and relayed is an event. It remembers
+its key replaced or removed (`GET /v1/mesh` says which), and a path that changes between direct
+and relayed is an event. It remembers
 five minutes of those, in memory only.
 
 The app is a Python program (Textual) running inside a native window (SwiftTerm), the way

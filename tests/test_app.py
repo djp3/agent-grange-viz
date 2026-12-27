@@ -316,6 +316,34 @@ async def test_the_raw_gossip_pane_opens_beside_the_lead_agents():
 
 
 @drive
+async def test_a_lead_agent_whose_key_is_removed_leaves_the_window_and_the_pick_moves_on():
+    """In the demo carol left the team at 235 and the super user removes her lead agent's key at
+    250. Until then it is listed, with no agents. After that it is in no pane, and where it was
+    the one picked, another is: nobody is asked about a lead agent that is not shown."""
+    source = DemoSource(start=247.0)
+    app = main.GrangeViz(source, live=False)
+    async with app.run_test(size=(170, 54)) as pilot:
+        await pilot.pause()
+        names = [known.name for known in app.shown.leads]
+        assert "carol-docs" in names and "carol-docs" in text_of(app, "#agents")
+        for _ in range(names.index("carol-docs") - names.index(app.lead)):
+            await pilot.press("down")
+        await pilot.press("enter")
+        assert app.lead == "carol-docs" and source._watched == "carol-docs"
+        source.advance(8)
+        app.tick()
+        await pilot.pause()
+        left = [known.name for known in app.shown.leads]
+        assert "carol-docs" not in left and len(left) == len(names) - 1
+        assert app.lead in left and source._watched == app.lead, "another lead agent is picked and watched"
+        assert "carol-docs" not in text_of(app, "#agents"), "no cell in the strip"
+        assert "carol-docs  raw gossip data" not in text_of(app, "#raw")
+        said = text_of(app, "#news")
+        assert "carol-docs" in said and "went off the board · its key was removed" in said, "why it went is news"
+        assert f"{len(left)} of {len(left)} lead agents on the board" in text_of(app, "#liveness")
+
+
+@drive
 async def test_the_raw_gossip_pane_shows_the_picked_lead_agents_message_and_asks_for_no_other():
     """Enter opens it on the lead agent picked: the source is told whom to watch, and the pane
     draws that lead agent's message as JSON. Another lead agent, another message. Closed, nobody
@@ -331,7 +359,7 @@ async def test_the_raw_gossip_pane_shows_the_picked_lead_agents_message_and_asks
         app.tick()
         await pilot.pause()
         mine = text_of(app, "#raw")
-        assert mine.startswith(f"{first}  raw gossip data\n{{\n \"proto\": 3,\n \"group\": {{")
+        assert mine.startswith(f"{first}  raw gossip data\n{{\n \"proto\": 4,\n \"group\": {{")
         assert f'"sending_grange": "{app.shown.me.gid}"' in mine and '"granges": {' in mine
         assert f'"lead_agent": "{first}"' in mine and f'"lead_agent": "{second}"' not in mine, "one lead agent's"
 

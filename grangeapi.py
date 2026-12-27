@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The grange's local API on 127.0.0.1:<GRANGE_PORT>, as a grange of agent-grange 1.2.0 serves
+The grange's local API on 127.0.0.1:<GRANGE_PORT>, as a grange of agent-grange 1.3.0 serves
 it (docs/openapi.yaml): GET /health, /version and /v1/agents, and the four routes the viewer
 reads the mesh and the tailnet from: GET /v1/mesh, GET /v1/mesh/gossip, GET /v1/tailnet and
 POST /v1/tailnet/ping. It is all the viewer reads. The sidecar is reached through the grange
@@ -90,6 +90,24 @@ class Reply:
     status: int
     body: Any                            # the parsed JSON
     stale: bool = False                  # the 503 "image out of date" body (R5.16)
+    left_out: int = 0                    # of a gossip message: how many lead agents whose key was removed
+                                         # were taken out of its digest before it was written out
+
+
+def without_removed(message: Any, removed: dict) -> int:
+    """Take out of a gossip message's digest of lead agents each one whose key was removed, and
+    say how many went. `removed` is lead agent id -> the key serial of its removal. An entry
+    goes only where its key serial is that removal's: a lead agent given a key since then has
+    a higher one, and is nobody removed any more."""
+    group = message.get("group") if isinstance(message, dict) else None
+    digest = group.get("lead_agent_digest") if isinstance(group, dict) else None
+    if not isinstance(digest, dict):
+        return 0
+    gone = [lead for lead, said in digest.items()
+            if lead in removed and isinstance(said, list) and said[:1] == [removed[lead]]]
+    for lead in gone:
+        del digest[lead]
+    return len(gone)
 
 
 class GrangeApi:
@@ -124,17 +142,23 @@ class GrangeApi:
         (R5.19), which raises ApiError."""
         return self._unless(("GET", "/v1/mesh" + _query(group=group)), (404,))
 
-    def gossip(self, lead_agent: str, group: Optional[str] = None) -> Optional[Reply]:
+    def gossip(self, lead_agent: str, group: Optional[str] = None, removed: Optional[dict] = None) -> Optional[Reply]:
         """GET /v1/mesh/gossip?lead_agent=<id>: what this grange holds of one lead agent, as the
         gossip message it would send: what it puts on every message of the group, its whole
         list of granges and its whole digest of lead agents, and that lead agent's key entry
         and statement, or neither when it holds none (R5.36). The Reply's body is text: the
         message as JSON, to be shown and not read (`fmt.json_text`). None when the grange
         answers 404, as `mesh` says. An id it will not answer for is a 400, and raises
-        ApiError."""
+        ApiError.
+
+        The digest lists a lead agent whose key was removed too, since the removal is what the
+        grange remembers of it (R4.23), and the viewer shows no such lead agent. `removed` says
+        which they are, as GET /v1/mesh has them: lead agent id -> the removal's key serial.
+        Each is taken out of the digest, and the Reply's `left_out` says how many were."""
         path = "/v1/mesh/gossip" + _query(lead_agent=lead_agent, group=group)
         reply = self._unless(("GET", path), (404,), clean=False)
         if reply is not None and not reply.stale:
+            reply.left_out = without_removed(reply.body, removed or {})
             reply.body = json_text(reply.body)
         return reply
 

@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The grange's local API as the viewer reads it, of a grange of agent-grange 1.2.0: answers,
+"""The grange's local API as the viewer reads it, of a grange of agent-grange 1.3.0: answers,
 the long-poll, the two routes that are each about one group, the three kinds of "no" (nothing
 answers, image out of date, anything else), and that it only ever reads."""
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from grangeapi import ApiError, GrangeApi, Unreachable, cleaned
+from grangeapi import ApiError, GrangeApi, Unreachable, cleaned, without_removed
 from standins import (HOSTILE, STALE_BODY, FakeGrange, closed_port, device, known, lead, mesh, mesh_peer, message,
                       no_pong, pong, spoiled, tailnet)
 
@@ -295,7 +295,7 @@ def test_the_gossip_message_comes_back_as_text_that_says_all_of_it_and_is_safe_t
     assert "\x1b" not in reply.body and "\u202e" not in reply.body
     assert '"agent_name": "fix \\u001b[2J tests\\u202e",' in reply.body
     rows = reply.body.splitlines()
-    assert rows[:6] == ["{", ' "proto": 3,', ' "group": {', '  "name": "default",',
+    assert rows[:6] == ["{", ' "proto": 4,', ' "group": {', '  "name": "default",',
                         '  "group_superuser_public_key_hash": null,', '  "sending_grange": "djp3",']
     assert '   "alice": [2000, 9, true]' in rows, "an entry of the list of granges is one row"
     assert '   "bob-docs": [2, 40],' in rows, "and so is one of the digest of lead agents"
@@ -332,6 +332,36 @@ def test_a_grange_without_the_gossip_route_answers_none_and_one_with_it_refuses_
     assert grange.requests[-1] == ("GET", "/v1/mesh/gossip?lead_agent=Not%20An%20Id%07"), "the id goes as one value"
     grange.stale = STALE_BODY
     assert api.gossip("alice-web").stale, "503 while the image is out of date, like every route"
+
+
+def test_a_removed_lead_agent_is_taken_out_of_the_digest_and_nobody_else():
+    """`removed` is what /v1/mesh says: lead agent id -> the key serial of its removal. A digest
+    entry goes when it is that removal's. One with another serial is of a key given since."""
+    said = message("djp3", "alice-web", [("docs", "idle")],
+                   digest={"bob-docs": [2, 0], "carol-api": [3, 0], "dave-ci": [1, 4], "erin-api": "not a pair"})
+    assert without_removed(said, {"bob-docs": 2, "carol-api": 2, "erin-api": 1, "frank-ci": 1}) == 1
+    assert sorted(said["group"]["lead_agent_digest"]) == ["alice-web", "carol-api", "dave-ci", "erin-api"]
+    assert without_removed(said, {}) == 0 and without_removed(said, {"bob-docs": 2}) == 0, "nobody left to take out"
+    for odd in (None, [], "text", {}, {"group": None}, {"group": {}}, {"group": {"lead_agent_digest": [["bob-docs", 2]]}}):
+        assert without_removed(odd, {"bob-docs": 2}) == 0, "an answer in another shape is left as it is"
+
+
+def test_the_gossip_message_is_written_out_without_those_whose_key_was_removed(grange):
+    """What the agent-grange session said a grange of release 1.3.0 answers for bob-docs once his
+    key is removed (tests/answers): the digest lists him with the removal's serial, his key
+    entry has null for the key, and no statement is held."""
+    grange.gossip = {"bob-docs": answer("gossip-1.3-key-removed.json")}
+    api = GrangeApi(grange.port)
+    whole = api.gossip("bob-docs")
+    assert whole.left_out == 0 and json.loads(whole.body) == grange.gossip["bob-docs"], "as it came, when not told"
+    assert '     "public_key": null' in whole.body.splitlines(), "a removal: a key entry with no key"
+    reply = api.gossip("bob-docs", removed={"bob-docs": 2})
+    said = json.loads(reply.body)["group"]
+    assert reply.left_out == 1 and said["lead_agent_digest"] == {"alice-web": [1, 15]}
+    assert said["granges"] == grange.gossip["bob-docs"]["group"]["granges"], "and nothing else is touched"
+    assert grange.requests[-1] == ("GET", "/v1/mesh/gossip?lead_agent=bob-docs"), "the grange is asked as before"
+    grange.stale = STALE_BODY
+    assert api.gossip("bob-docs", removed={"bob-docs": 2}).left_out == 0, "a 503 is no message to take anything out of"
 
 
 def test_the_gossip_messages_of_the_requirements_come_back_whole(grange):

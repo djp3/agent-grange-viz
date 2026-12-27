@@ -21,7 +21,7 @@ Python's standard library.
 | `board.py` | how a source works out what the statements said: one whole board from `GET /v1/agents` compared with the next |
 | `hints.py` | the bar at the foot of the window: the keys, drawn as agent-farm's footer and agent-frolic's hints are, fitted to the window's width |
 | `live.py` | the live source: reads the grange on threads of its own, the sidecar through it, and works every age out as of now |
-| `grangeapi.py` | the grange's local API as agent-grange 1.2.0 serves it, which is all the viewer reads: `GET /health`, `/version`, `/v1/agents`, `/v1/mesh`, `/v1/mesh/gossip`, `/v1/tailnet`, and `POST /v1/tailnet/ping` |
+| `grangeapi.py` | the grange's local API as agent-grange 1.3.0 serves it, which is all the viewer reads: `GET /health`, `/version`, `/v1/agents`, `/v1/mesh`, `/v1/mesh/gossip`, `/v1/tailnet`, and `POST /v1/tailnet/ping` |
 | `demo.py`, `demosim.py` | the demo source, and the simulation of a made-up team behind it |
 | `rows.py` | the parts of the window, which draw again only the rows that changed |
 | `theme.py`, `fmt.py` | the colors, and how numbers are written |

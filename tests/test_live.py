@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The live source against a stand-in grange of agent-grange 1.2.0: what a Snapshot holds, how
+"""The live source against a stand-in grange of agent-grange 1.3.0: what a Snapshot holds, how
 its ages tick, and what it works out when the board, the list of granges, the paths and the
 sidecar change. Each test runs the source's rounds by hand, on clocks it moves itself."""
 import dataclasses
@@ -15,7 +15,7 @@ from grangeapi import Unreachable
 from live import LiveSource, path_of
 from model import FORGET_S
 from standins import (HOSTILE, REJECTED, STALE_BODY, WALL, FakeClock, FakeGrange, closed_port, device, known, lead,
-                      mesh, mesh_peer, message, no_pong, pong, spoiled, tailnet)
+                      mesh, mesh_peer, message, no_pong, pong, removed, spoiled, tailnet)
 
 ANSWERS = pathlib.Path(__file__).parent / "answers"      # what a grange's handler served, and the examples of
                                                          # agent-grange's requirements (answers/README.md)
@@ -391,6 +391,173 @@ def test_the_board_is_the_newer_word_on_which_statements_stand(grange):
     assert [(la.name, la.held) for la in src.snapshot().leads] == [("bob-docs", True), ("frank-ci", True)]
 
 
+# ---- a lead agent whose key was removed (R4.23) -----------------------------------------------------
+def test_a_lead_agent_whose_key_was_removed_is_in_no_snapshot(grange):
+    """The group's super user removed bob-docs's key. Its grange remembers the removal as that
+    lead agent's newest entry, and lists it in /v1/mesh with null where the hash of a key would
+    be; the board holds no statement of it. The viewer shows nobody for it."""
+    grange.set_leads([lead("alice-web", 2, statement_serial=12)])
+    grange.mesh = mesh("djp3", lead_agents=[known("alice-web", 1, 12, WALL + 300.0, 2), removed("bob-docs", 2),
+                                            known("carol-api")])
+    src, _ = source(grange)
+    src.poll_api()
+    snap = src.snapshot()
+    assert [(la.name, la.held) for la in snap.leads] == [("alice-web", True), ("carol-api", False)], \
+        "carol-api has a key and no statement yet, and is listed as before"
+    assert snap.news == [] and snap.note == ""
+    grange.mesh["lead_agents"] = [removed("alice-web", 2), removed("bob-docs", 2), removed("carol-api", 2)]
+    grange.set_leads([])
+    src.poll_api()
+    assert src.snapshot().leads == [], "every key removed: nobody is listed"
+
+
+def test_a_row_that_does_not_say_whether_it_has_a_key_is_of_a_key(grange):
+    """A grange older than removals lists no `public_key_hash`. Nothing in its answer says that
+    a key was removed, so none is taken to be."""
+    row = known("bob-docs", 2, 40)
+    del row["public_key_hash"]
+    grange.mesh = mesh("djp3", lead_agents=[row], proto=3)
+    src, _ = source(grange)
+    src.poll_api()
+    snap = src.snapshot()
+    assert [(la.name, la.key_serial, la.held) for la in snap.leads] == [("bob-docs", 2, False)]
+    assert snap.note == "this grange speaks protocol 3; this viewer reads protocol 4 (agent-grange 1.3.0)"
+
+
+def test_a_lead_agent_given_a_key_again_is_shown_as_soon_as_it_signs(grange):
+    """A removed lead agent comes back when the super user signs it a key with a higher serial
+    (R4.23). The board answers at once and the mesh is read after it, so a statement on the
+    board is of a key, whatever the mesh in hand says."""
+    grange.mesh = mesh("djp3", lead_agents=[removed("bob-docs", 2)])
+    src, clock = source(grange)
+    src.poll_api()
+    assert src.snapshot().leads == []
+    clock.tick(5)
+    grange.set_leads([lead("bob-docs", 1, key_serial=3)])                 # and the mesh still says removed
+    src.poll_api()
+    (bob,) = src.snapshot().leads
+    assert bob.held and (bob.key_serial, bob.count) == (3, 1)
+    grange.mesh["lead_agents"] = [known("bob-docs", 3, 1, WALL + 300.0, 1)]
+    src.poll_api()
+    (bob,) = src.snapshot().leads
+    assert bob.held and (bob.key_serial, bob.count) == (3, 1)
+    assert [(c.lead, c.kind, c.agents) for c in src.snapshot().news] == [("bob-docs", "on", 1)]
+
+
+def test_a_statement_dropped_by_a_removal_is_told_as_its_key_removed(grange):
+    """A statement that goes with time to run went because a newer entry was taken for its lead
+    agent: another key (R4.14), or a removal (R4.23). The board says neither. The mesh, read
+    right after it, shows which entry it was."""
+    grange.set_leads([lead("alice-web", 3), lead("bob-docs", 2)])
+    grange.mesh = mesh("djp3", lead_agents=[known("alice-web", 1, 1, WALL + 300.0, 3),
+                                            known("bob-docs", 1, 1, WALL + 300.0, 2)])
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(5)
+    grange.set_leads([])
+    grange.mesh["lead_agents"] = [known("alice-web", 2), removed("bob-docs", 2)]
+    src.poll_api()
+    snap = src.snapshot()
+    assert [(c.lead, c.kind, c.agents, c.note) for c in snap.news] == [
+        ("alice-web", "off", 3, "its key was replaced"), ("bob-docs", "off", 2, "its key was removed")]
+    assert [la.name for la in snap.leads] == ["alice-web"], "and of the two only the one with a key is listed"
+
+
+def test_why_a_statement_went_waits_for_the_mesh_to_show_the_entry_that_was_taken(grange):
+    """The mesh in hand may be of a moment before the grange took the newer entry. Until one
+    shows it, the statement is told to have gone to another key; a removal that was already in
+    hand is told at once."""
+    grange.set_leads([lead("bob-docs", 2), lead("carol-api", 1), lead("dave-ci", 4)])
+    grange.mesh = mesh("djp3", lead_agents=[known("bob-docs", 1, 1, WALL + 300.0, 2),
+                                            known("carol-api", 1, 1, WALL + 300.0, 1), removed("dave-ci", 2)])
+    src, clock = source(grange)
+    src.poll_api()
+    assert [la.name for la in src.snapshot().leads] == ["bob-docs", "carol-api", "dave-ci"], \
+        "dave-ci is on the board: the removal has not dropped its statement there yet"
+
+    def off() -> list:
+        return [(c.lead, c.note) for c in src.snapshot().news if c.kind == "off"]
+
+    clock.tick(5)
+    grange.set_leads([])                                 # the mesh still lists the entries of a moment ago
+    src.poll_api()
+    assert off() == [("bob-docs", "its key was replaced"), ("carol-api", "its key was replaced"),
+                     ("dave-ci", "its key was removed")]
+    clock.tick(1)
+    grange.mesh["lead_agents"] = [removed("bob-docs", 2), known("carol-api", 2), removed("dave-ci", 2)]
+    src.poll_api()
+    assert off() == [("bob-docs", "its key was removed"), ("carol-api", "its key was replaced"),
+                     ("dave-ci", "its key was removed")]
+    assert [la.name for la in src.snapshot().leads] == ["carol-api"]
+    clock.tick(30)                                       # and carol-api's is removed long after: another matter
+    grange.mesh["lead_agents"] = [removed("bob-docs", 2), removed("carol-api", 3), removed("dave-ci", 2)]
+    src.poll_api()
+    assert off()[1] == ("carol-api", "its key was replaced") and src.snapshot().leads == []
+
+
+def test_a_lead_agent_that_expired_before_its_key_was_removed_expired(grange):
+    """What is said of why it went is why its statement went. A removal that comes later takes
+    it off the list of lead agents and changes nothing that was told."""
+    grange.set_leads([lead("bob-docs", 2, expires=WALL + 60.0)])
+    grange.mesh = mesh("djp3", lead_agents=[known("bob-docs", 1, 1, WALL + 60.0, 2)])
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(61)
+    grange.set_leads([])
+    grange.mesh["lead_agents"] = [known("bob-docs", 1, 1)]
+    src.poll_api()
+    assert [la.name for la in src.snapshot().leads] == ["bob-docs"]
+    clock.tick(2)
+    grange.mesh["lead_agents"] = [removed("bob-docs", 2)]
+    src.poll_api()
+    snap = src.snapshot()
+    assert snap.leads == [] and [(c.lead, c.kind, c.note) for c in snap.news] == [
+        ("bob-docs", "off", "its statement expired")]
+
+
+def test_the_digest_of_the_message_shown_lists_nobody_whose_key_was_removed(grange):
+    """A grange's digest lists a removed lead agent too: the removal is its newest entry. The
+    message is shown without it, and says how many it is without. An entry with a higher
+    serial than the removal the mesh told of is a key given since, and stays."""
+    grange.set_leads([lead("alice-web", [("docs", "idle")])])
+    grange.mesh = mesh("djp3", lead_agents=[known("alice-web", 1, 1, WALL + 300.0, 1), removed("bob-docs", 2),
+                                            known("carol-api"), removed("dave-ci", 5)])
+    grange.gossip = {"alice-web": message("djp3", "alice-web", [("docs", "idle")],
+                                          digest={"bob-docs": [2, 0], "carol-api": [1, 0], "dave-ci": [6, 0]})}
+    src, _ = source(grange)
+    src.poll_api()
+    src.watch("alice-web")
+    assert src.poll_gossip()
+    raw = src.snapshot().raw
+    assert sorted(json.loads(raw.text)["group"]["lead_agent_digest"]) == ["alice-web", "carol-api", "dave-ci"]
+    assert raw.left_out == 1 and "bob-docs" not in raw.text
+    grange.mesh["lead_agents"] = [known("alice-web", 1, 1, WALL + 300.0, 1), known("bob-docs", 3)]
+    src.poll_api()
+    grange.gossip["alice-web"]["group"]["lead_agent_digest"]["bob-docs"] = [3, 0]
+    assert src.poll_gossip()
+    raw = src.snapshot().raw
+    assert raw.left_out == 0 and '   "bob-docs": [3, 0],' in raw.text.splitlines(), "it has a key again"
+
+
+def test_the_answers_given_for_a_removed_key_are_read(grange):
+    """What the agent-grange session said a grange of release 1.3.0 answers once bob-docs's key
+    is removed (tests/answers): his row in /v1/mesh has null for `public_key_hash`."""
+    grange.set_leads([lead("alice-web", 3, statement_serial=15)])
+    grange.mesh, grange.tailnet = answer("mesh-1.3-key-removed.json"), answer("tailnet-with-pings.json")
+    grange.gossip = {"alice-web": message("djp3", "alice-web", [("docs", "idle")], statement_serial=15,
+                                          digest=answer("gossip-1.3-key-removed.json")["group"]["lead_agent_digest"])}
+    src, _ = source(grange)
+    assert src.poll_api() and src.poll_tailnet()
+    snap = src.snapshot()
+    assert snap.has_mesh and snap.me.proto == 4 and snap.note == ""
+    (alice,) = snap.leads
+    assert (alice.name, alice.key_serial, alice.statement_serial, alice.count) == ("alice-web", 1, 15, 3)
+    src.watch("alice-web")
+    assert src.poll_gossip()
+    raw = src.snapshot().raw
+    assert json.loads(raw.text)["group"]["lead_agent_digest"] == {"alice-web": [1, 15]} and raw.left_out == 1
+
+
 def test_what_a_statement_has_left_is_measured_against_what_it_had_when_first_seen(grange):
     """The board gives the one time, when the statement expires. How long that was from its
     signing is not said, so it is learned: a lead agent signs again long before its statement
@@ -755,7 +922,7 @@ def test_a_grange_that_no_statement_was_put_to_has_no_age_for_the_last_one(grang
     src.poll_api()
     me = src.snapshot().me
     assert (me.statements_put, me.last_put_age, me.longpolls) == (0, None, 0)
-    assert (me.proto, me.counter) == (3, 418)
+    assert (me.proto, me.counter) == (4, 418)
 
 
 def test_the_last_good_exchange_is_that_of_the_group_shown(grange):
@@ -774,13 +941,13 @@ def test_the_last_good_exchange_is_that_of_the_group_shown(grange):
 
 # ---- a grange this viewer does not read ---------------------------------------------------------------
 def test_a_grange_that_speaks_another_protocol_is_said_to_in_one_line(grange):
-    grange.mesh = mesh("djp3", proto=4)
+    grange.mesh = mesh("djp3", proto=5)
     src, _ = source(grange)
     src.poll_api()
     snap = src.snapshot()
-    assert snap.me.proto == 4
-    assert snap.note == "this grange speaks protocol 4; this viewer reads protocol 3 (agent-grange 1.2.0)"
-    grange.mesh["proto"] = 3
+    assert snap.me.proto == 5
+    assert snap.note == "this grange speaks protocol 5; this viewer reads protocol 4 (agent-grange 1.3.0)"
+    grange.mesh["proto"] = 4
     src.poll_api()
     assert src.snapshot().note == ""
 
@@ -795,7 +962,7 @@ def test_a_board_that_is_not_by_group_is_said_to_be_in_one_line_and_nobody_is_re
     src, clock = source(grange)
     assert src.poll_api() and src.poll_tailnet()
     snap = src.snapshot()
-    assert snap.note == "this grange's board is not by group; this viewer reads protocol 3 (agent-grange 1.2.0)"
+    assert snap.note == "this grange's board is not by group; this viewer reads protocol 4 (agent-grange 1.3.0)"
     assert snap.leads == [] and snap.news == [] and snap.watched is None and (snap.me.group, snap.me.groups) == ("", ())
     assert news.unknown(snap) == "not known: your grange's board lists no group", "so no view says nobody is there"
     assert not snap.has_mesh and not snap.mesh_unread, "404: that route has not answered"
@@ -808,7 +975,7 @@ def test_a_board_that_is_not_by_group_is_said_to_be_in_one_line_and_nobody_is_re
     clock.tick(61)
     src.poll_api()
     snap = src.snapshot()
-    assert snap.note == "this grange speaks protocol 2; this viewer reads protocol 3 (agent-grange 1.2.0)"
+    assert snap.note == "this grange speaks protocol 2; this viewer reads protocol 4 (agent-grange 1.3.0)"
     assert snap.leads == []
     assert not snap.has_mesh and snap.mesh_unread, "it answered: the protocol is read from that answer, and no more"
 
@@ -1743,14 +1910,17 @@ def test_the_mesh_without_the_tailnet_has_the_hint_of_the_last_discovery(grange)
 def test_the_example_answers_of_the_requirements_are_read(grange):
     """Section 5.5 of agent-grange's requirements, and the board of 5.2: the grange `djp3`, up
     for 4063.5 seconds. Alice's grange is its successor, Frank shut his lid a minute and a half
-    ago, and a laptop without the tag was refused once. No real 1.2.0 grange has answered yet."""
+    ago, and a laptop without the tag was refused once. They are the examples of release 1.2.0,
+    whose rows say nothing of whether a key was removed: they are read as before, and the one
+    line says that this grange speaks the protocol before the viewer's."""
     grange.set_leads([lead("alice-web", [("acme-web-pr-98 fix tests", "busy"), ("acme-web-pr-102 review", "waiting")],
                            statement_serial=12, expires=1798034700.0)])
     grange.mesh, grange.tailnet = answer("mesh-1.2-example.json"), answer("tailnet-with-pings.json")
     src, _ = source(grange)
     assert src.poll_api() and src.poll_tailnet()
     snap = src.snapshot()
-    assert snap.has_mesh and snap.has_tailnet and snap.note == ""
+    assert snap.has_mesh and snap.has_tailnet
+    assert snap.note == "this grange speaks protocol 3; this viewer reads protocol 4 (agent-grange 1.3.0)"
     peers = {p.address: p for p in snap.peers}
     assert set(peers) == {"100.64.0.6:7789", "100.64.0.9:7789", "100.64.0.10:7789"}
 
@@ -1918,21 +2088,21 @@ def refused_here(note: str, ago: float = 4.0, **kw) -> dict:
 
 
 def test_the_version_a_teammates_grange_speaks_is_read_from_the_refusals(grange):
-    """A grange alone on proto 3. The teammate that answers refuses it with "proto 3, this grange
-    speaks 2", and is refused by it in the same words turned round. One that is offline says
+    """A grange alone on proto 4. The teammate that answers refuses it with "proto 4, this grange
+    speaks 3", and is refused by it in the same words turned round. One that is offline says
     nothing, so nothing is known of its version."""
     grange.mesh = mesh("djp3", [refusing("100.64.0.2:7789", hint=False, last_status=None, last_fail_age_s=11.0,
                                          last_fail_status=None, last_error="timeout"),
                                 refusing("100.64.0.3:7789", last_status=409, last_fail_age_s=20.0,
-                                         last_fail_status=409, last_error="proto 3, this grange speaks 2")],
-                       refusals=[refused_here("proto 2, this grange speaks 3")])
+                                         last_fail_status=409, last_error="proto 4, this grange speaks 3")],
+                       refusals=[refused_here("proto 3, this grange speaks 4")])
     src, _ = source(grange)
     src.poll_api()
     snap = src.snapshot()
-    assert snap.me.proto == 3 and snap.note == ""
+    assert snap.me.proto == 4 and snap.note == ""
     by = {p.address: p for p in snap.peers}
     answers, silent = by["100.64.0.3:7789"], by["100.64.0.2:7789"]
-    assert (answers.gossip.last_status, answers.gossip.proto, answers.gossip.failing) == (409, 2, True)
+    assert (answers.gossip.last_status, answers.gossip.proto, answers.gossip.failing) == (409, 3, True)
     assert (silent.gossip.last_status, silent.gossip.proto) == (None, None)
     assert all(p.bound is False for p in snap.peers) and snap.strangers == [], "the refusal is that teammate's"
 
@@ -2017,7 +2187,7 @@ def test_an_answer_for_a_lead_agent_no_longer_watched_is_not_kept(grange):
     src.poll_api()
     src.watch("alice-web")
     ask = src.api.gossip
-    src.api.gossip = lambda who, group=None: (src.watch("bob-docs"), ask(who, group))[1]      # it moves mid-request
+    src.api.gossip = lambda who, *more: (src.watch("bob-docs"), ask(who, *more))[1]         # it moves mid-request
     assert not src.poll_gossip()
     raw = src.snapshot().raw
     assert (raw.lead, raw.state, raw.text) == ("bob-docs", "asking", "")
@@ -2053,7 +2223,7 @@ def test_an_answer_about_a_group_no_longer_shown_is_not_kept(grange):
     src.poll_api()
     src.watch("alice-web")
     ask = src.api.gossip
-    src.api.gossip = lambda who, group=None: (src.choose("staging"), src.poll_group(), ask(who, group))[2]
+    src.api.gossip = lambda who, *more: (src.choose("staging"), src.poll_group(), ask(who, *more))[2]
     assert not src.poll_gossip()
     raw = src.snapshot().raw
     assert (raw.lead, raw.state, raw.text) == ("alice-web", "asking", ""), "what came back is default's message"

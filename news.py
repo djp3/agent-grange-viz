@@ -20,7 +20,8 @@ First the lead agents, one to a row, by id. A statement stands until a time its 
 signed, and the bar is how much of that time is used: a lead agent that is running signs again
 at about a third, so its bar stays short, and one that has stopped fills its bar and then
 leaves the board. A lead agent with a key and no statement is on no board, and is listed so
-that it can be seen to be known. One row is picked (↑ ↓): its gossip message is what the raw
+that it can be seen to be known. One whose key was removed is not listed: no source hands one
+on (R4.23). One row is picked (↑ ↓): its gossip message is what the raw
 gossip pane shows.
 
 Then what changed, newest first: an agent started or ended, one began waiting for its human,

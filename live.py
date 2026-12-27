@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
 The live source: Snapshots of a real grange, read from its local API on 127.0.0.1:<port> and
-from nowhere else (grangeapi.py). The grange is one of agent-grange 1.2.0, which speaks
-`proto` 3; no older shape is read.
+from nowhere else (grangeapi.py). The grange is one of agent-grange 1.3.0, which speaks
+`proto` 4; no older shape is read.
 
   GET /v1/agents, /health, /version   the board, the summary, the build
   GET /v1/mesh                        what the grange knows itself of one group: each discovered
@@ -21,6 +21,12 @@ A grange may carry several groups, each a mesh of its own (R5.39). The board lis
 and a Snapshot is of one: the one chosen (`choose`), or the first by name. /v1/mesh is asked
 for that group by name. The Snapshots go over to a group that was chosen once its mesh has
 been read, which is asked for at once: none is of one group's board with nothing of its mesh.
+
+A lead agent whose key its group's super user removed is in no Snapshot (R4.23). /v1/mesh
+still lists it, with null for `public_key_hash`, because the removal is what the grange
+remembers of it; the board holds no statement of it. It is not among the lead agents, its
+entry is taken out of the digest of a gossip message that is shown, and the one word said of
+it is why it went off the board, if it was on it.
 
 A column is an address of /v1/mesh joined to its device in /v1/tailnet by `address`, the same
 string in each; a device the grange has not discovered yet gets a column of its own. A grange
@@ -89,7 +95,7 @@ from typing import Callable, Optional
 from board import Watch
 from fmt import one_line
 from grangeapi import ApiError, GrangeApi, Unreachable
-from model import (DEFAULT_PORT, EXPIRE_S, FORGET_S, GOSSIP_PORT, PROTO, ROLES, SIDECAR_STATES, Agent, Event, Gone,
+from model import (DEFAULT_PORT, EXPIRE_S, FORGET_S, GOSSIP_PORT, PROTO, RELEASE, ROLES, SIDECAR_STATES, Agent, Event, Gone,
                    Gossip, Lead, Me, Peer, Raw, Report, Sidecar, Snapshot, Tailnet)
 
 EVENTS_S = 300.0                         # how long an event is kept
@@ -98,6 +104,8 @@ EXPIRY_SLACK_S = 5.0                     # a statement that left the board this 
 ADMITTED = {"first": "join", "restart": "restart", "readmit": "readmit"}     # how an entry came to be held
                                                                              # (R5.23), as an event's kind
 CAME = {"join": "its first report", "restart": "it restarted", "readmit": "heard from again"}
+CUT_SHORT_S = 10.0                       # how long the mesh is waited on to say what took the place of a key
+                                         # whose statement went off the board before its time
 SAME_S = 2.0                             # two readings of when an entry was admitted that are this close are of
                                          # one admission: each is the time of an answer less an age in it
 PATH_SETTLE_S = 30.0                     # a sidecar this new to its state is still finding its direct paths
@@ -143,6 +151,15 @@ class Said:
         self.agents = tuple(Agent(one_line(a.get("agent_name") or "") or "?", one_line(a.get("state") or "") or "?",
                                   one_line(a.get("github_account") or ""))
                             for a in lead.get("agents") or () if isinstance(a, dict))
+
+
+def removed_in(mesh: dict) -> dict:
+    """The lead agents whose key was removed, in a /v1/mesh answer: id -> the removal's key
+    serial. A removal is a row of `lead_agents` that has `public_key_hash` and null for it
+    (R4.23). A row without the field is of a grange older than removals, and of a key."""
+    return {la["lead_agent"]: la.get("key_serial") for la in mesh.get("lead_agents") or ()
+            if isinstance(la, dict) and la.get("lead_agent")
+            and "public_key_hash" in la and la["public_key_hash"] is None}
 
 
 def boards(picture: dict) -> dict:
@@ -223,7 +240,7 @@ class LiveSource:
         self._paths: dict = {}                       # address -> the path last seen in use
         # one lead agent's gossip message, for as long as a pane shows it
         self._watched: Optional[str] = None          # whose, by lead agent id
-        self._raw: Optional[tuple] = None            # (lead, state, text, at, note): model.Raw, with when
+        self._raw: Optional[tuple] = None            # (lead, state, text, at, note, left out): model.Raw, with when
         self._gossip_due = now                       # when a grange without the route is asked again,
         self._gossip_epoch = -1                      # and the epoch that wait belongs to
         self._wake = threading.Event()               # another id to watch is asked about at once
@@ -238,6 +255,9 @@ class LiveSource:
                                                      # answer against the next
         self._terms: dict = {}                       # (group, lead agent id) -> (key serial, statement serial,
                                                      # how long that statement had left when first seen)
+        self._cut_short: dict = {}                   # (group, lead agent id) -> (the key serial of a statement
+                                                     # that went off the board before its time, when): the mesh
+                                                     # has yet to say what took that key's place
 
     # ------------------------------------------------------------------ model.Source
     def start(self) -> None:
@@ -464,22 +484,30 @@ class LiveSource:
                 self._listed = None                  # and who was on the old list did not "leave"
                 for watch in self._watches.values():
                     watch.forget()                   # nor did any lead agent go off the board
+                self._cut_short.clear()
                 self._mesh_due = self._tailnet_due = now     # and it may serve routes the old one had not
                 self._epoch += 1
                 self._raw = None                             # nor is the old one's gossip message this one's
             quiet = first or now < self._baseline_until
             said = boards(body)
             for group, leads in said.items():
-                # A statement leaves the board when it expires, or when a newer key for its lead
-                # agent is taken (R5.6). Which it was is told by the time it had left.
-                why = {}
+                # A statement leaves the board when it expires, or when a newer key entry for its
+                # lead agent is taken (R5.6). Which it was is told by the time it had left. A newer
+                # entry is another key or a removal (R4.23), and the mesh says which: as it was
+                # last read here, and as it is read next (_on_mesh), which is where a removal that
+                # was just taken shows.
+                why, removed = {}, self._removed(group)
                 for lead, was in self._boards.get(group, {}).items():
                     if lead not in leads and was.expires_at is not None:
                         expired = was.expires_at / 1000.0 <= wall + EXPIRY_SLACK_S
-                        why[lead] = "its statement expired" if expired else "its key was replaced"
+                        why[lead] = ("its statement expired" if expired else
+                                     "its key was removed" if lead in removed else "its key was replaced")
+                        if not expired and not quiet and lead not in removed:
+                            self._cut_short[(group, lead)] = (was.key_serial, now)
                 self._watches.setdefault(group, Watch()).take({lead: s.agents for lead, s in leads.items()}, now,
                                                               quiet=quiet, why=why)
                 for lead, s in leads.items():        # what each statement's time left is measured against
+                    self._cut_short.pop((group, lead), None)     # on the board: why it went before is settled
                     if s.expires_at is None:
                         continue
                     left, known = s.expires_at / 1000.0 - wall, self._terms.get((group, lead))
@@ -518,6 +546,28 @@ class LiveSource:
                              "gone": "its device is no longer listed"}[kind])
         self._listed, self._listed_group = {gid: entry.get("incarnation") for gid, entry in listed.items()}, group
         self._mesh, self._mesh_at = body, now
+        self._why_cut_short(body, group, now)
+
+    def _why_cut_short(self, mesh: dict, group: Optional[str], now: float) -> None:
+        """A statement that went off the board before its time was told to have gone because its
+        key was replaced. With a mesh answer in hand, say so where the key was removed instead
+        (R4.23). An answer may be of a moment before the grange took the newer entry, so the
+        question stays open until one shows that entry, or CUT_SHORT_S have passed."""
+        removed = removed_in(mesh)
+        serial = {la.get("lead_agent"): la.get("key_serial") for la in mesh.get("lead_agents") or ()
+                  if isinstance(la, dict)}
+        for (of, lead), (was, at) in list(self._cut_short.items()):
+            waited = now - at > CUT_SHORT_S
+            if of == group:
+                newer = isinstance(serial.get(lead), int) and (not isinstance(was, int) or serial[lead] > was)
+                if not newer and not waited:
+                    continue                         # the entry that took its place is not in this answer yet
+                watch = self._watches.get(group)
+                if newer and lead in removed and watch is not None:
+                    watch.explain(lead, "its key was removed")
+            elif not waited:
+                continue                             # of another group, whose own mesh is to say
+            del self._cut_short[(of, lead)]
 
     def _appeared(self, gid: str, entry: dict, now: float) -> None:
         """A grange is on the list that was not at the last answer. It is told as the grange
@@ -643,11 +693,12 @@ class LiveSource:
                 return False
             if self._gossip_epoch == epoch and now < self._gossip_due:
                 return False
+            removed = self._removed(group)
         if not GRANGE_ID.match(lead):
             self._keep(lead, epoch, group, "refused", note="it is not a lead agent id")
             return False
         try:
-            reply = self.api.gossip(lead, group)
+            reply = self.api.gossip(lead, group, removed)
         except Unreachable:
             return False
         except ApiError as e:
@@ -656,15 +707,16 @@ class LiveSource:
             return self._keep(lead, epoch, group, "no-route")
         if reply.stale:
             return False
-        return self._keep(lead, epoch, group, "ok", text=reply.body)
+        return self._keep(lead, epoch, group, "ok", text=reply.body, left_out=reply.left_out)
 
-    def _keep(self, lead: str, epoch: int, group: Optional[str], state: str, text: str = "", note: str = "") -> bool:
+    def _keep(self, lead: str, epoch: int, group: Optional[str], state: str, text: str = "", note: str = "",
+              left_out: int = 0) -> bool:
         with self._lock:
             if lead != self._watched or epoch != self._epoch or group != self._group():
                 return False                         # another is selected by now, or another group is shown, or
             now = self._clock()                      # the grange has restarted, gone stale or come back: not an
                                                      # answer of now
-            self._raw = (lead, state, text, now, note)
+            self._raw = (lead, state, text, now, note, left_out)
             if state == "no-route":                  # asked again in a minute, and at once if it restarts
                 self._gossip_due, self._gossip_epoch = now + self.probe_every, epoch
         return True
@@ -716,7 +768,7 @@ class LiveSource:
             if self._watched and not stale:
                 held = self._raw if self._raw is not None and self._raw[0] == self._watched else None
                 if held is not None:
-                    snap.raw = Raw(held[0], held[1], held[2], now - held[3], held[4])
+                    snap.raw = Raw(held[0], held[1], held[2], now - held[3], held[4], held[5])
                 elif self._gossip_epoch == self._epoch and now < self._gossip_due:
                     snap.raw = Raw(self._watched, "no-route")    # it is the route that is missing, whoever is
                 else:                                            # watched: nobody is asked until its minute is up
@@ -729,21 +781,34 @@ class LiveSource:
         `proto`, or its board is not by group."""
         proto = (self._mesh or {}).get("proto") if self._has_mesh else None
         if isinstance(proto, int) and proto != PROTO:
-            return f"this grange speaks protocol {proto}; this viewer reads protocol {PROTO} (agent-grange 1.2.0)"
+            return f"this grange speaks protocol {proto}; this viewer reads protocol {PROTO} (agent-grange {RELEASE})"
         if self._picture is not None and not isinstance(self._picture.get("groups"), list):
-            return f"this grange's board is not by group; this viewer reads protocol {PROTO} (agent-grange 1.2.0)"
+            return f"this grange's board is not by group; this viewer reads protocol {PROTO} (agent-grange {RELEASE})"
         return ""
+
+    def _removed(self, group: Optional[str]) -> dict:
+        """The lead agents of the group whose key was removed, as the mesh last read says: id ->
+        the removal's key serial. None is known of where the mesh in hand is not of that group."""
+        mesh = self._mesh if self._has_mesh else None
+        return removed_in(mesh) if mesh is not None and group is not None and mesh.get("group") == group else {}
 
     def _leads(self, group: str, wall: float, has_mesh: bool) -> list:
         """Every lead agent of the group that this grange remembers a key for (/v1/mesh) or holds
         a statement of (/v1/agents), by id. The board is the newer word on which statements
-        stand: it is asked every second and answers at once when one comes or goes."""
+        stand: it is asked every second and answers at once when one comes or goes.
+
+        One whose key was removed is left out (R4.23): the grange remembers the removal, and
+        the viewer shows nobody for it. One the board holds a statement of is not removed,
+        whatever the mesh said when it was last read: it was given a key since, and signed."""
         said = self._boards.get(group, {})
         known = {la["lead_agent"]: la for la in (self._mesh.get("lead_agents") or () if has_mesh else ())
                  if isinstance(la, dict) and la.get("lead_agent")}
+        removed = removed_in(self._mesh) if has_mesh else {}
         out = []
         for name in sorted(known.keys() | said.keys()):
             la, s = known.get(name, {}), said.get(name)
+            if s is None and name in removed:
+                continue
             lead = Lead(name=name, key_serial=la.get("key_serial"), statement_serial=la.get("statement_serial"))
             if s is not None:
                 if s.key_serial is not None:

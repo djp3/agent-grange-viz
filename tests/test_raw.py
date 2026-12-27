@@ -175,6 +175,22 @@ def test_an_answer_that_is_no_longer_fresh_says_how_old_it_is():
     assert [str(s.style) for s in pane.spans if pane.plain[s.start:s.end].strip() == "read 12s ago"] == [theme.WARN]
 
 
+def test_a_digest_shown_without_removed_lead_agents_says_how_many_it_is_without():
+    """The grange's digest lists a lead agent whose key was removed, and the viewer shows none.
+    The source takes them out; the pane says that it did, by number and not by name."""
+    snap = known("alice-web")
+    snap.raw = Raw("alice-web", "ok", "{}", 4.0)
+    assert shown(snap).plain.splitlines()[0] == "alice-web  raw gossip data", "nothing was taken out: nothing is said"
+    snap.raw = Raw("alice-web", "ok", "{}", 4.0, left_out=1)
+    pane = shown(snap)                                   # in the pane's usual width, with room to spare
+    assert pane.plain.splitlines()[0] == "alice-web  raw gossip data  without 1 removed key"
+    assert [str(s.style) for s in pane.spans
+            if pane.plain[s.start:s.end].strip() == "without 1 removed key"] == [theme.MUTED]
+    snap.raw = Raw("alice-web", "ok", "{}", 12.0, left_out=3)
+    assert shown(snap, width=80).plain.splitlines()[0] == \
+        "alice-web  raw gossip data  read 12s ago  without 3 removed keys"
+
+
 def test_which_lead_agent_is_asked_about():
     snap = known("alice-web", "carol-api")
     assert raw.wanted(snap, "alice-web") == "alice-web"
@@ -193,7 +209,7 @@ def test_the_demo_makes_up_a_message_from_what_the_rest_of_the_window_draws():
     snap = source.snapshot()
     body = json.loads(snap.raw.text)
     assert (snap.raw.lead, snap.raw.state) == (held.name, "ok")
-    assert list(body) == ["proto", "group"] and body["proto"] == 3
+    assert list(body) == ["proto", "group"] and body["proto"] == 4
     group = body["group"]
     assert list(group) == ["name", "group_superuser_public_key_hash", "sending_grange", "granges", "lead_agent_digest",
                            "key_entries", "lead_agent_statements"]
