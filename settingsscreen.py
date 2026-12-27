@@ -144,8 +144,9 @@ class SettingsScreen(Screen):
         goes, and under that whether the environment named a grange as the viewer started."""
         out = self._note or reading(self.reading(), self.reads)
         host, port = self._named
-        if host or port:
-            named = address.written(host, port) if host and port else host or f":{port}"
+        if host or port:                             # said part by part, not as it was written: ::1:7788 is
+            named = (address.written(host, port) if host and port else       # one address, and no port
+                     f"the address {host} and no port" if host else f"the port {port} and no address")
             out = Text("\n").join([out, Text(f"{settings_module.GRANGE_ENV} names {named}: a viewer starts with "
                                               "that, over what is saved here.", style=MUTED)])
         return out

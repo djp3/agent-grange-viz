@@ -451,8 +451,9 @@ two ways to tell it.
       AGENT_GRANGE_VIZ_GRANGE=:17981                another port
       AGENT_GRANGE_VIZ_GRANGE=[fd7a::5]:7788        an IPv6 address is in brackets before a port
 
-  It wins over the settings as the viewer starts, and the settings screen says so. `--port N`,
-  from a checkout, still names another port.
+  It wins over the settings as the viewer starts, and the settings screen says what was taken
+  from it: without the brackets, `::1:7788` is one address and no port. `--port N`, from a
+  checkout, still names another port.
 
 A grange opens its port to its own computer only, because its API asks for no login: whoever
 can reach the port reads everything this window shows. So the port of a grange on another

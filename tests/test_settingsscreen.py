@@ -211,6 +211,26 @@ async def test_a_variable_that_names_no_grange_is_not_told_to_the_log_again_and_
 
 
 @drive
+async def test_what_the_variable_named_is_said_part_by_part(isolated, monkeypatch):
+    """An IPv6 address is written in colons, so ::1:7788 is an address, and nothing tells that
+    ::1 and the port 7788 were meant. Said back as it was written it would look right to
+    whoever left the brackets out; said as an address with no port, it does not."""
+    app, made = window()
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        for given, taken in (("::1:7788", "the address ::1:7788 and no port"), ("[::1]:7788", "[::1]:7788"),
+                             ("192.168.1.20", "the address 192.168.1.20 and no port"),
+                             (":17981", "the port 17981 and no address"), ("grange:17981", "grange:17981")):
+            monkeypatch.setenv(settings.GRANGE_ENV, given)
+            await pilot.press("s")
+            await pilot.pause()
+            assert says(app).splitlines()[1] == (f"AGENT_GRANGE_VIZ_GRANGE names {taken}: a viewer starts with "
+                                                 "that, over what is saved here."), given
+            await pilot.press("escape")
+            await pilot.pause()
+
+
+@drive
 async def test_a_settings_file_that_cannot_be_written_is_said_and_enter_tries_again(isolated, monkeypatch):
     """A folder that cannot be written, or a full disk: the grange typed is read, and is not
     kept. The screen says so where it would say the grange answers, and Enter writes it once
