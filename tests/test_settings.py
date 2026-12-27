@@ -3,6 +3,8 @@
 """Settings load tolerantly and save where they are told to."""
 import json
 import os
+import subprocess
+import sys
 from dataclasses import asdict
 from pathlib import Path
 
@@ -13,6 +15,17 @@ def test_the_settings_path_environment_override_wins(monkeypatch, tmp_path):
     override = tmp_path / "custom" / "settings.json"
     monkeypatch.setenv("AGENT_GRANGE_VIZ_SETTINGS", str(override))
     assert Settings.path() == override
+
+
+def test_a_grange_named_in_the_shell_is_not_one_the_tests_read():
+    """The README has AGENT_GRANGE_VIZ_GRANGE set in a shell, and it may be left set there. A
+    test that draws the settings screen, run from such a shell, passes as it does from any
+    other: what the shell names is taken away before each test (conftest.py)."""
+    one = "tests/test_settingsscreen.py::test_s_opens_the_settings_over_the_window_and_esc_returns"
+    ran = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", one],
+                         cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True, timeout=120,
+                         env={**os.environ, "AGENT_GRANGE_VIZ_GRANGE": "192.168.1.20:7788"})
+    assert ran.returncode == 0, ran.stdout[-2000:]
 
 
 def test_defaults_when_there_is_no_file():
@@ -159,6 +172,18 @@ def test_the_apps_own_windows_hand_the_variable_on_to_the_viewer():
     assert f'mine["{settings.GRANGE_ENV}"]' in made and f'env.append("{settings.GRANGE_ENV}=\\(grange)")' in made
     host = (root / "linux" / "host.py").read_text()
     assert "terminal.spawn_async(Vte.PtyFlags.DEFAULT, None, list(argv), None," in host, "no environment of its own"
+
+
+def test_the_mac_app_says_why_it_asks_for_the_local_network():
+    """macOS asks before an app reaches a computer on the network it is on, and holds the
+    viewer, which the app starts, to the app's leave. The request shows the app's own words
+    for why, from Info.plist, and the README says where the switch is afterwards: refused, a
+    grange on the network does not answer, and nothing in the window can tell why."""
+    import plistlib
+    root = Path(__file__).parent.parent
+    why = plistlib.loads((root / "macos" / "Info.plist").read_bytes()).get("NSLocalNetworkUsageDescription", "")
+    assert "the grange at the address in its settings" in why and "another computer on your network" in why
+    assert "System Settings ▸ Privacy & Security ▸ Local Network" in (root / "README.md").read_text()
 
 
 def test_a_broken_file_gives_defaults(tmp_path):

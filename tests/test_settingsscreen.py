@@ -191,18 +191,116 @@ async def test_enter_on_what_is_already_set_reads_the_grange_the_settings_name(i
 
 
 @drive
-async def test_in_the_demo_what_is_typed_is_saved_for_the_next_start(isolated):
-    source = DemoSource(start=165.0)
-    app = main.GrangeViz(source, live=False)             # the demo reads no grange, and goes over to none
+async def test_a_variable_that_names_no_grange_is_not_told_to_the_log_again_and_again(isolated, monkeypatch, caplog):
+    """The log has it once, from the start. The line under the fields is drawn every second
+    and at every key, and each time it said so again: hours of it, in a log that keeps the
+    last few megabytes, are all the log then holds."""
+    monkeypatch.setenv(settings.GRANGE_ENV, "not a grange")
+    app, made = window()
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        with caplog.at_level("WARNING"):
+            await pilot.press("s")
+            await pilot.pause(1.1)                       # drawn again by its clock,
+            await pilot.press("x", "backspace")          # and at a key
+            await pilot.pause()
+        assert says(app) == "● Reading 127.0.0.1:7788: the grange djp3 answers.", "and it names none to speak of"
+        assert [r.getMessage() for r in caplog.records] == []
+        assert settings.named() == (None, None)
+        assert len(caplog.records) == 1, "the log is told as the viewer starts, which reads it this way"
+
+
+@drive
+async def test_what_the_variable_named_is_said_part_by_part(isolated, monkeypatch):
+    """An IPv6 address is written in colons, so ::1:7788 is an address, and nothing tells that
+    ::1 and the port 7788 were meant. Said back as it was written it would look right to
+    whoever left the brackets out; said as an address with no port, it does not."""
+    app, made = window()
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        for given, taken in (("::1:7788", "the address ::1:7788 and no port"), ("[::1]:7788", "[::1]:7788"),
+                             ("192.168.1.20", "the address 192.168.1.20 and no port"),
+                             (":17981", "the port 17981 and no address"), ("grange:17981", "grange:17981")):
+            monkeypatch.setenv(settings.GRANGE_ENV, given)
+            await pilot.press("s")
+            await pilot.pause()
+            assert says(app).splitlines()[1] == (f"AGENT_GRANGE_VIZ_GRANGE names {taken}: a viewer starts with "
+                                                 "that, over what is saved here."), given
+            await pilot.press("escape")
+            await pilot.pause()
+
+
+@drive
+async def test_a_settings_file_that_cannot_be_written_is_said_and_enter_tries_again(isolated, monkeypatch):
+    """A folder that cannot be written, or a full disk: the grange typed is read, and is not
+    kept. The screen says so where it would say the grange answers, and Enter writes it once
+    the file can be written, though nothing in the field has changed since."""
+    (isolated / "in-the-way").write_text("a file where the settings' folder would be")
+    monkeypatch.setenv("AGENT_GRANGE_VIZ_SETTINGS", str(isolated / "in-the-way" / "settings.json"))
+    app, made = window()
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
         await pilot.press("s")
         await pilot.pause()
-        assert says(app) == ("The demo is showing, which reads no grange. What is set here is read when the viewer "
-                             "next starts without it.")
         await pilot.press(*"192.168.1.20", "enter")
         await pilot.pause()
-        assert saved(isolated)["grange_host"] == "192.168.1.20" and app.source is source
+        assert says(app) == ("Not saved: settings.json could not be written, and the log says why. It is lost when "
+                             "the viewer stops. Enter tries again.")
+        assert [s.snap.host for s in made] == ["192.168.1.20"], "it is read all the same"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert says(app).startswith("Not saved: settings.json could not be written"), "and it still cannot"
+        (isolated / "in-the-way").unlink()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert saved(isolated / "in-the-way") == {"grange_host": "192.168.1.20", "grange_port": 7788}
+        assert says(app) == "✗ Reading 192.168.1.20:7788: nothing has answered there yet." and len(made) == 1
+
+
+@drive
+async def test_a_field_left_as_it_was_changes_nothing(isolated, monkeypatch):
+    """A viewer started on a grange named in the environment stays on it while the settings
+    are only looked through: Tab from a field to the other, with nothing typed, is no word to
+    go and read the grange the settings name. A field that was changed and then left is one."""
+    monkeypatch.setenv(settings.GRANGE_ENV, "10.0.0.5:17981")
+    there = Scripted(Snapshot(reachable=False, ever_reached=True, unreachable_for=12.0, host="10.0.0.5", port=17981))
+    app, made = window(there)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        await pilot.press("s")
+        await pilot.pause()
+        await pilot.press("tab", "shift+tab", "tab")
+        await pilot.pause()
+        assert app.screen.focused is field(app, "port")
+        assert not made and app.source is there, "it reads the grange it was started on"
+        assert says(app).startswith("✗ Reading 10.0.0.5:17981") and not (isolated / "settings.json").exists()
+        await pilot.press(*"17981", "shift+tab")
+        await pilot.pause()
+        assert [(s.snap.host, s.snap.port) for s in made] == [("127.0.0.1", 17981)]
+        assert saved(isolated) == {"grange_host": "127.0.0.1", "grange_port": 17981}
+
+
+@drive
+async def test_in_the_demo_what_is_typed_is_saved_for_the_next_start(isolated):
+    """The demo reads no grange, and goes over to none: not when a field is left as it was, and
+    not when another address is typed. Its window is given the way to another grange as every
+    window is when the viewer starts (main.main), and does not take it."""
+    source = DemoSource(start=165.0)
+    app, made = window(source)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        assert not app.reads
+        await pilot.press("s")
+        await pilot.pause()
+        assert says(app) == ("The demo is showing, which reads no grange. What is set here is read when the viewer "
+                             "next starts without it.")
+        await pilot.press("tab", "shift+tab", "enter")   # nothing typed
+        await pilot.pause()
+        assert not made and app.source is source
+        await pilot.press(*"192.168.1.20", "enter")
+        await pilot.pause()
+        assert saved(isolated)["grange_host"] == "192.168.1.20"
+        assert not made and app.source is source, "the demo goes on"
         await pilot.press("escape")
         await pilot.pause()
         assert app.columns and app.snap.demo

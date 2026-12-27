@@ -77,8 +77,10 @@ class Settings:
         s.grange_host = host or DEFAULT_HOST
         return s
 
-    def save(self) -> None:
-        write_json(self.path(), asdict(self))
+    def save(self) -> bool:
+        """Write them to the file. False when it could not be written: the log says why, and
+        the file is as it was."""
+        return write_json(self.path(), asdict(self))
 
 
 def load() -> Settings:
@@ -86,17 +88,19 @@ def load() -> Settings:
     return Settings.load()
 
 
-def named(environ: Optional[Mapping] = None) -> tuple:
+def named(environ: Optional[Mapping] = None, quiet: bool = False) -> tuple:
     """(address, port) as AGENT_GRANGE_VIZ_GRANGE names them, each None where it names none.
     Both are None when it is not set, and when what it holds names no grange: the log says
-    so, and nothing is taken from half of it."""
+    so, and nothing is taken from half of it. `quiet` is for a caller that only shows what
+    was named, after the viewer has started: the log has it from the start, once."""
     text = (os.environ if environ is None else environ).get(GRANGE_ENV, "").strip()
     if not text:
         return None, None
     try:
         return address.parse(text)
     except ValueError as why:                                # what it holds is not written out either
-        log.warning("%s does not name a grange (%s); using the settings", GRANGE_ENV, why)
+        if not quiet:
+            log.warning("%s does not name a grange (%s); using the settings", GRANGE_ENV, why)
         return None, None
 
 
@@ -107,5 +111,5 @@ def grange(settings: Settings, environ: Optional[Mapping] = None) -> tuple:
     return host or settings.grange_host, port or settings.grange_port
 
 
-def save(settings: Settings) -> None:
-    settings.save()
+def save(settings: Settings) -> bool:
+    return settings.save()

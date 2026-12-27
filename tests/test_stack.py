@@ -1809,6 +1809,19 @@ def test_an_address_longer_than_the_diagnosis_column_keeps_clear_of_what_is_said
         " ✗ 127.0.0.1:7788  connection refused for 12s", "and a short one stands in the column, as ever"
 
 
+def test_an_address_that_just_fits_the_diagnosis_column_stands_in_it():
+    """The README's own tunnel, 127.0.0.1:17788, is 15 characters in a column of 16. What is
+    said of it starts where the rows under it start, and one character more pushes it along."""
+    def starts(port: int) -> list:
+        rows = stack.unreachable(today(reachable=False, unreachable_for=12.0, port=port), 200).plain.splitlines()[1:]
+        said = ("connection refused", "not known from here", "cd docker", "lead agents", "nothing restarts")
+        return [row.index(word) for row, word in zip(rows, said)]
+
+    assert starts(7788) == starts(17788) == [19] * 5
+    assert stack.unreachable(today(reachable=False, unreachable_for=12.0, host="127.0.0.10", port=17788),
+                             200).plain.splitlines()[1] == " ✗ 127.0.0.10:17788  connection refused for 12s"
+
+
 def test_the_height_budget_keeps_room_for_the_diagnosis_and_the_lead_agents():
     for height in range(24, 80):
         band, lines, gap = stack.fit_height(height)

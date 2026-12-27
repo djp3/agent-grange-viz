@@ -451,8 +451,9 @@ two ways to tell it.
       AGENT_GRANGE_VIZ_GRANGE=:17981                another port
       AGENT_GRANGE_VIZ_GRANGE=[fd7a::5]:7788        an IPv6 address is in brackets before a port
 
-  It wins over the settings as the viewer starts, and the settings screen says so. `--port N`,
-  from a checkout, still names another port.
+  It wins over the settings as the viewer starts, and the settings screen says what was taken
+  from it: without the brackets, `::1:7788` is one address and no port. `--port N`, from a
+  checkout, still names another port.
 
 A grange opens its port to its own computer only, because its API asks for no login: whoever
 can reach the port reads everything this window shows. So the port of a grange on another
@@ -463,7 +464,16 @@ computer has to be brought to you, and SSH does that and asks who you are:
 While that runs the grange is at `127.0.0.1`, port `17788`. Where a grange's port is
 published on an address of its computer instead, give that address, and publish it only to a
 network you trust. Whichever way it is reached, what the viewer calls yours is then that
-grange's, and the fixes it names are for the computer that grange runs on.
+grange's, and the fixes it names are for the computer that grange runs on. Its clock need
+not agree with yours: the time a statement has left is held against the grange's own clock,
+which each of its answers is stamped with.
+
+The Mac app has to be let onto your network to read a grange there. macOS asks the first
+time the app reaches an address on your Wi-Fi or Ethernet, and shows the app's reason.
+Without that leave macOS keeps the app's calls from going out, and the window says that
+nothing answers. The switch is in System Settings ▸ Privacy & Security ▸ Local Network. A
+grange on this Mac needs no leave. Nor does one at the end of a tunnel or a VPN, nor the
+viewer run from a terminal.
 
 ## How it works
 

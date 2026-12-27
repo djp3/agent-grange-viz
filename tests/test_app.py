@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -804,6 +805,30 @@ def test_the_command_line():
     with pytest.raises(SystemExit):
         main.parse(["--no-docker"])                                # there is no Docker to leave unasked
     assert isinstance(main.make_source(main.parse(["--demo"])), DemoSource)
+
+
+def test_the_self_check_opens_the_settings_too(capsys, monkeypatch):
+    """A build runs it to prove a packaged copy is whole. The settings are loaded when s is
+    pressed and at no other time, so a copy without them drew its demo and passed, and would
+    have ended at the first s. The check opens them, and a copy without them does not pass."""
+    assert main.selfcheck() == 0 and "self-check passed" in capsys.readouterr().out
+    monkeypatch.setattr(main.GrangeViz, "action_settings", lambda self: None)     # s opens nothing
+    assert main.selfcheck() == 1
+    assert "self-check FAILED: the settings did not open with their fields" in capsys.readouterr().out
+    monkeypatch.setitem(sys.modules, "settingsscreen", None)                       # the copy has no such part
+    with pytest.raises(ImportError):
+        main.selfcheck()
+
+
+@pytest.mark.parametrize("given", ["0", "70000", "-1", "1.5", "x", "", " "])
+def test_what_is_no_port_on_the_command_line_stops_the_viewer_and_says_why(given, capsys):
+    """--port is held to what the settings and the environment are: 70000 would have the window
+    wait for ever on a port there is none of, and 0 would be taken, without a word, as the
+    settings' own."""
+    with pytest.raises(SystemExit) as stopped:
+        main.parse(["--port", given])
+    assert stopped.value.code == 2
+    assert "argument --port: not a port: a number from 1 to 65535 is one" in capsys.readouterr().err
 
 
 @drive

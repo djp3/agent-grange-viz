@@ -1,8 +1,8 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Shared test setup: no test ever touches the real settings, none reaches the network, and
-none reaches the Keychain or a keyring. A grange or a Docker a test talks to is a stand-in on
-this machine (standins.py)."""
+"""Shared test setup: no test ever touches the real settings, none reads the grange that the
+shell it is run from names, none reaches the network, and none reaches the Keychain or a
+keyring. A grange or a Docker a test talks to is a stand-in on this machine (standins.py)."""
 import socket
 
 import pytest
@@ -24,8 +24,11 @@ def one_platform(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
-    """Settings are read from and written to a folder of the test's own."""
+    """Settings are read from and written to a folder of the test's own, and no grange is named
+    for the run unless the test names one: AGENT_GRANGE_VIZ_GRANGE may be set in the shell the
+    tests are run from, for the viewer, and is not for them."""
     monkeypatch.setenv("AGENT_GRANGE_VIZ_SETTINGS", str(tmp_path / "settings.json"))
+    monkeypatch.delenv("AGENT_GRANGE_VIZ_GRANGE", raising=False)
     yield tmp_path
 
 
