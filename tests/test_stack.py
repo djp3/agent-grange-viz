@@ -189,7 +189,7 @@ def test_without_the_mesh_gossip_and_the_report_are_not_known_and_break_nothing(
     assert rows[1:] == ["  this grange has not answered GET /v1/mesh"], "who is heard from is the mesh's to say"
     snap.leads = [Lead("alice-web", 1, 4, left=200.0, term=300.0, count=2), Lead("bob-docs", 1, 0)]
     assert [t.plain for t in panels.liveness(snap, 72, 10)][2:] == [
-        "statements  1 of 2 lead agents on the board  next to expire alice-web in 3m20"], \
+        "statements  1 of 2 on the board  next to expire alice-web in 3m20"], \
         "who is on the board is the board's to say, and it has"
 
     off = Peer(key="100.64.0.13:7789", name="carol", address="100.64.0.13:7789", hostname="grange-carol",
@@ -463,6 +463,32 @@ def test_the_liveness_panels_last_row_is_how_the_lead_agents_statements_stand():
     assert last().startswith("last 5 min"), "no lead agent, no row"
     for gone in ("farm", "oldest", "stale"):
         assert gone not in last(web, docs, keyed), gone
+
+
+def test_the_statements_row_is_never_cut_before_the_time():
+    """The panel is 72 cells wide in a window of 150 columns, and narrower in a smaller one. Where
+    the whole row has no room it says less, then cuts the lead agent's id, and it ends with
+    when that statement expires for as long as there is any room to name it."""
+    def last(w: int, *leads) -> str:
+        snap = mesh_of([healthy("alice", bound=True)])
+        snap.leads = list(leads)
+        row = panels.liveness(snap, w, 10)[-1].plain
+        assert len(row) <= w, (w, row)
+        return row
+
+    web = Lead("alice-web", 1, 4, left=200.0, term=300.0, count=3)
+    docs = Lead("bob-docs", 1, 2, left=95.0, term=300.0, count=1)
+    assert last(87, web, docs) == "statements  2 of 2 lead agents on the board  next to expire bob-docs in 1m35"
+    assert last(72, web, docs) == "statements  2 of 2 on the board  next to expire bob-docs in 1m35"
+    assert last(56, web, docs) == "statements  2 of 2 on the board  next: bob-docs in 1m35"
+    long = Lead("kenji-billing-and-invoicing-for-the-eu", 1, 2, left=35.0, term=300.0, count=4)
+    assert last(72, web, long) == "statements  2 of 2 on the board  next: kenji-billing-and-invoici… in 35s"
+    assert last(52, web, long) == "statements  2 of 2 on the board  next: kenji… in 35s"
+    assert last(51, web, long) == "statements  2 of 2 on the board", "no room to name it: it is not named"
+    assert last(40, Lead("carol-api", 1, 0)) == "statements  0 of 1 on the board"
+    for t in (100, 165, 240):                            # the demo's team, in the panel of the usual window
+        row = panels.liveness(demo_at(t), 72, 10)[-1].plain
+        assert re.search(r"  next(:| to expire) \S+ in \d+(s|m\d\d)$", row), row
 
 
 def test_the_tailnet_panels_title_is_its_name_alone():
