@@ -432,6 +432,10 @@ class GrangeViz(App):
             self.columns = stack.build(self.shown, self.view.by_address)
         if self.view.sel_key not in {c.key for c in self.columns}:
             self.view.sel_key = "me"
+        names = [lead.name for lead in self.shown.leads]
+        if self.lead not in names:                    # the one picked is gone, or none was: the first there is.
+            self.lead = names[0] if names else None   # Before anything is drawn: the pane marks it, the strip
+            self.strip.follow = True                  # lights it, and the raw pane shows its message
         band, lines, gap = stack.fit_height(height)
         panels = self.query_one("#panels")
         if panels.styles.height is None or panels.styles.height.value != band:
@@ -448,10 +452,6 @@ class GrangeViz(App):
                                                stack.not_running(snap, diag_width) if snap.refusing else
                                                stack.diagnosis(self.columns, snap, diag_width))
         sel = next((c for c in self.columns if c.key == self.view.sel_key), None)
-        names = [lead.name for lead in self.shown.leads]
-        if self.lead not in names:                    # the one picked is gone, or none was: the first there is
-            self.lead = names[0] if names else None
-            self.strip.follow = True
         strip = self.query_one("#agents", Rows)
         if strip.display != bool(self.columns):       # under a grid only: it has no place of its own before one
             strip.display = bool(self.columns)

@@ -249,6 +249,31 @@ async def test_up_and_down_pick_a_lead_agent_and_its_row_is_marked():
 
 
 @drive
+async def test_the_pick_is_marked_in_the_very_redraw_in_which_the_window_makes_it():
+    """The first lead agents appear, or the one picked goes: the window picks one by itself. The
+    pane marks that one at once, as the strip lights its cell, and not one redraw later: a
+    picture of one frame would never have the mark."""
+    snap = today([healthy("alice", bound=True)], has_mesh=True)
+    app = main.GrangeViz(Scripted(snap), live=False)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+
+        def marked() -> list:
+            return [line.split()[2] for line in text_of(app, "#news").splitlines() if line.startswith("▸")]
+
+        assert app.lead is None and marked() == []
+        snap.leads = [Lead("alice-web", 1, 4, left=200.0, term=300.0, count=0, agents=[]),
+                      Lead("bob-docs", 1, 4, left=200.0, term=300.0, count=0, agents=[])]
+        app.tick()
+        assert app.lead == "alice-web" and marked() == ["alice-web"]
+        await pilot.press("down")
+        assert marked() == ["bob-docs"]
+        snap.leads = snap.leads[:1]
+        app.tick()
+        assert app.lead == "alice-web" and marked() == ["alice-web"]
+
+
+@drive
 async def test_a_lead_agent_that_is_gone_from_the_board_and_the_keys_is_no_longer_the_one_picked():
     """Its key was the only thing known of it, and the grange has started again and forgotten it."""
     snap = today([healthy("alice", bound=True)], has_mesh=True)
