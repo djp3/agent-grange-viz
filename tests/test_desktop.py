@@ -229,6 +229,9 @@ def test_a_secret_is_read_back_in_each_form_security_may_print_it(monkeypatch):
 def test_no_secret_kept_and_a_keychain_that_would_not_give_it_are_told_apart(monkeypatch):
     _security(monkeypatch, code=44)
     assert REAL_READ_SECRET(NAME) == ((), "the Keychain holds none")
+    for nothing in ("\n", ""):                            # an item that is there with nothing in it
+        _security(monkeypatch, out=nothing)
+        assert REAL_READ_SECRET(NAME) == ((), "the Keychain holds none")
     _security(monkeypatch, code=51)
     assert REAL_READ_SECRET(NAME) == ((), "the Keychain would not give it")
 
