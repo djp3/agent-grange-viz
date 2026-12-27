@@ -174,6 +174,18 @@ def test_the_apps_own_windows_hand_the_variable_on_to_the_viewer():
     assert "terminal.spawn_async(Vte.PtyFlags.DEFAULT, None, list(argv), None," in host, "no environment of its own"
 
 
+def test_the_mac_app_says_why_it_asks_for_the_local_network():
+    """macOS asks before an app reaches a computer on the network it is on, and holds the
+    viewer, which the app starts, to the app's leave. The request shows the app's own words
+    for why, from Info.plist, and the README says where the switch is afterwards: refused, a
+    grange on the network does not answer, and nothing in the window can tell why."""
+    import plistlib
+    root = Path(__file__).parent.parent
+    why = plistlib.loads((root / "macos" / "Info.plist").read_bytes()).get("NSLocalNetworkUsageDescription", "")
+    assert "the grange at the address in its settings" in why and "another computer on your network" in why
+    assert "System Settings ▸ Privacy & Security ▸ Local Network" in (root / "README.md").read_text()
+
+
 def test_a_broken_file_gives_defaults(tmp_path):
     (tmp_path / "settings.json").write_text("{not json")
     assert Settings.load() == Settings()

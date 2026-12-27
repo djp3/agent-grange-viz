@@ -468,6 +468,13 @@ grange's, and the fixes it names are for the computer that grange runs on. Its c
 not agree with yours: the time a statement has left is held against the grange's own clock,
 which each of its answers is stamped with.
 
+The Mac app has to be let onto your network to read a grange there. macOS asks the first
+time the app reaches an address on your Wi-Fi or Ethernet, and shows the app's reason.
+Without that leave macOS keeps the app's calls from going out, and the window says that
+nothing answers. The switch is in System Settings ▸ Privacy & Security ▸ Local Network. A
+grange on this Mac needs no leave. Nor does one at the end of a tunnel or a VPN, nor the
+viewer run from a terminal.
+
 ## How it works
 
 The grange answers on a local port. `GET /v1/agents` is held open on the grange's cursor for
