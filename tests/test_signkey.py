@@ -430,6 +430,16 @@ def test_loading_a_file(tmp_path):
     assert e.value.kind == "not a key" and "long" in str(e.value)
 
 
+@pytest.mark.parametrize("name", ["barn\0-private.pem", "\0", "barn\ud800-private.pem"])
+def test_a_name_no_file_can_have_is_a_problem_with_a_name_never_an_error(tmp_path, name):
+    """A NUL comes along unseen in text that is pasted. Python turns such a name away itself,
+    with an error that is not the system's."""
+    for path in (tmp_path / name, str(tmp_path / name), Path(name)):
+        with pytest.raises(KeyProblem) as e:
+            signkey.load(path, PASSPHRASE)
+        assert e.value.kind == "unreadable" and str(e.value) == "that is not a name a file can have"
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
 def test_a_file_that_may_not_be_read_is_unreadable(tmp_path):
     path = tmp_path / "barn-private.pem"
