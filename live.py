@@ -41,7 +41,11 @@ How it reads:
 What it works out for itself, having no history to ask for: a grange that comes onto this
 grange's list of the group, or goes off it, between one answer of /v1/mesh and the next; a
 path that changes between direct and relayed; a sidecar that changes state. Those are events,
-kept five minutes. The newest ping that brought a pong is remembered here as well, whether
+kept five minutes. /v1/mesh shows an entry only once an exchange has bound its grange to an
+address (R6.19), which may be long after the entry was taken. So a grange that appears is
+told by when its entry was admitted, which the grange says (R5.23), and not by when it
+appeared: one held since before this source was watching has not joined. The newest ping that
+brought a pong is remembered here as well, whether
 this viewer asked for it or read it in what the grange had kept: the grange keeps only the
 last ping, answered or not.
 
@@ -93,6 +97,8 @@ EXPIRY_SLACK_S = 5.0                     # a statement that left the board this 
 ADMITTED = {"first": "join", "restart": "restart", "readmit": "readmit"}     # how an entry came to be held
                                                                              # (R5.23), as an event's kind
 CAME = {"join": "its first report", "restart": "it restarted", "readmit": "heard from again"}
+SAME_S = 2.0                             # two readings of when an entry was admitted that are this close are of
+                                         # one admission: each is the time of an answer less an age in it
 PATH_SETTLE_S = 30.0                     # a sidecar this new to its state is still finding its direct paths
 STATUS_OLD_S = 10.0                      # a daemon status the grange read this long ago is no picture of now:
                                          # while it is asked, a grange reads its sidecar every two seconds
@@ -223,6 +229,7 @@ class LiveSource:
         self._listed: Optional[dict] = None          # id -> incarnation, for every id an entry was held for at
         self._listed_group: Optional[str] = None     # the last /v1/mesh answer, and the group that answer was
                                                      # of; None: none yet
+        self._listed_from = now                      # since when that group's list has been read without a break
         self._events: deque = deque()                # (at, kind, peer, ok, status, note)
         self._baseline_until = now                   # appearances before this are not news
         self._watches: dict = {}                     # group -> board.Watch: what its lead agents say, one
@@ -458,11 +465,12 @@ class LiveSource:
         listed = {p["id"]: p["entry"] for p in body.get("peers") or ()
                   if isinstance(p, dict) and p.get("id") and isinstance(p.get("entry"), dict)}
         before = self._listed if self._listed_group == group else None
+        if before is None:                           # another list than the last, or the first: read from now
+            self._listed_from = now
         if before is not None and now >= self._baseline_until:
             went = {f.get("id"): f.get("why") for f in body.get("forgotten") or () if isinstance(f, dict)}
             for gid in sorted(listed.keys() - before.keys()):
-                kind = ADMITTED.get(listed[gid].get("admitted"), "join")
-                self._event(now, kind, gid, True, None, CAME[kind])
+                self._appeared(gid, listed[gid], now)
             for gid in sorted(listed.keys() & before.keys()):        # still on the list, and another life of it
                 if listed[gid].get("admitted") == "restart" and listed[gid].get("incarnation") != before[gid]:
                     self._event(now, "restart", gid, True, None, CAME["restart"])
@@ -473,6 +481,28 @@ class LiveSource:
                              "gone": "its device is no longer listed"}[kind])
         self._listed, self._listed_group = {gid: entry.get("incarnation") for gid, entry in listed.items()}, group
         self._mesh, self._mesh_at = body, now
+
+    def _appeared(self, gid: str, entry: dict, now: float) -> None:
+        """A grange is on the list that was not at the last answer. It is told as the grange
+        admitted it (R5.23), at the moment its entry was admitted: `held_for_s` ago. That
+        moment says whether it is news at all. An entry is listed only under an address bound
+        to its grange, so one may appear long after it was taken: when an exchange first
+        binds its address, or when its device has another address than before."""
+        kind = ADMITTED.get(entry.get("admitted"), "join")
+        held = entry.get("held_for_s")
+        if not isinstance(held, (int, float)) or isinstance(held, bool):
+            self._event(now, kind, gid, True, None, CAME[kind])      # nothing says when: as it appeared
+            return
+        at = min(now, now - held)
+        # Held since before it was last said to be gone: it never went, and only its address did.
+        self._events = deque(e for e in self._events if not (e[1] == "gone" and e[2] == gid and e[0] >= at))
+        if at < max(self._baseline_until, self._listed_from):    # admitted before this list was being read, or
+            return                                               # as this grange's own list refilled
+        if now - at > EVENTS_S:                                  # too long ago to be kept
+            return
+        if any(e[1] == kind and e[2] == gid and abs(e[0] - at) <= SAME_S for e in self._events):
+            return                                               # told when it was admitted; it is bound again
+        self._event(at, kind, gid, True, None, CAME[kind])
 
     # ------------------------------------------------------------------ one round of the sidecar
     def poll_tailnet(self) -> bool:
@@ -604,7 +634,10 @@ class LiveSource:
 
     def _event(self, at: float, kind: str, peer: str, ok: bool, status: Optional[int], note: str) -> None:
         self._events.append((at, kind, peer or "", ok, status, note))
-        while self._events and at - self._events[0][0] > EVENTS_S:
+        if len(self._events) > 1 and self._events[-2][0] > at:   # of a moment before the last one told: in its
+            self._events = deque(sorted(self._events, key=lambda e: e[0]))     # place, oldest first
+        newest = self._events[-1][0]
+        while self._events and newest - self._events[0][0] > EVENTS_S:
             self._events.popleft()
 
     # ------------------------------------------------------------------ the Snapshot
