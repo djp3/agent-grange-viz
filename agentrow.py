@@ -30,8 +30,8 @@ raw gossip pane, and nowhere else.
 
 `draw` and `tip_for` are functions of a model.Snapshot; main.py's window lays the strip out
 under the grid. Like the pane of lead agents, it says "not known" and draws no cell where there
-is no board to count from: while the grange refuses every request, and before it has answered
-for the first time.
+is no board to count from (news.unknown): while the grange refuses every request, before it has
+answered for the first time, and where its board lists no group.
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ from rich.text import Text
 import stack
 from fmt import age, fit, one_line
 from model import Lead, Snapshot
-from news import LATE, NEVER_ANSWERED, ORDER, look, stands, used
+from news import LATE, ORDER, look, nobody, stands, unknown, used
 from theme import DIVIDER, GOOD, INK, INK2, MUTED, RAISED, WARN
 
 HEIGHT = stack.STRIP_H                           # the strip, with the rule over it: what the window keeps for it
@@ -54,7 +54,6 @@ SOURCE = "by lead"                               # under the row's name, as the 
 CELL_MIN, CELL_MAX = 13, 22                      # how wide a cell may be, its mark and its gap included
 ID = 16                                          # the most of a lead agent's id that a cell shows
 EVERYONE = "all"                                 # the cell for every lead agent together
-NO_LEADS = "none known: no statement is held, and no key is remembered"
 
 
 @dataclass
@@ -208,8 +207,8 @@ def draw(snap: Snapshot, picked: Optional[str], width: int, view: View) -> Text:
     """The strip, its rule first: HEIGHT rows whatever it has to say, so that nothing under it
     moves when a lead agent comes or goes. Every cell carries a "tip" in its style's meta,
     which names what tip_for() should explain."""
-    unknown = stack.GRANGE_DOWN if snap.refusing else None if snap.ever_reached else NEVER_ANSWERED
-    leads = [] if unknown else snap.leads
+    why = unknown(snap)                              # no board to count from: no cell, and why in words
+    leads = [] if why else snap.leads
     cw, whole, shown, before, after = layout(leads, width, picked, view)
     cells = []                                       # (tip key, its three lines)
     if whole:
@@ -233,7 +232,7 @@ def draw(snap: Snapshot, picked: Optional[str], width: int, view: View) -> Text:
         out.stylize(_tip("layer:agents"), start, len(out))
         out.append("│", style=DIVIDER)
         if not cells and row == 0:                   # no cell to draw: why, in words
-            out.append(" " + (unknown or NO_LEADS), style=MUTED)
+            out.append(" " + (why or nobody(snap)), style=MUTED)
         for key, lines in cells:
             lines[row].stylize(_tip(key))
             out.append_text(lines[row])

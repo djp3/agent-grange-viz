@@ -246,7 +246,10 @@ from one answer of `GET /v1/agents` to the next while the app was open. After yo
 restarts, its board filling again is not told as news. While your grange is not running the
 pane shows no agents at all, like the rows above it. Opened before your grange has answered
 for the first time, it says only that the lead agents are not known: no board has been read,
-so it cannot say that there are none. A long diagnosis takes the rows it needs first.
+so it cannot say that there are none. It says the same of an older grange, whose board lists
+no group. And until your grange has answered `GET /v1/mesh` it says nothing of keys: which
+ones your grange remembers is for that route to say. A long diagnosis takes the rows it needs
+first.
 
 ### The verdicts
 

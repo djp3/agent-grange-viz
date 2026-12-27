@@ -193,10 +193,23 @@ def test_a_tally_too_long_for_its_cell_is_cut_at_a_whole_count():
 
 # ---- nothing to count -----------------------------------------------------------------------------------
 def test_with_no_lead_agent_it_says_so_and_keeps_its_height():
-    lines = rows(snap_with())
+    """As the pane of lead agents says it: nothing of keys until GET /v1/mesh has answered."""
+    snap = snap_with()
+    snap.has_mesh = True
+    lines = rows(snap)
     assert len(lines) == agentrow.HEIGHT
     assert words(lines[1]) == "agents │ none known: no statement is held, and no key is remembered"
     assert words(lines[2]) == "by lead │" and words(lines[3]) == "│"
+    assert words(rows(snap_with())[1]) == "agents │ none on the board: no statement is held"
+
+
+def test_a_board_that_lists_no_group_is_not_known_rather_than_empty():
+    """A grange older than agent-grange 1.2.0 answers a board that is not by group."""
+    older = snap_with()
+    older.me.group, older.me.groups = "", ()
+    lines = rows(older)
+    assert len(lines) == agentrow.HEIGHT
+    assert words(lines[1]) == "agents │ not known: your grange's board lists no group"
 
 
 def test_while_the_grange_refuses_everything_no_agent_is_counted():

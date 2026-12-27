@@ -120,8 +120,12 @@ def draw(snap: Snapshot, lead: Optional[str], grange: Optional[str], width: int)
     if snap.refusing:
         return says("Your grange is not running, so it has no gossip to show.")
     if name is None:
-        return says("No lead agent is known in this group: your grange holds no statement and remembers no key. "
-                    "A gossip message is asked for by lead agent, so there is none to show.")
+        asked = " A gossip message is asked for by lead agent, so there is none to show."
+        if not snap.me.groups:                       # no board was read: not "none", as the pane of lead agents has it
+            return says("No lead agent is known: your grange's board lists no group." + asked)
+        if not snap.has_mesh:                        # which keys it remembers is GET /v1/mesh's to say
+            return says("No lead agent is on the board of this group: your grange holds no statement." + asked)
+        return says("No lead agent is known in this group: your grange holds no statement and remembers no key." + asked)
     if raw is None or raw.lead != name or raw.state == "asking":
         return says("Asking your grange…" if snap.reachable else f"Nothing answers on 127.0.0.1:{snap.port}.")
     if raw.state == "no-route":

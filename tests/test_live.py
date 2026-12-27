@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+import news
 from grangeapi import Unreachable
 from live import LiveSource, path_of
 from model import FORGET_S
@@ -617,6 +618,7 @@ def test_a_board_that_is_not_by_group_is_said_to_be_in_one_line_and_nobody_is_re
     snap = src.snapshot()
     assert snap.note == "this grange's board is not by group; this viewer reads protocol 3 (agent-grange 1.2.0)"
     assert snap.leads == [] and snap.news == [] and snap.watched is None and (snap.me.group, snap.me.groups) == ("", ())
+    assert news.unknown(snap) == "not known: your grange's board lists no group", "so no view says nobody is there"
     alice = by_name(snap)["alice"]
     assert len(snap.peers) == 1 and alice.report is None and alice.tailnet is not None, "her device, and no record"
     assert grange.asked_mesh() == [None], "no group is known to ask about"

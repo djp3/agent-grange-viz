@@ -137,7 +137,22 @@ def test_with_no_lead_agent_known_there_is_no_message_to_ask_for():
     for picked in (None, "alice-web"):
         pane = shown(snap, picked).plain.splitlines()
         assert pane[0] == "raw gossip data"
-        assert " ".join(pane[1:]).startswith("No lead agent is known in this group")
+        assert " ".join(pane[1:]).startswith("No lead agent is known in this group: your grange holds no statement "
+                                             "and remembers no key.")
+
+
+def test_with_no_lead_agent_it_claims_no_more_than_was_read():
+    """Which keys are remembered is GET /v1/mesh's to say; and a board that lists no group, as an
+    older grange's does, was not read at all."""
+    def says(snap) -> str:
+        return " ".join(shown(snap, None, width=200).plain.splitlines()[1:])
+
+    asked = " A gossip message is asked for by lead agent, so there is none to show."
+    assert says(today([healthy("alice")])) == \
+        "No lead agent is on the board of this group: your grange holds no statement." + asked
+    older = today([healthy("alice")])
+    older.me.group, older.me.groups = "", ()
+    assert says(older) == "No lead agent is known: your grange's board lists no group." + asked
 
 
 def test_an_answer_that_is_no_longer_fresh_says_how_old_it_is():
