@@ -26,7 +26,9 @@ in the next.
 One thing is taken out of it. A grange remembers a removed key as its lead agent's newest
 entry, so its digest lists that lead agent too (R4.23), and the viewer shows no lead agent
 whose key was removed. The source takes those entries out before the text is made, and the
-pane's first row says how many: that they are missing is said, and who they are is not.
+pane says how many at its head: that they are missing is said, and who they are is not. It is
+said after the lead agent's id where the first row has room, and on a row of its own where it
+has not, so it is never what the edge of the pane cuts.
 
 The pane asks only while it is open, and only for the lead agent picked: main.py tells the
 source whom to watch, with `wanted`.
@@ -108,6 +110,21 @@ def _fold(row: Text, width: int) -> list:
     return out
 
 
+def _head(head: Text, notes: list, width: int) -> list:
+    """The pane's first row and what is to be said of the answer under it: each note after the
+    one before on the same row while there is room, and whole on the next row, set in, where
+    there is not. The first row is the pane's own and the one row that is cut, and with the
+    notes kept out of the cut it is only ever the lead agent's id and the pane's name."""
+    rows = [head]
+    for note in notes:
+        if rows[-1].cell_len + 2 + note.cell_len <= width:
+            rows[-1] = rows[-1] + "  " + note
+        else:
+            rows.append(Text("  ") + note)
+    rows[0].truncate(width, overflow="ellipsis")
+    return rows[:1] + [piece for row in rows[1:] for piece in _fold(row, width)]
+
+
 def draw(snap: Snapshot, lead: Optional[str], grange: Optional[str], width: int) -> Text:
     """The pane for the lead agent picked, in rows no wider than `width`. `grange` is the id of
     the selected column's grange, whose entry in the list of granges is lit; None for none."""
@@ -140,14 +157,14 @@ def draw(snap: Snapshot, lead: Optional[str], grange: Optional[str], width: int)
         return says(f"Your grange has not answered {GOSSIP}. The viewer asks again every minute.")
     if raw.state != "ok":
         return says(f"Your grange would not answer for this id ({raw.note or 'refused'}).")
+    notes = []
     if raw.age is not None and raw.age >= OLD_S:
-        head.append(f"  read {age(raw.age)} ago", style=WARN)
+        notes.append(Text(f"read {age(raw.age)} ago", style=WARN))
     if raw.left_out:
-        head.append(f"  without {raw.left_out} removed key{'' if raw.left_out == 1 else 's'}", style=MUTED)
+        notes.append(Text(f"without {raw.left_out} removed key{'' if raw.left_out == 1 else 's'}", style=MUTED))
     lit = {"granges": f'   "{grange}": [' if grange else None,      # an entry is three levels in: the message,
            "lead_agent_digest": f'   "{name}": ['}                  # its group, and the map it is in
-    head.truncate(width, overflow="ellipsis")                       # the one row that is cut: it is the pane's own
-    rows, section = [head], ""
+    rows, section = _head(head, notes, width), ""
     for row in raw.text.split("\n"):
         opened = SECTION.match(row)
         if opened:

@@ -168,8 +168,8 @@ Under the title bar, from top to bottom:
   key entry and its statement with its agents. It
   is the grange's answer, not something the app worked out, so it can be held against what the
   rows above say. A key or a signature is shown by its two ends, with its length. One thing is
-  taken out: the digest's entry for a lead agent whose key was removed, and the pane's first
-  row then says how many it is without.
+  taken out: the digest's entry for a lead agent whose key was removed, and the head of the
+  pane then says how many it is without.
 - **The bar at the foot**: the [keys](#keys), each one lit beside what it does, and at the
   far end what a column's three marks mean.
 

@@ -191,6 +191,32 @@ def test_a_digest_shown_without_removed_lead_agents_says_how_many_it_is_without(
         "alice-web  raw gossip data  read 12s ago  without 3 removed keys"
 
 
+def test_what_the_head_says_of_the_answer_is_not_what_the_edge_of_the_pane_cuts():
+    """The first row is cut at the pane's edge, and the pane is narrow: after an id of sixteen
+    characters it has no room left to say that a removed key was taken out. What has no room
+    there is whole on the next row, set in, and the message follows it."""
+    mine = "djp3-agent-grange-viz"
+    snap = known(mine)
+    snap.raw = Raw(mine, "ok", '{\n "proto": 4\n}', 4.0, left_out=1)
+    assert shown(snap, mine).plain.splitlines() == [
+        f"{mine}  raw gossip data", "  without 1 removed key", "{", ' "proto": 4', "}"]
+    snap.raw = Raw(mine, "ok", "{}", 12.0, left_out=1)
+    pane = shown(snap, mine)
+    assert pane.plain.splitlines() == [f"{mine}  raw gossip data  read 12s ago", "  without 1 removed key", "{}"]
+    assert [str(s.style) for s in pane.spans if pane.plain[s.start:s.end] in ("read 12s ago", "without 1 removed key")] \
+        == [theme.WARN, theme.MUTED]
+
+    longest = "a" * 56                                   # as long as a lead agent's id may be
+    snap = known(longest)
+    snap.raw = Raw(longest, "ok", "{}", 12.0, left_out=12)
+    assert shown(snap, longest).plain.splitlines() == [
+        "a" * 53 + "…", "  read 12s ago  without 12 removed keys", "{}"], "the id is cut, and nothing said of the answer"
+    for width in (40, 30, 20):
+        rows = shown(snap, longest, width=width).plain.splitlines()
+        assert all(cell_len(row) <= width for row in rows), width
+        assert "".join(rows[1:]).replace(" ", "") == "read12sagowithout12removedkeys{}", width
+
+
 def test_which_lead_agent_is_asked_about():
     snap = known("alice-web", "carol-api")
     assert raw.wanted(snap, "alice-web") == "alice-web"
