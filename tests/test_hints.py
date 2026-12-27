@@ -13,14 +13,15 @@ import theme
 from demo import DemoSource
 from standins import Scripted, drive, healthy, today
 
-LIVE = "←→ Column  ⇧←→ Scroll  ↑↓ Lead agent  enter Gossip  t By address  q Quit"
+LIVE = "←→ Column  ⇧←→ Scroll  ↑↓ Lead agent  enter Gossip  t By address  s Settings  q Quit"
 DEMO = ("←→ Column  ⇧←→ Scroll  ↑↓ Lead agent  enter Gossip  t By address  space Pause  e Next moment  + - Speed  "
-        "q Quit")
+        "s Settings  q Quit")
 LEGEND = "● holds ◐ degraded ✗ breaks"
 MADE_UP = "made-up data"
 # The key each of the window's bindings is shown as in the bar.
 SHOWN_AS = {"left": "←→", "right": "←→", "shift+left": "⇧←→", "shift+right": "⇧←→", "enter": "enter", "t": "t",
             "space": "space", "e": "e", "plus": "+ -", "equals_sign": "+ -", "minus": "+ -", "q": "q", "g": "g",
+            "s": "s",
             "up": "↑↓", "down": "↑↓", "shift+up": "pgup pgdn", "shift+down": "pgup pgdn", "pageup": "pgup pgdn",
             "pagedown": "pgup pgdn"}
 
@@ -90,14 +91,14 @@ def test_t_says_the_order_it_would_change_to():
 # ---- the bar as it fits ---------------------------------------------------------------------------
 def test_a_wide_bar_has_every_hint_at_the_left_and_what_the_marks_mean_at_the_far_end():
     for demo, keys, note in ((False, LIVE, LEGEND), (True, DEMO, f"{LEGEND} · made-up data")):
-        line = hints.foot(False, demo, 160)
-        assert line.cell_len == 160 and line.plain.startswith(keys + "   ") and line.plain.endswith(" " + note)
+        line = hints.foot(False, demo, 170)
+        assert line.cell_len == 170 and line.plain.startswith(keys + "   ") and line.plain.endswith(" " + note)
         assert line.plain[len(keys):-len(note)].strip() == "", "nothing but room between the two"
 
 
 def test_the_note_at_the_far_end_is_quieter_than_the_hints():
     """It is no key: plain, and in the faintest ink."""
-    line = hints.foot(False, True, 160)
+    line = hints.foot(False, True, 170)
     assert drawn(line)[-1] == (f"{LEGEND} · made-up data", theme.MUTED)
 
 
@@ -135,8 +136,11 @@ def test_the_hints_go_in_the_order_they_are_least_needed():
     assert hints.foot(False, True, cell_len(DEMO) - 1).plain == DEMO.replace("  + - Speed", "")
     no_speed = cell_len(DEMO.replace("  + - Speed", ""))
     assert hints.foot(False, True, no_speed - 1).plain == \
-        "←→ Column  ⇧←→ Scroll  ↑↓ Lead agent  enter Gossip  t By address  space Pause  q Quit"
-    assert hints.foot(False, False, cell_len(LIVE) - 1).plain == "←→ Column  ↑↓ Lead agent  enter Gossip  t By address  q Quit"
+        "←→ Column  ⇧←→ Scroll  ↑↓ Lead agent  enter Gossip  t By address  space Pause  s Settings  q Quit"
+    assert hints.foot(False, False, cell_len(LIVE) - 1).plain == \
+        "←→ Column  ↑↓ Lead agent  enter Gossip  t By address  s Settings  q Quit"
+    assert hints.foot(False, False, 60).plain == "←→ Column  ↑↓ Lead agent  enter Gossip  t By address  q Quit", \
+        "the settings are opened seldom: they go before a key that is pressed all day"
     assert hints.foot(False, False, 46).plain == "←→ Column  ↑↓ Lead agent  enter Gossip  q Quit"
     assert hints.foot(False, False, 20).plain == "←→ Column  q Quit"
 
@@ -164,7 +168,7 @@ async def test_the_windows_foot_is_a_bar_with_its_keys_lit():
         assert {hexes(seg.style.bgcolor) for seg in foot} == {theme.RAISED.lower()}, "one bar, the whole width"
         lit = "".join(seg.text if seg.style.bold and hexes(seg.style.color) == theme.KEY.lower() else " " * len(seg.text)
                       for seg in foot)
-        assert lit.split() == "←→ ⇧←→ ↑↓ enter t space e + - q".split()
+        assert lit.split() == "←→ ⇧←→ ↑↓ enter t space e + - s q".split()
         above = list(app.screen._compositor.render_strips())[-2]
         assert theme.RAISED.lower() not in {hexes(seg.style.bgcolor) for seg in above if seg.style.bgcolor}
 

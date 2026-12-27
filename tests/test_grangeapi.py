@@ -4,6 +4,7 @@
 the long-poll, the two routes that are each about one group, the three kinds of "no" (nothing
 answers, image out of date, anything else), and that it only ever reads."""
 import json
+import re
 import time
 from pathlib import Path
 
@@ -164,6 +165,17 @@ def test_nothing_listening_is_unreachable():
         api.health()
     with pytest.raises(Unreachable):
         api.agents(after=3, wait=1)
+
+
+def test_the_grange_is_asked_at_the_address_it_was_given(grange):
+    """By a host's name as well as by its address: the stand-in listens on 127.0.0.1, which is
+    what localhost names. What could not be reached is named as an address is written."""
+    assert GrangeApi(grange.port, "localhost").health().body["grange"] == "djp3"
+    assert (GrangeApi().host, GrangeApi().port) == ("127.0.0.1", 7788), "this computer's own, unless told"
+    port = closed_port()
+    for host, where in (("127.0.0.1", f"127.0.0.1:{port}"), ("::1", f"[::1]:{port}"), ("localhost", f"localhost:{port}")):
+        with pytest.raises(Unreachable, match=re.escape(f"{where}/health: ")):
+            GrangeApi(port, host, timeout=0.5).health()
 
 
 def test_a_grange_that_stops_is_unreachable(grange):

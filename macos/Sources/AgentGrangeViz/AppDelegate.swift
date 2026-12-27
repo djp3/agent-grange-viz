@@ -228,6 +228,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let v = version {
             env.append("AGENT_GRANGE_VIZ_VERSION=\(v)")
         }
+        // Which grange to read may be named for one run (settings.py). It is handed on as it came:
+        // the viewer takes it only if it is an address, a port, or both.
+        if let grange = mine["AGENT_GRANGE_VIZ_GRANGE"], !grange.isEmpty {
+            env.append("AGENT_GRANGE_VIZ_GRANGE=\(grange)")
+        }
         return env
     }
 

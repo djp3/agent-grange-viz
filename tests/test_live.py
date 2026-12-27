@@ -185,6 +185,22 @@ def test_a_statement_signed_again_is_seen_without_the_cursor_moving(grange):
     assert snap.news == [], "the same agents, signed again: that is how a lead agent stays on the board"
 
 
+# ---- where the grange is ------------------------------------------------------------------------------
+def test_a_snapshot_says_where_the_grange_it_is_of_is_read(grange):
+    """At 127.0.0.1 unless the source was given another address: a name, here, that this
+    computer answers to."""
+    src, _ = source(grange)
+    src.poll_api()
+    snap = src.snapshot()
+    assert (snap.host, snap.port, snap.where) == ("127.0.0.1", grange.port, f"127.0.0.1:{grange.port}")
+    src, _ = source(grange, host="localhost")
+    assert src.poll_api()
+    snap = src.snapshot()
+    assert snap.reachable and snap.me.gid == "djp3" and snap.where == f"localhost:{grange.port}"
+    nowhere = LiveSource(port=closed_port(), host="::1", agents_wait=0)
+    assert not nowhere.poll_api() and nowhere.snapshot().where.startswith("[::1]:")
+
+
 # ---- the board by group: a grange may carry several, and a Snapshot is of one -------------------------
 def two_groups(grange) -> None:
     """A grange that carries `default`, with alice-web on its board and alice's grange in its

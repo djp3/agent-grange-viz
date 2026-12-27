@@ -1,9 +1,9 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The live source: Snapshots of a real grange, read from its local API on 127.0.0.1:<port> and
-from nowhere else (grangeapi.py). The grange is one of agent-grange 1.3.0, which speaks
-`proto` 4; no older shape is read.
+The live source: Snapshots of a real grange, read from its API and from nowhere else
+(grangeapi.py): on 127.0.0.1:<port>, or at the address it is given. The grange is one of
+agent-grange 1.3.0, which speaks `proto` 4; no older shape is read.
 
   GET /v1/agents, /health, /version   the board, the summary, the build
   GET /v1/mesh                        what the grange knows itself of one group: each discovered
@@ -95,7 +95,7 @@ from typing import Callable, Optional
 from board import Watch
 from fmt import one_line
 from grangeapi import ApiError, GrangeApi, Unreachable
-from model import (DEFAULT_PORT, EXPIRE_S, FORGET_S, GOSSIP_PORT, PROTO, RELEASE, ROLES, SIDECAR_STATES, Agent, Event, Gone,
+from model import (DEFAULT_HOST, DEFAULT_PORT, EXPIRE_S, FORGET_S, GOSSIP_PORT, PROTO, RELEASE, ROLES, SIDECAR_STATES, Agent, Event, Gone,
                    Gossip, Lead, Me, Peer, Raw, Report, Sidecar, Snapshot, Tailnet)
 
 EVENTS_S = 300.0                         # how long an event is kept
@@ -192,12 +192,12 @@ def path_of(device: dict) -> Optional[str]:
 
 
 class LiveSource:
-    def __init__(self, port: int = DEFAULT_PORT, *, host: str = "127.0.0.1", agents_wait: float = 1.0,
+    def __init__(self, port: int = DEFAULT_PORT, *, host: str = DEFAULT_HOST, agents_wait: float = 1.0,
                  health_every: float = 2.0, probe_every: float = 60.0, tailnet_every: float = 2.0,
                  ping_every: float = 1.0, gossip_every: float = 1.0,
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
                  api: Optional[GrangeApi] = None):
-        self.port = port
+        self.host, self.port = host, port
         self.api = api or GrangeApi(port, host)
         self.agents_wait, self.health_every, self.probe_every = agents_wait, health_every, probe_every
         self.tailnet_every, self.ping_every, self.gossip_every = tailnet_every, ping_every, gossip_every
@@ -752,7 +752,7 @@ class LiveSource:
     def snapshot(self) -> Snapshot:
         with self._lock:
             now = self._clock()
-            snap = Snapshot(port=self.port)
+            snap = Snapshot(host=self.host, port=self.port)
             snap.reachable = self._reachable
             snap.ever_reached = self._ever
             snap.unreachable_for = None if self._reachable or self._lost_at is None else now - self._lost_at

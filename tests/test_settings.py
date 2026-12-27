@@ -4,6 +4,7 @@
 import json
 import os
 from dataclasses import asdict
+from pathlib import Path
 
 from settings import Settings
 
@@ -16,7 +17,7 @@ def test_the_settings_path_environment_override_wins(monkeypatch, tmp_path):
 
 def test_defaults_when_there_is_no_file():
     s = Settings.load()
-    assert asdict(s) == {"grange_port": 7788}, "the port is all there is to set"
+    assert asdict(s) == {"grange_host": "127.0.0.1", "grange_port": 7788}, "which grange is all there is to set"
 
 
 def test_saved_settings_come_back(tmp_path):
@@ -46,9 +47,9 @@ def test_a_file_from_when_the_viewer_asked_docker_still_loads(tmp_path):
     (tmp_path / "settings.json").write_text(json.dumps(
         {"grange_port": 17983, "use_docker": False, "docker_socket": "/var/run/docker.sock"}))
     s = Settings.load()
-    assert asdict(s) == {"grange_port": 17983}
+    assert asdict(s) == {"grange_host": "127.0.0.1", "grange_port": 17983}
     s.save()
-    assert json.loads((tmp_path / "settings.json").read_text()) == {"grange_port": 17983}
+    assert json.loads((tmp_path / "settings.json").read_text()) == {"grange_host": "127.0.0.1", "grange_port": 17983}
 
 
 def test_true_is_not_a_port(tmp_path):
@@ -68,6 +69,96 @@ def test_a_port_out_of_range_is_logged(tmp_path, caplog):
     (tmp_path / "settings.json").write_text(json.dumps({"grange_port": 70000}))
     Settings.load()
     assert "grange_port 70000" in caplog.text and "using 7788" in caplog.text
+
+
+# ---- which grange --------------------------------------------------------------------------------
+def test_the_address_of_the_grange_is_kept_beside_its_port(tmp_path):
+    Settings(grange_host="192.168.1.20", grange_port=17981).save()
+    assert json.loads((tmp_path / "settings.json").read_text()) == {"grange_host": "192.168.1.20", "grange_port": 17981}
+    s = Settings.load()
+    assert (s.grange_host, s.grange_port) == ("192.168.1.20", 17981)
+
+
+def test_a_file_from_before_there_was_an_address_reads_this_computers_grange(tmp_path):
+    (tmp_path / "settings.json").write_text(json.dumps({"grange_port": 17981}))
+    assert asdict(Settings.load()) == {"grange_host": "127.0.0.1", "grange_port": 17981}
+
+
+def test_the_address_is_kept_as_an_address_is_written(tmp_path):
+    for written, kept in (("Grange.Local", "grange.local"), ("[fd7a::5]", "fd7a::5"), (" 10.0.0.5 ", "10.0.0.5")):
+        (tmp_path / "settings.json").write_text(json.dumps({"grange_host": written}))
+        assert Settings.load().grange_host == kept, written
+
+
+def test_what_is_no_address_is_not_read_and_not_written_in_the_log(tmp_path, caplog):
+    """The file may hold anything where an address belongs: this computer's grange is read,
+    and the log says that it is, without repeating what was there."""
+    for written in ("192.168.1", "a b", "http://grange:7788/", "grange\x1b[2J", "", 7788, None, ["grange"]):
+        caplog.clear()
+        (tmp_path / "settings.json").write_text(json.dumps({"grange_host": written}))
+        assert Settings.load().grange_host == "127.0.0.1", written
+        if isinstance(written, str):
+            assert "grange_host" in caplog.text and "using 127.0.0.1" in caplog.text
+            assert not written or written not in caplog.text
+
+
+def test_the_environment_names_a_grange_for_one_run(tmp_path):
+    """AGENT_GRANGE_VIZ_GRANGE: an address, an address and a port, or a colon and a port. What
+    it does not name is the settings'. The file is not touched."""
+    import settings
+    saved = Settings(grange_host="192.168.1.20", grange_port=17981)
+    saved.save()
+    before = (tmp_path / "settings.json").read_text()
+    assert settings.grange(saved, {}) == ("192.168.1.20", 17981), "not set: as the settings have it"
+    assert settings.grange(saved, {settings.GRANGE_ENV: "10.0.0.5"}) == ("10.0.0.5", 17981)
+    assert settings.grange(saved, {settings.GRANGE_ENV: "10.0.0.5:7788"}) == ("10.0.0.5", 7788)
+    assert settings.grange(saved, {settings.GRANGE_ENV: ":7799"}) == ("192.168.1.20", 7799)
+    assert settings.grange(saved, {settings.GRANGE_ENV: "[fd7a::5]:7788"}) == ("fd7a::5", 7788)
+    assert settings.grange(saved, {settings.GRANGE_ENV: "  "}) == ("192.168.1.20", 17981), "empty is not set"
+    assert (tmp_path / "settings.json").read_text() == before
+
+
+def test_the_environment_is_read_where_none_is_handed_in(monkeypatch):
+    import settings
+    monkeypatch.setenv(settings.GRANGE_ENV, "grange.local:7799")
+    assert settings.named() == ("grange.local", 7799) and settings.grange(Settings()) == ("grange.local", 7799)
+    monkeypatch.delenv(settings.GRANGE_ENV)
+    assert settings.named() == (None, None) and settings.grange(Settings()) == ("127.0.0.1", 7788)
+
+
+def test_a_variable_that_names_no_grange_is_passed_over_whole_and_the_log_says_so(caplog):
+    """Half of it is not taken: with a port that is none, its address is not used either."""
+    import settings
+    for held in ("10.0.0.5:70000", "192.168.1", "a b:7788", "token=abc123 x"):
+        caplog.clear()
+        assert settings.grange(Settings(), {settings.GRANGE_ENV: held}) == ("127.0.0.1", 7788), held
+        assert "AGENT_GRANGE_VIZ_GRANGE does not name a grange" in caplog.text and "using the settings" in caplog.text
+        assert held not in caplog.text, "what it held is not written out"
+
+
+def test_the_readme_names_every_setting_with_its_default_and_the_variable():
+    import settings
+    from dataclasses import fields
+    readme = (Path(__file__).parent.parent / "README.md").read_text()
+    for setting in fields(Settings):
+        assert f"| `{setting.name}` | `{getattr(Settings(), setting.name)}` |" in readme, setting.name
+    assert readme.count(f"{settings.GRANGE_ENV}=") == 4, "each form it takes"
+    for line in readme.splitlines():                             # and each form is one it does take
+        if line.strip().startswith(f"{settings.GRANGE_ENV}="):
+            held = line.split()[0].partition("=")[2]
+            assert settings.named({settings.GRANGE_ENV: held}) != (None, None), held
+
+
+def test_the_apps_own_windows_hand_the_variable_on_to_the_viewer():
+    """The Mac app starts the viewer with an environment it makes itself, so what is to reach
+    the viewer is named there. The Linux one hands on its own, whole."""
+    import settings
+    root = Path(__file__).parent.parent
+    swift = (root / "macos" / "Sources" / "AgentGrangeViz" / "AppDelegate.swift").read_text()
+    made = swift[swift.index("private func childEnvironment()"):swift.index("private func startCore()")]
+    assert f'mine["{settings.GRANGE_ENV}"]' in made and f'env.append("{settings.GRANGE_ENV}=\\(grange)")' in made
+    host = (root / "linux" / "host.py").read_text()
+    assert "terminal.spawn_async(Vte.PtyFlags.DEFAULT, None, list(argv), None," in host, "no environment of its own"
 
 
 def test_a_broken_file_gives_defaults(tmp_path):

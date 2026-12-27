@@ -1780,6 +1780,35 @@ def test_unreachable_says_that_the_port_is_all_it_reads():
     assert "nothing has answered yet" in never
 
 
+def test_a_grange_on_another_computer_that_does_not_answer_is_not_said_to_be_down():
+    """Its port may be closed to this computer while it runs. Nothing read here tells that from
+    a grange that is stopped, so neither is claimed, and what to do is said of its computer."""
+    snap = today(reachable=False, unreachable_for=12.0, host="192.168.1.20", port=17981)
+    text = stack.unreachable(snap, 200).plain
+    lines = text.splitlines()
+    assert lines[1].split() == ["✗", "192.168.1.20:17981", "no", "answer", "for", "12s"], "not: connection refused"
+    assert "a grange opens it to its own computer only, unless it is set up to open it further" in text
+    assert "docker compose ps, in agent-grange, on its computer" in text
+    assert "drop yours" not in text and "nothing is known of it from here" in text
+    assert lines[-1].split()[:2] == ["▲", "fix"] and "make up, on its computer · another address: s" in lines[-1]
+    assert len(lines) <= stack.DIAG_MIN - 1, "it fits the smallest diagnosis there is"
+    assert "127.0.0.1" not in text
+    for host in ("127.0.0.1", "localhost", "::1"):                  # this computer's own, by any of its names
+        here = stack.unreachable(today(reachable=False, unreachable_for=12.0, host=host), 200).plain
+        assert "connection refused for 12s" in here and "on its computer" not in here, host
+
+
+def test_an_address_longer_than_the_diagnosis_column_keeps_clear_of_what_is_said_of_it():
+    for host, where in (("fd7a:115c:a1e0::5", "[fd7a:115c:a1e0::5]:7788"), ("grange.tailnet.example", "grange.tailnet.example:7788")):
+        row = stack.unreachable(today(reachable=False, unreachable_for=12.0, host=host), 200).plain.splitlines()[1]
+        assert row == f" ✗ {where}  no answer for 12s"
+        stale = stack.not_running(not_running(host=host), 200).plain.splitlines()
+        assert stale[1].startswith(f" ✗ {where}  answers 503 to every request")
+        assert stale[-1].endswith("cd docker && make update, in agent-grange, on its computer")
+    assert stack.unreachable(today(reachable=False, unreachable_for=12.0), 200).plain.splitlines()[1] == \
+        " ✗ 127.0.0.1:7788  connection refused for 12s", "and a short one stands in the column, as ever"
+
+
 def test_the_height_budget_keeps_room_for_the_diagnosis_and_the_lead_agents():
     for height in range(24, 80):
         band, lines, gap = stack.fit_height(height)

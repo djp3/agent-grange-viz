@@ -152,7 +152,7 @@ def draw(snap: Snapshot, lead: Optional[str], grange: Optional[str], width: int)
             return says("No lead agent is on the board of this group: your grange holds no statement." + asked)
         return says("No lead agent is known in this group: your grange holds no statement and remembers no key." + asked)
     if raw is None or raw.lead != name or raw.state == "asking":
-        return says("Asking your grange…" if snap.reachable else f"Nothing answers on 127.0.0.1:{snap.port}.")
+        return says("Asking your grange…" if snap.reachable else f"Nothing answers on {snap.where}.")
     if raw.state == "no-route":
         return says(f"Your grange has not answered {GOSSIP}. The viewer asks again every minute.")
     if raw.state != "ok":

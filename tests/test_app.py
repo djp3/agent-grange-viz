@@ -740,6 +740,53 @@ async def test_the_tip_under_the_pointer_follows_it():
         assert "your sidecar" in grid.tooltip.plain
 
 
+@drive
+async def test_a_grange_at_another_address_is_named_by_it_wherever_the_window_says_what_it_reads():
+    """Before it has answered, once it has stopped answering, and while it refuses everything."""
+    source = Scripted(Snapshot(reachable=False, ever_reached=False, host="192.168.1.20", port=17981))
+    app = main.GrangeViz(source, live=False)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        assert "waiting for the grange on 192.168.1.20:17981" in text_of(app, "#grid")
+        assert "another address or port: s opens the settings" in text_of(app, "#grid")
+        assert "nothing answers on 192.168.1.20:17981 · is the grange running?" in text_of(app, "#head")
+        assert "127.0.0.1" not in "\n".join(screen_of(app))
+        source.snap = today([healthy("alice")], host="fd7a::5", port=7788)
+        app.tick()
+        source.snap = today([healthy("alice")], host="fd7a::5", port=7788, reachable=False, unreachable_for=12.0)
+        app.tick()
+        await pilot.pause()
+        head = text_of(app, "#head")
+        assert "nothing answers on [fd7a::5]:7788 for 12s · showing what the grange said 12s ago" in head
+        assert "connection refused" not in head, "that is known of this computer's port, and of no other"
+        source.snap = not_running(host="grange.local", port=7788)
+        app.tick()
+        await pilot.pause()
+        assert "the grange on grange.local:7788 is not running" in text_of(app, "#head")
+        assert "127.0.0.1" not in "\n".join(screen_of(app))
+
+
+def test_which_grange_a_viewer_reads_as_it_starts(isolated, monkeypatch):
+    """The settings' address and port; over them what AGENT_GRANGE_VIZ_GRANGE names for this
+    run; and over the port of either, --port."""
+    import settings
+    monkeypatch.delenv(settings.GRANGE_ENV, raising=False)
+
+    def reads(*argv) -> tuple:
+        source = main.make_source(main.parse(list(argv)))
+        return source.host, source.port, source.api.host, source.api.port, source.snapshot().where
+
+    assert reads() == ("127.0.0.1", 7788, "127.0.0.1", 7788, "127.0.0.1:7788")
+    settings.Settings(grange_host="192.168.1.20", grange_port=17981).save()
+    assert reads() == ("192.168.1.20", 17981, "192.168.1.20", 17981, "192.168.1.20:17981")
+    assert reads("--port", "7799")[:2] == ("192.168.1.20", 7799)
+    monkeypatch.setenv(settings.GRANGE_ENV, "[fd7a::5]:7788")
+    assert reads() == ("fd7a::5", 7788, "fd7a::5", 7788, "[fd7a::5]:7788")
+    monkeypatch.setenv(settings.GRANGE_ENV, "grange.local")
+    assert reads()[:2] == ("grange.local", 17981) and reads("--port", "7799")[:2] == ("grange.local", 7799)
+    assert isinstance(main.live_source("10.0.0.5", 7788), LiveSource)
+
+
 def test_the_command_line():
     args = main.parse(["--demo", "--at", "70"])
     assert args.demo and args.at == 70.0 and args.port is None

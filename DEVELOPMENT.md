@@ -21,11 +21,13 @@ Python's standard library.
 | `board.py` | how a source works out what the statements said: one whole board from `GET /v1/agents` compared with the next |
 | `hints.py` | the bar at the foot of the window: the keys, drawn as agent-farm's footer and agent-frolic's hints are, fitted to the window's width |
 | `live.py` | the live source: reads the grange on threads of its own, the sidecar through it, and works every age out as of now |
-| `grangeapi.py` | the grange's local API as agent-grange 1.3.0 serves it, which is all the viewer reads: `GET /health`, `/version`, `/v1/agents`, `/v1/mesh`, `/v1/mesh/gossip`, `/v1/tailnet`, and `POST /v1/tailnet/ping` |
+| `grangeapi.py` | the grange's API as agent-grange 1.3.0 serves it, at the address the viewer was given, which is all the viewer reads: `GET /health`, `/version`, `/v1/agents`, `/v1/mesh`, `/v1/mesh/gossip`, `/v1/tailnet`, and `POST /v1/tailnet/ping` |
 | `demo.py`, `demosim.py` | the demo source, and the simulation of a made-up team behind it |
 | `rows.py` | the parts of the window, which draw again only the rows that changed |
 | `theme.py`, `fmt.py` | the colors, and how numbers are written |
-| `settings.py` | persisted settings; a new setting is a dataclass field with a default |
+| `settings.py` | persisted settings; a new setting is a dataclass field with a default. Which grange is read is one: its address and port, which `AGENT_GRANGE_VIZ_GRANGE` names for one run |
+| `settingsscreen.py` | the settings, which `s` opens over the window: the address and the port are typed there, saved, and read at once |
+| `address.py` | what is taken for the address and the port of a grange, wherever they come from, and how the two are written |
 | `apppaths.py` | where the log and the settings live: next to the code from a checkout, where the platform says in the packaged app |
 | `desktop.py`, `mac_desktop.py`, `linux_desktop.py` | what differs from one system to another, behind one interface ([Platforms](#platforms)) |
 | `docs/` | `openapi.yaml`, the specification of the grange's routes, the four the viewer reads the mesh and the tailnet from among them; `data-sources.md`, the survey that came before them; `screenshot.png`, for the README |
@@ -42,8 +44,9 @@ Python's standard library.
 ## Running from source
 
     python3.14 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.lock
-    .venv/bin/python main.py             # the grange on 127.0.0.1:7788
+    .venv/bin/python main.py             # the grange on 127.0.0.1:7788, or where the settings say
     .venv/bin/python main.py --port 17981
+    AGENT_GRANGE_VIZ_GRANGE=192.168.1.20:7788 .venv/bin/python main.py   # another grange, for this run
     .venv/bin/python main.py --demo      # a made-up team, every row filled
     .venv/bin/python main.py --demo --at 165 --shot frame.svg --size 150x46   # one frame, headless
     .venv/bin/python -m pytest           # the tests: no network, no real settings
