@@ -25,9 +25,10 @@ info:
 
     Every operation carries `x-status`. All nine have the same value today:
 
-    - **`agreed`**: in the requirements and being built. Release 1.2.0 is out and its granges
-      answer as this document says. No grange serves release 1.3.0 yet, so nothing here about
-      a removal was read from one.
+    - **`agreed`**: in the requirements and being built. Release 1.2.0 is out, and its granges
+      answer as this document says apart from what release 1.3.0 adds: their `proto` is 3, a
+      lead agent in `/v1/mesh` has no `public_key_hash`, and no key entry is a removal. No
+      grange serves release 1.3.0 yet, so nothing here about a removal was read from one.
 
     ## What a grange holds
 
