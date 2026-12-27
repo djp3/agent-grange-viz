@@ -475,6 +475,17 @@ def test_the_tailnet_panels_title_is_its_name_alone():
     assert " direct · " in panels.tailnet(demo_at(165), 72, 10)[0].plain
 
 
+def test_two_devices_of_one_name_with_the_same_round_trip_do_not_break_the_tailnet_panel():
+    """A teammate with two devices under one name, each with a pong of the same latency, one of
+    them idle: it has no path in use, and no path is not compared with one."""
+    direct, idle = healthy("alice"), healthy("alice")
+    idle.key = "100.64.0.19:7789"
+    idle.tailnet = Tailnet(online=True, path=None, rtt_ms=direct.tailnet.rtt_ms, handshake_age=400.0)
+    for peers in ([direct, idle], [idle, direct]):
+        lines = [t.plain for t in panels.tailnet(today(peers), 72, 12)]
+        assert any(line.startswith("       min 4.2 · median 4.2 · max 4 ms alice") for line in lines), lines
+
+
 def test_the_tailnet_panels_title_gives_way_to_its_count_in_a_narrow_panel():
     relayed = healthy("ivan")
     relayed.tailnet = Tailnet(online=True, path="derp", relay="headscale", rtt_ms=38.0, handshake_age=30.0)

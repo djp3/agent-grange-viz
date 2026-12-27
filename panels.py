@@ -247,7 +247,9 @@ def tailnet(snap: Snapshot, w: int, h: int) -> list:
                      ("  since start", MUTED)))
     else:
         out.append(T(("bytes  ", MUTED), ("by path: not available from this sidecar", MUTED)))
-    rtts = sorted((p.tailnet.rtt_ms, _label(p), p.tailnet.path) for p in online if p.tailnet.rtt_ms is not None)
+    # by round trip and then by name, and by nothing else: a path is None where none is in use
+    rtts = sorted(((p.tailnet.rtt_ms, _label(p), p.tailnet.path) for p in online if p.tailnet.rtt_ms is not None),
+                  key=lambda r: r[:2])
     relayed = [f"{name} {v:.0f} ms" for v, name, path in rtts if path in RELAYS]    # not one with no path in use
     home = (f"'{sc.home_derp}'" + (f" {sc.derp_ms:.0f} ms" if sc.derp_ms is not None else "")) if sc.home_derp else "not known"
     out.append(T(("relay  ", MUTED), ("home DERP ", MUTED), (home, INK2),
