@@ -192,17 +192,25 @@ async def test_enter_on_what_is_already_set_reads_the_grange_the_settings_name(i
 
 @drive
 async def test_in_the_demo_what_is_typed_is_saved_for_the_next_start(isolated):
+    """The demo reads no grange, and goes over to none: not when a field is left as it was, and
+    not when another address is typed. Its window is given the way to another grange as every
+    window is when the viewer starts (main.main), and does not take it."""
     source = DemoSource(start=165.0)
-    app = main.GrangeViz(source, live=False)             # the demo reads no grange, and goes over to none
+    app, made = window(source)
     async with app.run_test(size=(150, 46)) as pilot:
         await pilot.pause()
+        assert not app.reads
         await pilot.press("s")
         await pilot.pause()
         assert says(app) == ("The demo is showing, which reads no grange. What is set here is read when the viewer "
                              "next starts without it.")
+        await pilot.press("tab", "shift+tab", "enter")   # nothing typed
+        await pilot.pause()
+        assert not made and app.source is source
         await pilot.press(*"192.168.1.20", "enter")
         await pilot.pause()
-        assert saved(isolated)["grange_host"] == "192.168.1.20" and app.source is source
+        assert saved(isolated)["grange_host"] == "192.168.1.20"
+        assert not made and app.source is source, "the demo goes on"
         await pilot.press("escape")
         await pilot.pause()
         assert app.columns and app.snap.demo

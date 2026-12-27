@@ -356,14 +356,21 @@ class GrangeViz(App):
         import settings as settings_module
         from settingsscreen import SettingsScreen
         self.push_screen(SettingsScreen(settings_module.load(), lambda: self.snap, self.read_grange,
-                                        reads=self.connect is not None),
+                                        reads=self.reads),
                          callback=lambda _: self.redraw())
+
+    @property
+    def reads(self) -> bool:
+        """Whether this window can go over to another grange. One that was given no way to
+        another cannot, and nor can one that shows the demo, whatever it was given: the demo
+        reads no grange, and is not left for one because a setting was typed."""
+        return self.connect is not None and not self.snap.demo
 
     def read_grange(self, host: str, port: int) -> None:
         """Read the grange at this address and port from now on. The source that read the last
         one is stopped, and nothing it said is kept: another grange has another board, another
         list of granges and other groups, and the window starts over as it does when it opens."""
-        if self.connect is None or (not self.snap.demo and (host, port) == (self.snap.host, self.snap.port)):
+        if not self.reads or (host, port) == (self.snap.host, self.snap.port):
             return
         before, self.source = self.source, self.connect(host, port)
         if self.live:
