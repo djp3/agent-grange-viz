@@ -25,6 +25,7 @@ import json
 import re
 import threading
 import urllib.parse
+from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STALE_BODY = {"error": "image out of date", "summary": "the tag moved past this image",
@@ -165,6 +166,9 @@ class FakeGrange:
         self.pongs: dict = {}                # address -> the ping's answer, or the status it gets;
                                              # a device with nothing here answers in 7 ms, direct
         self.error = None                    # a status: every route answers it, with no body
+        self.clock = None                    # what gives the time of day by this grange's clock: every answer
+                                             # is stamped with it, to the second, as a grange's is. None: no
+                                             # answer is stamped
         self.requests: list = []             # (method, path with query)
         self._cond = threading.Condition()
         fake = self
@@ -177,7 +181,9 @@ class FakeGrange:
 
             def _send(self, code: int, body) -> None:
                 raw = b"" if body is None else json.dumps(body).encode()
-                self.send_response(code)
+                self.send_response_only(code)            # and no Date of the day the test is run on
+                if fake.clock is not None:
+                    self.send_header("Date", formatdate(fake.clock(), usegmt=True))
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Connection", "close")

@@ -463,7 +463,9 @@ computer has to be brought to you, and SSH does that and asks who you are:
 While that runs the grange is at `127.0.0.1`, port `17788`. Where a grange's port is
 published on an address of its computer instead, give that address, and publish it only to a
 network you trust. Whichever way it is reached, what the viewer calls yours is then that
-grange's, and the fixes it names are for the computer that grange runs on.
+grange's, and the fixes it names are for the computer that grange runs on. Its clock need
+not agree with yours: the time a statement has left is held against the grange's own clock,
+which each of its answers is stamped with.
 
 ## How it works
 
