@@ -172,6 +172,25 @@ def test_a_statement_signed_again_with_the_same_agents_is_no_news():
     assert watch.news(300.0) == []
 
 
+def test_why_a_lead_agent_went_can_be_said_after_it_was_told_to_have_gone():
+    """A board says that a statement is gone, and not why. Where the source learns why a moment
+    later, it says so of the going it told last, and of nothing else."""
+    watch = Watch()
+    watch.take(board(alice=["docs:busy"], bob=["ci:busy"], carol=["api:idle"]), now=0.0)
+    watch.take(board(carol=["api:idle"]), now=5.0, why={"alice": "its key was replaced", "bob": "its key was replaced"})
+    watch.explain("bob", "its key was removed")
+    assert [(c.lead, c.kind, c.note) for c in watch.news(6.0)] == [("alice", "off", "its key was replaced"),
+                                                                   ("bob", "off", "its key was removed")]
+    assert [c.age for c in watch.news(6.0)] == [1.0, 1.0], "when it went is when it went"
+    watch.explain("carol", "its key was removed")                  # it is on the board: nothing went
+    watch.explain("dave", "its key was removed")                   # nothing was ever told of it
+    watch.take(board(alice=["docs:busy"], carol=["api:busy"]), now=8.0)
+    watch.explain("alice", "its key was removed")                  # it has come back since: that going is past
+    assert [(c.lead, c.kind, c.note) for c in watch.news(9.0)] == [
+        ("alice", "off", "its key was replaced"), ("bob", "off", "its key was removed"),
+        ("alice", "on", ""), ("carol", "state", "")]
+
+
 def test_only_the_newest_changes_are_kept():
     watch = Watch(kept=3)
     watch.take(board(alice=["a:s0"]), now=0.0)

@@ -1,24 +1,34 @@
 openapi: 3.1.0
 info:
   title: agent-grange local API
-  version: 2.0.0
-  summary: The loopback API of a grange of agent-grange release 1.2.0, the four routes agent-grange-viz reads the mesh, one lead agent's gossip and the tailnet from among them.
+  version: 2.1.0
+  summary: The loopback API of a grange of agent-grange release 1.3.0, the four routes agent-grange-viz reads the mesh, one lead agent's gossip and the tailnet from among them.
   license:
     name: GPL-3.0-or-later
     identifier: GPL-3.0-or-later
   description: |
     One grange runs on each developer's machine, beside a Tailscale sidecar. This document
-    describes the API it serves on `127.0.0.1:${GRANGE_PORT}` in agent-grange release 1.2.0,
-    in which a lead agent signs what a board shows.
+    describes the API it serves on `127.0.0.1:${GRANGE_PORT}` in agent-grange release 1.3.0,
+    in which a lead agent signs what a board shows and a group's super user can remove a lead
+    agent's key.
 
     The contract is agent-grange's requirements (`docs/requirements.md`, as revised on
-    2026-12-23 for release 1.2.0). Where this document and they disagree, they are right and
-    this document is to be corrected.
+    2026-12-23 for release 1.2.0 and on 2026-12-26 for release 1.3.0). Where this document and
+    they disagree, they are right and this document is to be corrected.
+
+    What release 1.3.0 adds is the removal (R4.23): a key entry with `null` for `public_key`,
+    the `public_key_hash` of a lead agent in `/v1/mesh`, and `proto` 4. That part was written
+    here on 2026-12-26 from what the requirements' author said the answers would be, while
+    that revision of the requirements was still being written and before any of it was
+    built. It covers what the three `GET` routes that show lead agents answer; what `PUT
+    /v1/key` says of a removal put to it is in the requirements and not yet here.
 
     Every operation carries `x-status`. All nine have the same value today:
 
-    - **`agreed`**: in the requirements and being built. No released grange serves release
-      1.2.0 yet, so nothing here was read from a grange that runs it.
+    - **`agreed`**: in the requirements and being built. Release 1.2.0 is out, and its granges
+      answer as this document says apart from what release 1.3.0 adds: their `proto` is 3, a
+      lead agent in `/v1/mesh` has no `public_key_hash`, and no key entry is a removal. No
+      grange serves release 1.3.0 yet, so nothing here about a removal was read from one.
 
     ## What a grange holds
 
@@ -98,7 +108,7 @@ info:
       each of which has a fixed alphabet.
     - **The views change nothing of gossip.** No field crosses the tailnet because of the
       four views, `proto` is what it would be without them, and no timer of gossip runs
-      differently (R5.19). In release 1.2.0 `proto` is 3.
+      differently (R5.19). In release 1.3.0 `proto` is 4.
     - **Nothing unasked.** A grange whose four views are never called does nothing it would
       not do without them, apart from keeping a few counts in memory: it reads its sidecar no
       more often, and it sends no pings (R5.19).
@@ -590,6 +600,12 @@ paths:
         lists are empty. Either way the answer is 200, with the list of granges and the
         digest whole. `lead_agents` in `/v1/mesh` says which it is.
 
+        **A key that was removed (R4.23).** The entry this grange remembers for the lead agent
+        is then the removal, and `key_entries` holds it: a key entry with `null` for
+        `public_key`. `lead_agent_statements` is empty, since no statement is held under a
+        removal. The digest lists a removed lead agent like any other, as the removal's serial
+        and 0.
+
         Asking changes nothing. The answer is built from memory; nothing is merged, no counter
         and no cursor moves, no ledger counts it, and nothing is kept. It is not trimmed to
         the caps a message on the tailnet has (R5.17): it has at most one key entry and one
@@ -627,6 +643,8 @@ paths:
                   $ref: '#/components/examples/GossipNoStatement'
                 no-key-entry:
                   $ref: '#/components/examples/GossipNoKeyEntry'
+                removed:
+                  $ref: '#/components/examples/GossipKeyRemoved'
         '400':
           description: |
             `lead_agent` is missing, empty, or not a lead agent id; the refusal does not
@@ -1001,8 +1019,8 @@ components:
               $ref: '#/components/schemas/Serial'
               description: Which of this lead agent's entries this is, a later one having a higher number (R4.14).
             public_key:
-              type: string
-              description: 'The lead agent''s public key: `ml-dsa-44:` followed by the 1752 characters of base64 that the key''s 1312 bytes make, 1762 characters in all. The base64 uses the standard alphabet, with padding.'
+              type: [string, 'null']
+              description: 'Null in a removal (R4.23): the super user''s signed word that the lead agent has no key from this serial on; the field is there either way. Otherwise the lead agent''s public key: `ml-dsa-44:` followed by the 1752 characters of base64 that the key''s 1312 bytes make, 1762 characters in all. The base64 uses the standard alphabet, with padding.'
         sig:
           type: string
           description: 'The super user''s signature over the signed text (R4.10): the 3228 characters of base64 that its 2420 bytes make.'
@@ -1242,14 +1260,25 @@ components:
       description: |
         One lead agent of the group whose key entry this grange remembers (R4.14), with what
         it has of the lead agent's statements. Agents as a count only.
-      required: [lead_agent, key_serial, statement_serial, expires_at, agents]
+
+        The entry remembered may be a removal (R4.23). Such a lead agent is still listed,
+        because the removal is its newest entry: `public_key_hash` is null, `key_serial` is the
+        removal's, `statement_serial` is 0, and `expires_at` and `agents` are null. A lead
+        agent no entry is remembered for has no row at all. A removed one has a key again when
+        the super user signs it one with a higher serial, and its row then has a hash again.
+      required: [lead_agent, key_serial, public_key_hash, statement_serial, expires_at, agents]
       properties:
         lead_agent:
           $ref: '#/components/schemas/Id'
           description: The lead agent's id.
         key_serial:
           $ref: '#/components/schemas/Serial'
-          description: The serial of the key entry remembered.
+          description: The serial of the key entry remembered, which is the removal's when the key was removed.
+        public_key_hash:
+          type: [string, 'null']
+          pattern: '^sha256:[0-9a-f]{64}$'
+          x-rule: R4.23
+          description: '`sha256:` and the SHA-256 of the 1312 bytes of the key remembered, in 64 hexadecimal digits, written as `group_superuser_public_key_hash` is. Null when the entry remembered is a removal: the lead agent has no key.'
         statement_serial:
           type: integer
           minimum: 0
@@ -1496,7 +1525,7 @@ components:
           description: Its own address for topology (R6.19).
         proto:
           type: integer
-          description: 'The protocol version: 3 in release 1.2.0.'
+          description: 'The protocol version: 4 in release 1.3.0.'
         group:
           $ref: '#/components/schemas/Id'
           description: The group this answer is about (R5.19).
@@ -1571,7 +1600,7 @@ components:
         lead_agents:
           type: array
           x-rule: R5.20
-          description: One for each lead agent of this group whose key entry this grange remembers (R4.14), in order of id.
+          description: One for each lead agent of this group whose key entry this grange remembers (R4.14), in order of id. A lead agent whose key was removed is among them, with null for `public_key_hash` (R4.23).
           items:
             $ref: '#/components/schemas/MeshLeadAgent'
         gossip:
@@ -1673,7 +1702,7 @@ components:
       maxItems: 2
       prefixItems:
         - $ref: '#/components/schemas/Serial'
-          description: 'key_serial: that of the key entry the sender remembers'
+          description: 'key_serial: that of the key entry the sender remembers, which is the removal''s when the key was removed (R4.23)'
         - {type: integer, minimum: 0, maximum: 9007199254740991, description: 'statement_serial: that of the newest statement under that key that the sender has taken, whether or not it still holds it, and 0 when there is none (R4.19)'}
 
     GossipGroup:
@@ -1710,7 +1739,7 @@ components:
         lead_agent_digest:
           type: object
           x-rule: R5.40
-          description: This grange's whole digest, keyed by lead agent id, with one entry for each lead agent it remembers a key entry for.
+          description: This grange's whole digest, keyed by lead agent id, with one entry for each lead agent it remembers a key entry for, a removal included (R4.23).
           propertyNames:
             $ref: '#/components/schemas/Id'
           additionalProperties:
@@ -1718,7 +1747,7 @@ components:
         key_entries:
           type: array
           maxItems: 1
-          description: The key entry this grange remembers for the lead agent asked for, written whole, or nothing. On the tailnet a message may carry up to 200 (R5.17).
+          description: The key entry this grange remembers for the lead agent asked for, written whole, or nothing. It is the removal when that lead agent's key was removed (R4.23). On the tailnet a message may carry up to 200 (R5.17).
           items:
             $ref: '#/components/schemas/KeyEntry'
         lead_agent_statements:
@@ -1738,7 +1767,7 @@ components:
       properties:
         proto:
           type: integer
-          description: 'The protocol version this grange speaks: 3 in release 1.2.0.'
+          description: 'The protocol version this grange speaks: 4 in release 1.3.0.'
         group:
           $ref: '#/components/schemas/GossipGroup'
 
@@ -2145,11 +2174,11 @@ components:
       summary: djp3's grange asked for `alice-web`, whose key entry it remembers and whose statement it holds
       description: |
         The moment of `MeshTeam`: three granges in the list, frank's entry having expired,
-        and two lead agents in the digest. The key entry and the statement are those of
-        `KeyEntryAliceWeb` and `StatementTwoAgents`, their long strings cut short in the same
-        way.
+        and three lead agents in the digest, `dave-ci` as the removal of his key. The key
+        entry and the statement are those of `KeyEntryAliceWeb` and `StatementTwoAgents`,
+        their long strings cut short in the same way.
       value:
-        proto: 3
+        proto: 4
         group:
           name: default
           group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
@@ -2161,6 +2190,7 @@ components:
           lead_agent_digest:
             alice-web: [1, 12]
             bob-docs: [2, 40]
+            dave-ci: [3, 0]
           key_entries:
             - signed:
                 format_version: 1
@@ -2189,7 +2219,7 @@ components:
         key entry is made up for this example, and its long strings are cut short as in
         `KeyEntryAliceWeb`.
       value:
-        proto: 3
+        proto: 4
         group:
           name: default
           group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
@@ -2201,6 +2231,7 @@ components:
           lead_agent_digest:
             alice-web: [1, 12]
             bob-docs: [2, 40]
+            dave-ci: [3, 0]
           key_entries:
             - signed:
                 format_version: 1
@@ -2214,7 +2245,7 @@ components:
       summary: The same grange asked for `carol-api`, for which it remembers no key entry
       description: Both lists are empty, and the list of granges and the digest are whole all the same.
       value:
-        proto: 3
+        proto: 4
         group:
           name: default
           group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
@@ -2226,7 +2257,37 @@ components:
           lead_agent_digest:
             alice-web: [1, 12]
             bob-docs: [2, 40]
+            dave-ci: [3, 0]
           key_entries: []
+          lead_agent_statements: []
+    GossipKeyRemoved:
+      summary: The same grange asked for `dave-ci`, whose key the super user removed
+      description: |
+        The removal is the entry it remembers for him: a key entry with null for the key, and
+        no statement (R4.23). The digest lists him as the removal's serial and 0. The
+        signature is made up for this example and cut short as in `KeyEntryAliceWeb`.
+      value:
+        proto: 4
+        group:
+          name: default
+          group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
+          sending_grange: djp3
+          granges:
+            djp3: [1763323200123, 418, false]
+            alice: [1763322000047, 535, false]
+            bob: [1763327231433, 4, false]
+          lead_agent_digest:
+            alice-web: [1, 12]
+            bob-docs: [2, 40]
+            dave-ci: [3, 0]
+          key_entries:
+            - signed:
+                format_version: 1
+                group: default
+                lead_agent: dave-ci
+                key_serial: 3
+                public_key: null
+              sig: 'bWFkZS11cCBzaWduYXR1cmUgb24gYSByZW1vdmFs…'
           lead_agent_statements: []
     MeshTeam:
       summary: A team of five as djp3's grange sees it in the group `default`; alice is its successor, bob restarted half a minute ago, frank's lid is shut, and carol's grange does not carry the group
@@ -2238,14 +2299,15 @@ components:
         answered this grange's one repair to it with 409 and said so. So `carries` is false,
         the address is not marked failed, nothing more is sent to it, and no exchange has
         bound an id to it. Its own request, about a group this grange does not carry, is
-        under `refusals`. Of the two lead agents a key entry is remembered for, `alice-web`
-        has a statement held, and the last statement of `bob-docs` has expired.
+        under `refusals`. Of the three lead agents an entry is remembered for, `alice-web`
+        has a statement held, the last statement of `bob-docs` has expired, and the key of
+        `dave-ci` was removed: his entry is the removal, with null for `public_key_hash`.
         `TailnetTeam` is the same moment as the sidecar reports it, `BoardTeam` as the board
         shows it, and `GossipHeld` as gossip carries it.
       value:
         grange: djp3
         address: '100.64.0.5:7789'
-        proto: 3
+        proto: 4
         group: default
         groups: [default]
         group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
@@ -2266,8 +2328,9 @@ components:
           consecutive_unchanged_polls: 134
         local_api: {long_polls: 1, statements_put: 147, last_put_age_s: 7.2}
         lead_agents:
-          - {lead_agent: alice-web, key_serial: 1, statement_serial: 12, expires_at: 1798034700000, agents: 2}
-          - {lead_agent: bob-docs, key_serial: 2, statement_serial: 40, expires_at: null, agents: null}
+          - {lead_agent: alice-web, key_serial: 1, public_key_hash: 'sha256:9f2c1d7a40b85e63c1f0a2d94e7b3856d0c4a19f7e2b6c8d5a3f1e0b9c7d6a42', statement_serial: 12, expires_at: 1798034700000, agents: 2}
+          - {lead_agent: bob-docs, key_serial: 2, public_key_hash: 'sha256:5b0e7c3a19d4f6820c9a1e3b7d5f4c2a8e6b0d1f3a5c7e9b2d4f6a8c0e1b3d57', statement_serial: 40, expires_at: null, agents: null}
+          - {lead_agent: dave-ci, key_serial: 3, public_key_hash: null, statement_serial: 0, expires_at: null, agents: null}
         gossip:
           sent: {push: 189, repair: 1347, probe: 2}
           outstanding: 0
@@ -2368,7 +2431,7 @@ components:
       value:
         grange: djp3
         address: '100.64.0.5:7789'
-        proto: 3
+        proto: 4
         group: default
         groups: [default]
         group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'

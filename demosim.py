@@ -5,7 +5,7 @@ The demo's simulation: a made-up team, and the communication plane as ONE grange
 djp3) sees it. `python main.py --demo` runs the app on it (demo.py maps it onto model.Snapshot),
 so that every row can be seen without a team to watch.
 
-It is a simulation of agent-grange 1.2.0, which speaks `proto` 3. A grange says of itself only
+It is a simulation of agent-grange 1.3.0, which speaks `proto` 4. A grange says of itself only
 that it is there: its entry in the group's list of granges, [incarnation, counter, leaving]
 (4.2). Who the agents are is said by lead agents. A lead agent is a program on a teammate's Mac
 that holds a private key: it signs the list of its agents as a statement, with the time it
@@ -21,16 +21,17 @@ signed again with the same agents left to repair (R5.40), an entry that makes a 
 pushed on once (R6.12), one repair every 3 s (R6.13), the 10 s heartbeat carried only in the
 lists of granges (R6.2), failed marks cleared by discovery (R6.20), expiry at 60 s and the
 forget map (R6.4 to R6.6), a statement dropped when its time comes or when its lead agent's
-key is replaced (R4.20, R4.14), a grange that carries another group asked once and then left
-alone (R5.39), and the 409 / 403 / 503 refusals.
+key is replaced or removed (R4.20, R4.14, R4.23), a grange that carries another group asked
+once and then left alone (R5.39), and the 409 / 403 / 503 refusals.
 
 What the demo may pass on is what the local grange and its sidecar could tell a viewer:
 
   sim.me                  this grange's own entry and counters           (GET /health, GET /v1/mesh)
   sim.entries             the other granges' entries as it holds them    (GET /v1/mesh, a peer's `entry`)
   sim.forget              the granges it took off its list, and why      (GET /v1/mesh, `forgotten`)
-  sim.leads               each lead agent it remembers a key for, and the
-                          statement it holds of it                       (GET /v1/mesh, GET /v1/agents)
+  sim.leads               each lead agent it remembers a key for, or the
+                          removal of its key, and the statement it
+                          holds of it                                    (GET /v1/mesh, GET /v1/agents)
   sim.links               every discovered address: binding, hint, mark,
                           role, gossip counters, the sidecar's view       (GET /v1/mesh, GET /v1/tailnet)
   sim.events              every exchange and state change, newest last   (an app works these out itself)
@@ -50,6 +51,10 @@ key entry is put to this grange and pushed from here.
 
 The scenario loops every LOOP seconds (times are seconds into the loop):
 
+   10  from the second loop on: carol left the team at 235, and the super user removes the key
+       of her lead agent carol-docs. The removal is a key entry with the next serial and no
+       key, put to this grange and pushed; every grange drops the statement the old key
+       signed and remembers the removal, so that the old key is never taken again (R4.23)
    20  a lead agent on this Mac puts a changed statement to djp3's grange: pushed to the 5
        neighbours, the reach curve fills
    35  frank closes his lid: pushes to him time out, he is marked, re-enters at each
@@ -78,8 +83,8 @@ The scenario loops every LOOP seconds (times are seconds into the loop):
        the grange; make up at 211 recreates both containers (new incarnation, cursor from 1,
        the board refilled by its first repairs)
 
-From the second loop on carol's lead agent has its key already, and each loop gives alice-web
-the next key serial.
+Each loop gives alice-web the next key serial, and carol-docs the next two: a removal, then
+the key it comes back with.
 
 The code began as the design mock-ups' simulation of release 1.1.0, where a grange had a
 record that held its farm's agents. Who the agents are is made up from a generator of their
@@ -97,7 +102,7 @@ from typing import Callable, Optional
 # ---- the grange's constants (config.py defaults) -------------------------------------------
 ME = "djp3"
 GROUP = "default"                # the group this Mac's grange carries, and the only one it does (R5.39)
-PROTO = 3                        # the protocol version agent-grange 1.2.0 speaks
+PROTO = 4                        # the protocol version agent-grange 1.3.0 speaks
 GOSSIP_PORT = 7789
 FANOUT, HEARTBEAT, REPAIR_S, DISCOVERY_S = 5, 10.0, 3.0, 30.0
 EXPIRE_S, FORGET_S, CONNECT_TIMEOUT = 60.0, 600.0, 1.0
@@ -236,6 +241,7 @@ class Key:
     """A key entry (4.4), without the key and the super user's signature over it."""
     lead: str
     serial: int
+    removed: bool = False        # it is a removal: an entry with no key at all (R4.23)
 
 
 @dataclass(frozen=True)
@@ -246,6 +252,7 @@ class Stmt:
     serial: int                  # 0 is no statement at all: only the key is known, and nothing is signed with it yet
     expires: float               # on the simulation's clock, which is every Mac's clock on the wall (R4.20, R4.21)
     agents: tuple = ()           # ((account, name, state), ...), in the order they were signed
+    removed: bool = False        # with serial 0: what is known is that the key was removed (R4.23)
 
     @property
     def version(self) -> tuple:
@@ -287,6 +294,7 @@ class Known:
     statement_serial: int = 0    # of the newest statement taken under that key; 0: none yet
     held: Optional[Stmt] = None  # the statement on the board; None: none is held
     taken_at: float = 0.0        # when that statement was taken here
+    removed: bool = False        # that entry is a removal: the lead agent has no key (R4.23)
 
 
 @dataclass
@@ -426,6 +434,7 @@ class Sim:
         self._held = {gid: {} for gid in self.team if gid != ME}     # the truth of what every other grange
                                                                      # holds: lead agent id -> Stmt
         self._keys: dict = {}            # lead agent id -> the serial of the last key the super user signed for it
+        self._no_key: set = set()        # the lead agents for which that last entry is a removal
         self._told: set = set()          # granges of another group that have been told this one's groups
         self.listeners: list = []
 
@@ -509,6 +518,7 @@ class Sim:
         self.every(self.me.incarnation % 10 / 1.0, HEARTBEAT, self._my_heartbeat)
         mine, other = lead_id(ME, "web"), lead_id(ME, "infra")
         rekeyed, quiet = lead_id("alice", "web"), lead_id("kenji", "billing")
+        left = lead_id("carol", "docs")
         for base in range(0, 40):
             o = base * LOOP
             for t, fn, args in [
@@ -517,7 +527,7 @@ class Sim:
                 (50, self._path, ("tobias", True)), (140, self._path, ("tobias", False)),
                 (60, self._judy, (True,)), (225, self._judy, (False,)),
                 (68, self._key, (rekeyed,)), (74, self._rekeyed, (rekeyed,)),
-                (80, self._carol, (True,)), (235, self._carol, (False,)),
+                (80, self._carol, (True,)), (235, self._carol, (False,)), (10, self._remove, (left,)),
                 (110, self._lead_stops, (quiet, True)), (190, self._lead_stops, (quiet, False)),
                 (125, self._restart_leave, ("bob",)), (131, self._restart_back, ("bob",)),
                 (150, self._untagged, ()), (160, self._stale, ("mira", True)), (162, self._change, (other, True)),
@@ -843,7 +853,7 @@ class Sim:
         for lid, st in sorted(self._held[peer].items()):
             mine = digest.get(lid)
             if mine is None or st.key_serial > mine[0]:
-                keys.append(Key(lid, st.key_serial))
+                keys.append(Key(lid, st.key_serial, st.removed))
             if st.serial and st.expires > self.now and (mine is None or st.version > mine):
                 statements.append(st)
         return keys + statements
@@ -854,7 +864,7 @@ class Sim:
         for lid, k in sorted(self.leads.items()):
             t = theirs.get(lid)
             if t is None or k.key_serial > t.key_serial:
-                keys.append(Key(lid, k.key_serial))
+                keys.append(Key(lid, k.key_serial, k.removed))
             if k.held is not None and (t is None or k.held.version > t.version):
                 statements.append(k.held)
         return keys + statements
@@ -947,22 +957,24 @@ class Sim:
             return "live"
         return "dup"
 
-    def _take_key(self, lid: str, serial: int, source: Optional[str]) -> bool:
+    def _take_key(self, lid: str, serial: int, source: Optional[str], removed: bool = False) -> bool:
         """A key entry, put to this grange or come by gossip (R4.14): taken when it is the
         first for its lead agent or has a higher serial. A higher serial drops the statement
         the older key signed, so the lead agent is off the board until it signs with the new
-        one. True when it was taken, and so is to be pushed on (R6.23)."""
+        one. A removal is taken in the same way and is remembered as the newest entry, with
+        no key for anything to be signed with (R4.23). True when it was taken, and so is to
+        be pushed on (R6.23)."""
         k = self.leads.get(lid)
         if k is not None and serial <= k.key_serial:
             return False
         dropped = k is not None and k.held is not None
         if k is None:
-            self.leads[lid] = Known(lid, serial)
+            self.leads[lid] = Known(lid, serial, removed=removed)
         else:
-            k.key_serial, k.statement_serial, k.held = serial, 0, None
+            k.key_serial, k.statement_serial, k.held, k.removed = serial, 0, None, removed
         if dropped:
             self.me.cursor += 1
-        self.log(Ev(self.now, "key", lid, note=f"key serial {serial}, " + (
+        self.log(Ev(self.now, "key", lid, note=("removal, " if removed else "") + f"key serial {serial}, " + (
             "put to this grange" if source is None else f"via {source}") + (
             ": the statement the older key signed is dropped" if dropped else "")))
         return True
@@ -1006,7 +1018,7 @@ class Sim:
                 how = self._accept(x.gid, source)
                 new = how in ADMITTED
             elif isinstance(x, Key):
-                new = self._take_key(x.lead, x.serial, source)
+                new = self._take_key(x.lead, x.serial, source, x.removed)
                 how = "key" if new else "late"
             else:
                 how = self._take(x)
@@ -1026,7 +1038,7 @@ class Sim:
         for x in things:
             if isinstance(x, Key):
                 if x.lead not in held or x.serial > held[x.lead].key_serial:
-                    held[x.lead] = Stmt(x.lead, x.serial, 0, 0.0)
+                    held[x.lead] = Stmt(x.lead, x.serial, 0, 0.0, removed=x.removed)
             elif isinstance(x, Stmt):
                 if x.lead not in held or x.version > held[x.lead].version:
                     held[x.lead] = x
@@ -1172,17 +1184,26 @@ class Sim:
         self._pass_on([stmt], None, "a change put here")
         self._spread(ME, stmt)
 
-    def _key(self, lid: str) -> None:
+    def _key(self, lid: str, removed: bool = False) -> None:
         """The group's super user signs a key for a lead agent, its first or one in place of the
         last, and puts the entry to this grange (PUT /v1/key). It is pushed at once (R6.23). A
-        higher serial drops, on every grange, the statement the older key signed (R4.14)."""
+        higher serial drops, on every grange, the statement the older key signed (R4.14). With
+        `removed` the entry is a removal: it has the next serial and no key (R4.23)."""
         if self.down:
             return
         self._keys[lid] = self._keys.get(lid, 0) + 1
-        key = Key(lid, self._keys[lid])
-        self._take_key(lid, key.serial, None)
-        self._pass_on([key], None, "a key entry put here")
+        (self._no_key.add if removed else self._no_key.discard)(lid)
+        key = Key(lid, self._keys[lid], removed)
+        self._take_key(lid, key.serial, None, removed)
+        self._pass_on([key], None, "a removal put here" if removed else "a key entry put here")
         self._spread(ME, key)
+
+    def _remove(self, lid: str) -> None:
+        """The group's super user removes a lead agent's key (R4.23). Every grange drops the
+        statement that key signed and remembers the removal, so the lead agent is on no board
+        and no older key of its is taken again. Nothing happens where it has no key to remove."""
+        if lid in self._keys and lid not in self._no_key:
+            self._key(lid, removed=True)
 
     def _rekeyed(self, lid: str) -> None:
         """A lead agent is given the private key of its newest entry and signs with it: the
@@ -1301,9 +1322,9 @@ class Sim:
             self._back("carol", 0.6)
             for la in self._on("carol"):
                 la.running, la.roster = True, self._sessions(la)
-                if la.lid not in self._keys:     # her first day: the super user signs a key for her lead agent
-                    self._key(la.lid)
-                self.at(self.now + 1.5, self._sign, la.lid)
+                if la.lid not in self._keys or la.lid in self._no_key:
+                    self._key(la.lid)            # her first day, or her first since its key was removed: the
+                self.at(self.now + 1.5, self._rekeyed, la.lid)       # super user signs a key for her lead agent
         else:
             for la in self._on("carol"):         # a lead agent that is stopping signs an empty list, and shows
                 la.roster = []                   # with no agents until that expires (R4.20)
@@ -1483,9 +1504,11 @@ class Sim:
         return [e for e in self.events if e.t >= self.now - seconds and (kinds is None or e.kind in kinds)]
 
     def next_scenario(self) -> float:
-        """Seconds until the next scripted moment, for an `e` key that jumps to it."""
-        marks = (20, 35, 50, 60, 68, 74, 80, 88, 108, 110, 112, 125, 131, 132, 140, 150, 160, 162, 170, 185, 190,
-                 196, 210, 211, 225, 230, 235)
+        """Seconds until the next scripted moment, for an `e` key that jumps to it. The one at 10
+        is of every loop but the first, where carol-docs has no key to remove yet."""
+        marks = (10, 20, 35, 50, 60, 68, 74, 80, 88, 108, 110, 112, 125, 131, 132, 140, 150, 160, 162, 170, 185,
+                 190, 196, 210, 211, 225, 230, 235)
         pos = self.now % LOOP
-        nxt = next((m for m in marks if m > pos + 0.5), marks[0] + LOOP)
+        ahead = [m for m in marks if m > pos + 0.5 and (m != 10 or self.now >= LOOP)]
+        nxt = ahead[0] if ahead else marks[0] + LOOP     # into the next loop, which is not the first
         return nxt - pos - 0.5

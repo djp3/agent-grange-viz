@@ -5,11 +5,15 @@ What the viewer draws: one Snapshot of the communication plane, as this Mac's gr
 and its Tailscale sidecar, which the grange relays. Sources build Snapshots (live.py from the
 grange's local API, demo.py from a simulation); the views read Snapshots and nothing else.
 
-It is the picture of a grange of agent-grange 1.2.0, which speaks `proto` 3. A grange says of
+It is the picture of a grange of agent-grange 1.3.0, which speaks `proto` 4. A grange says of
 itself only that it is there: when it started, and how many heartbeats on it is. Who the
 agents are is said by lead agents: each signs the list of its agents as a statement, with the
 time it expires, and puts it to any grange of its group. A grange may carry several groups,
 each a mesh of its own, and a Snapshot is of one of them.
+
+A group's super user can remove a lead agent's key (R4.23). A grange remembers the removal as
+that lead agent's newest key entry, so that no older key is taken again, and holds no
+statement of it. Such a lead agent is nobody the viewer shows: no Snapshot lists it.
 
 Two rules hold everywhere:
 
@@ -39,7 +43,8 @@ from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
 # The grange's defaults (agent-grange content/grange/config.py); the views measure against them.
-PROTO = 3                        # the protocol version this viewer reads: agent-grange 1.2.0
+PROTO = 4                        # the protocol version this viewer reads,
+RELEASE = "1.3.0"                # and the release of agent-grange that speaks it
 EXPIRE_S = 60.0                  # R6.4: a grange not heard from for this long is taken off the group's list
 FORGET_S = 600.0                 # R6.6: how long a grange taken off the list is remembered
 REKEY_S = 120.0                  # WireGuard re-keys a session this old when it next sends
@@ -206,7 +211,8 @@ class Agent:
 class Lead:
     """One lead agent of the group shown, as the local grange knows it: the key it remembers
     for it (GET /v1/mesh, `lead_agents`), and the statement it holds of it, with its agents by
-    name (GET /v1/agents). A lead agent with a key and no statement is on no board (R5.33)."""
+    name (GET /v1/agents). A lead agent with a key and no statement is on no board (R5.33).
+    One whose key was removed is not a Lead at all: no source hands one on (R4.23)."""
     name: str                            # the lead agent id
     key_serial: Optional[int] = None     # of the key entry remembered for it; None: not known
     statement_serial: Optional[int] = None    # of the newest statement taken under that key; 0: none yet
@@ -250,6 +256,8 @@ class Raw:
     text: str = ""                       # the message as JSON, written out to be read and safe to draw
     age: Optional[float] = None          # how long ago it was answered
     note: str = ""
+    left_out: int = 0                    # how many lead agents whose key was removed are not in its digest
+                                         # as written out here: the grange lists them, and the viewer shows none
 
 
 @dataclass
@@ -261,7 +269,7 @@ class Snapshot:
     strangers: list = field(default_factory=list)    # [Event]: refusals of sources that are no peer
     leads: list = field(default_factory=list)        # [Lead], by id: every lead agent of the group
                                                      # shown that this grange remembers a key for or
-                                                     # holds a statement of
+                                                     # holds a statement of. None whose key was removed
     news: list = field(default_factory=list)         # [Change], oldest first, of that group
     watched: Optional[float] = None                  # how long answers have been compared; None: not yet
     raw: Optional[Raw] = None            # the gossip message for the lead agent the source was told to watch

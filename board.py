@@ -24,9 +24,9 @@ What counts as a change:
   off       a lead agent went off the board, and its agents with it
 
 A lead agent is on the board while this grange holds a statement of it. It goes off when the
-statement expires with no newer one, or when its key is replaced (R4.14, R4.20), and it comes
-back when it signs again. A statement that lists nobody is still a statement: that lead agent
-is on the board, with no agents.
+statement expires with no newer one, or when its key is replaced or removed (R4.14, R4.20,
+R4.23), and it comes back when it signs again. A statement that lists nobody is still a
+statement: that lead agent is on the board, with no agents.
 
 A change is news only where the viewer knew what was there before:
 
@@ -49,6 +49,7 @@ its history, because there is none to ask for.
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import replace
 from typing import Iterable, Optional
 
 from model import Change
@@ -97,6 +98,17 @@ class Watch:
             elif known:
                 self._add(now, lead, "on", agents=len(agents), note=why.get(lead, ""))
             self._said[lead] = agents                                 # else: the first it is known to say
+
+    def explain(self, lead: str, note: str) -> None:
+        """Why the lead agent went off the board, where the source learned it only after it had
+        told that it went: a board says that a statement is gone, and not why. Nothing changes
+        unless the newest thing told of it is that it went."""
+        for i in range(len(self._changes) - 1, -1, -1):
+            at, change = self._changes[i]
+            if change.lead == lead:
+                if change.kind == "off":
+                    self._changes[i] = (at, replace(change, note=note))
+                return
 
     def _compare(self, now: float, lead: str, before: tuple, after: tuple) -> None:
         """One lead agent's statement against its last one."""

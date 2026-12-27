@@ -23,7 +23,7 @@ One window, read top to bottom:
 - The raw gossip pane (raw.py), which enter opens beside the diagnosis: what your grange holds
   of the lead agent picked, as the gossip message it would send, in JSON.
 
-It reads the grange's local port and nothing else, as a grange of agent-grange 1.2.0 serves
+It reads the grange's local port and nothing else, as a grange of agent-grange 1.3.0 serves
 it: GET /health, /v1/agents and /version, GET /v1/mesh and GET /v1/tailnet, and GET
 /v1/mesh/gossip while the raw gossip pane is open. The sidecar is known through the grange
 alone; nothing is asked of Docker. It never writes: its one POST asks the grange for a ping.

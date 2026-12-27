@@ -1,13 +1,14 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The demo source: the simulation's scripted moments as model.Snapshots of a grange of
-agent-grange 1.2.0, its controls, and that it passes on only what a grange and its sidecar
+agent-grange 1.3.0, its controls, and that it passes on only what a grange and its sidecar
 could know."""
 from __future__ import annotations
 
 import base64
 import dataclasses
 import json
+import pathlib
 import re
 import time
 
@@ -62,7 +63,7 @@ def test_a_snapshot_says_it_is_a_demo_with_everything_filled():
     assert snap.loop == "1m40 into the loop"
     me = snap.me
     assert (me.gid, me.address) == ("djp3", "100.64.0.5:7789")
-    assert (me.group, me.groups, me.proto) == ("default", ("default",), 3) and PROTO == 3
+    assert (me.group, me.groups, me.proto) == ("default", ("default",), 4) and PROTO == 4
     assert me.incarnation == ORIGINAL_INCARNATION and me.cursor > 1
     # its entry: a heartbeat every ten seconds since the incarnation, which is the clock on the wall at its start
     assert me.counter == pytest.approx((demosim.EPOCH_MS + 100_000 - me.incarnation) / 10_000, abs=1.5)
@@ -130,7 +131,8 @@ def test_the_board_names_as_many_agents_as_each_statement_lists():
         snap = source.snapshot()
         held = {lid: known.held for lid, known in source.sim.leads.items() if known.held is not None}
         assert {known.name: known.count for known in snap.leads if known.held} == {lid: len(s.agents) for lid, s in held.items()}
-        assert [known.name for known in snap.leads] == sorted(source.sim.leads)
+        assert [known.name for known in snap.leads] == sorted(
+            lid for lid, known in source.sim.leads.items() if not known.removed)
         for known in snap.leads:
             if not known.held:
                 continue
@@ -247,7 +249,7 @@ def test_a_lead_agents_key_is_replaced_and_it_is_off_the_board_until_it_signs_wi
     assert lead(at(240 + 76), "alice-web").key_serial == 3, "and each loop gives it the next serial"
 
 
-def test_carols_lead_agent_is_given_a_key_then_signs_and_signs_an_empty_list_when_she_stops():
+def test_carols_lead_agent_is_given_a_key_signs_stops_and_has_its_key_removed():
     assert lead(at(79), "carol-docs") is None, "no key is remembered for it before she joins"
     keyed = lead(at(80.5), "carol-docs")
     assert (keyed.key_serial, keyed.statement_serial) == (1, 0) and not keyed.held, "a key and no statement: on no board"
@@ -261,10 +263,51 @@ def test_carols_lead_agent_is_given_a_key_then_signs_and_signs_an_empty_list_whe
     assert carol.held and carol.count == 0 and carol.agents == [], "a statement that lists nobody is still a statement"
     assert peer(stopping, "carol").report is None, "her grange left the list at once"
     assert had > 0 and [c.kind for c in stopping.news if c.lead == "carol-docs" and c.age < 5.5] == ["ended"] * had
-    over = at(297)                                                  # and that one runs out a minute on
-    assert not lead(over, "carol-docs").held and told(over, "carol-docs")[-1] == ("off", 0, "its statement expired")
+    assert lead(at(249), "carol-docs").held, "that one stands for a minute"
+    source = DemoSource(start=251)                                  # the super user removes its key at 250
+    gone = source.snapshot()
+    assert lead(gone, "carol-docs") is None, "a lead agent whose key was removed is nobody the window shows"
+    assert told(gone, "carol-docs")[-1] == ("off", 0, "its key was removed")
+    known = source.sim.leads["carol-docs"]
+    assert (known.removed, known.key_serial, known.statement_serial, known.held) == (True, 2, 0, None), \
+        "the grange remembers the removal as its newest entry"
+    assert lead(at(240 + 79), "carol-docs") is None, "and it stays away until it is given a key again"
     again = lead(at(240 + 90), "carol-docs")
-    assert again.held and again.key_serial == 1, "the next day it has its key already"
+    assert again.held and (again.key_serial, again.count) == (3, 2), "the next day: a key with the next serial"
+    assert told(at(240 + 90), "carol-docs")[-2:] == [("off", 0, "its key was removed"), ("on", 2, "")]
+
+
+def test_a_lead_agent_whose_key_was_removed_is_counted_and_listed_nowhere():
+    source = DemoSource(start=255)
+    snap = source.snapshot()
+    assert source.sim.leads["carol-docs"].removed
+    assert "carol-docs" not in [known.name for known in snap.leads]
+    for known in snap.leads:                                        # the message of every lead agent that is shown
+        source.watch(known.name)
+        raw = source.snapshot().raw
+        group = json.loads(raw.text)["group"]
+        assert "carol-docs" not in group["lead_agent_digest"] and "carol-docs" not in raw.text
+        assert raw.left_out == 1, "and the pane is told that one entry of the digest is not shown"
+        assert sorted(group["lead_agent_digest"]) == [k.name for k in snap.leads]
+    before = DemoSource(start=165)                                  # the first loop: nobody's key is removed yet
+    before.watch("alice-web")
+    assert before.snapshot().raw.left_out == 0
+
+
+def test_a_removal_is_a_key_entry_with_no_key_in_the_message_the_grange_would_send():
+    """What a grange answers for a lead agent whose key was removed (R4.23): its digest lists it
+    with the removal's serial, its key entry has null for the key, and it holds no statement. The
+    demo never shows that message, since nobody can pick such a lead agent."""
+    source = DemoSource(start=255)
+    source.snapshot()
+    group = demo.message(source.sim, "carol-docs")["group"]
+    assert group["lead_agent_digest"]["carol-docs"] == [2, 0]
+    (entry,) = group["key_entries"]
+    assert entry["signed"] == {"format_version": 1, "group": "default", "lead_agent": "carol-docs", "key_serial": 2,
+                               "public_key": None}
+    assert group["lead_agent_statements"] == []
+    source.watch("carol-docs")
+    assert source.snapshot().raw is not None, "the source answers whoever it is told to watch"
 
 
 def test_franks_lead_agent_goes_off_the_board_by_its_statements_time_and_his_grange_off_the_list_by_its_own():
@@ -442,13 +485,13 @@ def made_up(text: str, bytes_: int) -> bool:
         and "demodemodemo" in text
 
 
-def test_the_gossip_message_of_the_lead_agent_watched_is_one_of_protocol_3():
+def test_the_gossip_message_of_the_lead_agent_watched_is_one_of_protocol_4():
     source = DemoSource(start=165)
     source.watch("alice-web")
     snap = source.snapshot()
     assert (snap.raw.lead, snap.raw.state, snap.raw.age, snap.raw.note) == ("alice-web", "ok", 0.0, "")
     body = json.loads(snap.raw.text)
-    assert list(body) == ["proto", "group"] and body["proto"] == 3
+    assert list(body) == ["proto", "group"] and body["proto"] == 4
     group = body["group"]
     assert list(group) == GROUP_KEYS
     assert (group["name"], group["sending_grange"]) == ("default", "djp3")
@@ -526,7 +569,7 @@ def test_a_sweep_of_two_loops_holds_together():
         assert not any(e.peer in names for e in snap.strangers)
         assert snap.sidecar.state in SIDECAR_STATES
         assert snap.reachable == (snap.unreachable_for is None)
-        assert (snap.me.group, snap.me.groups, snap.me.proto) == ("default", ("default",), 3)
+        assert (snap.me.group, snap.me.groups, snap.me.proto) == ("default", ("default",), 4)
         assert set(snap.me.rejected) == REJECTED
         for p in snap.peers:
             assert p.tailnet is not None and p.gossip is not None and p.gossip.role in ROLES
@@ -705,8 +748,36 @@ def test_next_moment_stops_before_each_moment_of_the_loop_and_goes_on_into_the_n
         source.next_moment()
         stops.append(source.sim.now + 0.5)
         source.advance(0.5)
-    assert stops[:6] == [20, 35, 50, 60, 68, 74] and stops[-3:] == [235, 240 + 20, 240 + 35]
+    assert stops[:6] == [20, 35, 50, 60, 68, 74] and stops[-3:] == [235, 240 + 10, 240 + 20]
     assert {110, 162, 170, 190} <= set(stops) and 200 not in stops
+    assert 10 not in stops, "nothing happens at 10 in the first loop: carol-docs has no key to remove yet"
+
+
+def test_next_moment_stops_before_a_key_is_removed():
+    source = DemoSource(start=236)                    # carol left at 235
+    source.next_moment()
+    assert source.sim.now == 240 + 9.5 and lead(source.snapshot(), "carol-docs").held, "half a second before it"
+    source.advance(1.0)
+    gone = source.snapshot()
+    assert lead(gone, "carol-docs") is None and told(gone, "carol-docs")[-1] == ("off", 0, "its key was removed")
+
+
+def test_the_readme_counts_the_demos_team_as_the_demo_has_it():
+    """Under the picture, and where it tells of the demo: your grange is one of them."""
+    readme = " ".join((pathlib.Path(__file__).parent.parent / "README.md").read_text().split())
+    words = dict(zip(range(10, 21), "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
+                                    "nineteen twenty".split()))
+    sim = DemoSource(start=0).sim
+    granges, leads = words[len(sim.team)], words[len(sim.team_leads)]
+    assert re.findall(r"a made-up team of (\w+) granges", readme) == [granges, granges]
+    assert f"a made-up team of {granges} granges and {leads} lead agents" in readme
+
+
+def test_the_readme_tells_of_the_key_the_demo_removes():
+    readme = " ".join((pathlib.Path(__file__).parent.parent / "README.md").read_text().split())
+    told = readme[readme.index("**The demo** fills every row."):readme.index("## What it reads")]
+    assert "a lead agent's key is replaced" in told and "the key of her lead agent is removed" in told
+    assert "Every loop after the first" in told, "as the loop has it: carol-docs has no key to remove in the first"
 
 
 def test_a_snapshot_is_cheap_enough_for_four_a_second():

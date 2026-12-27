@@ -4,7 +4,7 @@
 A stand-in for the one thing the live source talks to, so its tests need no network beyond
 loopback:
 
-  FakeGrange   a grange's local API on 127.0.0.1 at a port of its own, as agent-grange 1.2.0
+  FakeGrange   a grange's local API on 127.0.0.1 at a port of its own, as agent-grange 1.3.0
                serves it: /health, /version, /v1/agents with the cursor and the long-poll
                (R5.7), the 503 "image out of date" body on every route, and the four routes
                of section 5.5: /v1/mesh and /v1/mesh/gossip, each about one group, /v1/tailnet
@@ -49,11 +49,22 @@ def lead(name: str, agents=1, *, key_serial: int = 1, statement_serial: int = 1,
                        for agent, state in listed]}
 
 
-def known(name: str, key_serial: int = 1, statement_serial: int = 0, expires=None, agents=None) -> dict:
+KEY_HASH = "sha256:" + "9f2c" * 16       # of nobody's key: what a lead agent with a key has in /v1/mesh
+
+
+def known(name: str, key_serial: int = 1, statement_serial: int = 0, expires=None, agents=None,
+          public_key_hash=KEY_HASH) -> dict:
     """One lead agent as /v1/mesh lists it: the key remembered for it, and the statement held of
     it when there is one (`expires` in seconds since 1970, `agents` a count)."""
-    return {"lead_agent": name, "key_serial": key_serial, "statement_serial": statement_serial,
+    return {"lead_agent": name, "key_serial": key_serial, "public_key_hash": public_key_hash,
+            "statement_serial": statement_serial,
             "expires_at": None if expires is None else int(expires * 1000), "agents": agents}
+
+
+def removed(name: str, key_serial: int = 2) -> dict:
+    """A lead agent whose key was removed, as /v1/mesh lists it (R4.23): the removal's serial,
+    null where the hash of a key would be, and no statement."""
+    return known(name, key_serial, public_key_hash=None)
 
 
 def mesh_peer(address: str, gid=None, *, seen=None, counter: int = 7, incarnation: int = 1763322000047,
@@ -72,7 +83,7 @@ def mesh_peer(address: str, gid=None, *, seen=None, counter: int = 7, incarnatio
 
 def mesh(gid: str = "me", peers=(), lead_agents=(), *, group: str = "default", groups=None, **more) -> dict:
     """GET /v1/mesh: what a grange knows itself of one group (R5.20)."""
-    return {"grange": gid, "address": "100.64.0.5:7789", "proto": 3, "group": group,
+    return {"grange": gid, "address": "100.64.0.5:7789", "proto": 4, "group": group,
             "groups": list(groups or [group]), "group_superuser_public_key_hash": None,
             "incarnation": 1000, "counter": 418, "cursor": 1, "uptime_s": 4063.5,
             "local_api": {"long_polls": 1, "statements_put": 12, "last_put_age_s": 7.0},
@@ -127,7 +138,7 @@ def message(sender: str, name: str = "", agents=None, *, group: str = "default",
                                           "agents": [{"github_account": name.split("-")[0], "agent_name": agent,
                                                       "state": state} for agent, state in agents]},
                                "sig": "C" * 40})
-    return {"proto": 3, "group": {"name": group, "group_superuser_public_key_hash": None, "sending_grange": sender,
+    return {"proto": 4, "group": {"name": group, "group_superuser_public_key_hash": None, "sending_grange": sender,
                                   "granges": granges, "lead_agent_digest": digest, "key_entries": keys,
                                   "lead_agent_statements": statements}}
 

@@ -3,7 +3,7 @@
 """
 The demo source: `python main.py --demo` draws the whole Stack on made-up data, so every row
 can be seen without a team to watch. It plays demosim.py's simulation and maps what one grange
-of agent-grange 1.2.0 could tell a viewer onto model.Snapshot, as GET /v1/mesh, GET /v1/agents
+of agent-grange 1.3.0 could tell a viewer onto model.Snapshot, as GET /v1/mesh, GET /v1/agents
 and GET /v1/tailnet would.
 
 It passes on only what a real grange could know, of itself and of its sidecar: the Sim's links,
@@ -16,8 +16,11 @@ The news comes the way the live source gets it: whenever the board's cursor has 
 board (each lead agent this grange holds a statement of, with its agents) is compared with the
 one before (board.py). Why a lead agent went off the board is told as the live source tells
 it, by how long its statement had left: one that had run out expired, and one that had time
-left was dropped because its key was replaced. That happens as the simulation plays, so a demo
-started 100 s into the loop already has 100 s of news.
+left was dropped because its key was replaced, or removed. That happens as the simulation
+plays, so a demo started 100 s into the loop already has 100 s of news.
+
+A lead agent whose key was removed is passed on nowhere, as the live source has it: it is not
+among the lead agents, and it is taken out of the digest of the gossip message shown (R4.23).
 
     source = DemoSource()          # 100 s into the loop, so there is history to draw
     source.start()                 # from now on it moves with the wall clock
@@ -44,6 +47,7 @@ from typing import Callable, Optional
 from board import Watch
 from demosim import DISCOVERY_S, FORGET_S, LOOP, ME, PROTO, START, Ev, Link, Sim
 from fmt import json_text
+from grangeapi import without_removed
 from model import (DEFAULT_PORT, Agent, Event, Gone, Gossip, Lead, Me, Peer, Raw, Report, Sidecar, Snapshot,
                    Tailnet)
 
@@ -80,8 +84,10 @@ def message(sim: Sim, lead: str) -> dict:
     """The gossip message the simulation's grange would answer for one lead agent (GET
     /v1/mesh/gossip, R5.36): what it puts on every message of its group, its whole list of
     granges with its own entry first, its whole digest of lead agents, and that lead agent's
-    key entry and statement, each whole. One list or both are empty when it holds less. Made
-    up like the rest: the same numbers the Stack draws, and keys and signatures nobody made."""
+    key entry and statement, each whole. One list or both are empty when it holds less. A
+    removal is in the digest like any entry, and as a key entry it has null for the key
+    (R4.23). Made up like the rest: the same numbers the Stack draws, and keys and signatures
+    nobody made."""
     me = sim.me
     granges = {me.gid: [me.incarnation, me.counter, False]}
     for gid, entry in sorted(sim.entries.items()):
@@ -90,8 +96,9 @@ def message(sim: Sim, lead: str) -> dict:
     known = sim.leads.get(lead)
     if known is not None:
         serial, said = known.key_serial, known.held
+        key = None if known.removed else "ml-dsa-44:" + _made_up(f"made/up/key/{serial}/of/{lead}", KEY_CHARS, "AA==")
         keys.append({"signed": {"format_version": 1, "group": group, "lead_agent": lead, "key_serial": serial,
-                                "public_key": "ml-dsa-44:" + _made_up(f"made/up/key/{serial}/of/{lead}", KEY_CHARS, "AA==")},
+                                "public_key": key},
                      "sig": _made_up(f"made/up/signature/of/the/super/user/on/key/{serial}/of/{lead}",
                                      SIGNATURE_CHARS, "AAA=")})
         if said is not None:
@@ -207,9 +214,12 @@ class DemoSource:
         at = (me.incarnation, me.cursor)
         if at != self._looked:
             self._looked = at
-            # A statement leaves the board when it expires, or when a newer key for its lead
-            # agent is taken (R5.6). Which it was is told by the time it had left
-            why = {lid: "its statement expired" if until <= sim.now + EXPIRY_SLACK_S else "its key was replaced"
+            # A statement leaves the board when it expires, or when a newer key entry for its
+            # lead agent is taken (R5.6). Which it was is told by the time it had left, and a
+            # newer entry is another key or a removal (R4.23)
+            removed = {lid for lid, known in sim.leads.items() if known.removed}
+            why = {lid: ("its statement expired" if until <= sim.now + EXPIRY_SLACK_S else
+                         "its key was removed" if lid in removed else "its key was replaced")
                    for lid, until in self._until.items() if lid not in board}
             self._watch.take({lid: [Agent(name, state, account) for account, name, state in said.agents]
                               for lid, said in board.items()}, sim.now, quiet=sim.now < self._quiet_until, why=why)
@@ -246,7 +256,9 @@ class DemoSource:
             has_mesh=True, has_tailnet=True, demo=True, port=DEFAULT_PORT,
             loop=f"{_age(now % LOOP)} into the loop")
         if self._watched and not down and not snap.refusing:
-            snap.raw = Raw(self._watched, "ok", json_text(message(sim, self._watched)), 0.0)
+            said = message(sim, self._watched)
+            left_out = without_removed(said, {lid: k.key_serial for lid, k in sim.leads.items() if k.removed})
+            snap.raw = Raw(self._watched, "ok", json_text(said), 0.0, left_out=left_out)
         return snap
 
     def _me(self, at: float) -> Me:
@@ -275,9 +287,12 @@ class DemoSource:
         """Every lead agent this grange remembers a key for, by id: the key's serial, the serial
         of the newest statement taken under it, and of the statement it holds how long it has
         left, what that is measured against, and its agents. One with a key and no statement
-        is on no board (R5.33), and has none of the four."""
+        is on no board (R5.33), and has none of the four. One whose key was removed is not
+        among them (R4.23)."""
         leads = []
         for lid, known in sorted(self.sim.leads.items()):
+            if known.removed:
+                continue
             lead = Lead(name=lid, key_serial=known.key_serial, statement_serial=known.statement_serial)
             said = known.held
             if said is not None:
