@@ -557,7 +557,13 @@ class LiveSource:
         question stays open until one shows that entry, or CUT_SHORT_S have passed.
 
         Only the mesh of the group shown is read. What went in another group waits for that
-        group's own mesh, however long it is until that group is shown."""
+        group's own mesh, however long it is until that group is shown.
+
+        An answer that comes later than CUT_SHORT_S shows the newest entry of now, which may
+        have come after the one that took the key's place: a removal of a key that had itself
+        replaced the statement's. Then a removal is taken for what took the key's place only
+        where its serial is the next after that key's, since nothing came between the two. It
+        is the serial agent-grange's own tool gives a removal (R8.16)."""
         removed = removed_in(mesh)
         serial = {la.get("lead_agent"): la.get("key_serial") for la in mesh.get("lead_agents") or ()
                   if isinstance(la, dict)}
@@ -565,10 +571,12 @@ class LiveSource:
             if of != group:
                 continue                             # of another group, whose own mesh is to say
             newer = isinstance(serial.get(lead), int) and (not isinstance(was, int) or serial[lead] > was)
-            if not newer and now - at <= CUT_SHORT_S:
+            late = now - at > CUT_SHORT_S
+            if not newer and not late:
                 continue                             # the entry that took its place is not in this answer yet
+            took = newer and lead in removed and (not late or (isinstance(was, int) and serial[lead] == was + 1))
             watch = self._watches.get(group)
-            if newer and lead in removed and watch is not None:
+            if took and watch is not None:
                 watch.explain(lead, "its key was removed")
             del self._cut_short[(of, lead)]
 
