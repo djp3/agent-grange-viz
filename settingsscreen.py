@@ -108,6 +108,9 @@ class SettingsScreen(Screen):
         self.reading = reading
         self.read = read
         self.reads = reads
+        self._named = settings_module.named(quiet=True)    # the grange the environment named as the viewer
+                                                     # started, read once: the line under the fields is
+                                                     # drawn every second, and it does not change
         self._note: Optional[Text] = None            # why what was typed was not saved, until more is typed
         self._leaving = False                        # esc was pressed: what a field holds is left as it is
         self._each_second = None                           # what draws the line under the fields again, each second
@@ -138,7 +141,7 @@ class SettingsScreen(Screen):
         """The line under the fields: why what was typed was not saved, else how the reading
         goes, and under that whether the environment named a grange as the viewer started."""
         out = self._note or reading(self.reading(), self.reads)
-        host, port = settings_module.named()
+        host, port = self._named
         if host or port:
             named = address.written(host, port) if host and port else host or f":{port}"
             out = Text("\n").join([out, Text(f"{settings_module.GRANGE_ENV} names {named}: a viewer starts with "

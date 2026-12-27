@@ -191,6 +191,26 @@ async def test_enter_on_what_is_already_set_reads_the_grange_the_settings_name(i
 
 
 @drive
+async def test_a_variable_that_names_no_grange_is_not_told_to_the_log_again_and_again(isolated, monkeypatch, caplog):
+    """The log has it once, from the start. The line under the fields is drawn every second
+    and at every key, and each time it said so again: hours of it, in a log that keeps the
+    last few megabytes, are all the log then holds."""
+    monkeypatch.setenv(settings.GRANGE_ENV, "not a grange")
+    app, made = window()
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        with caplog.at_level("WARNING"):
+            await pilot.press("s")
+            await pilot.pause(1.1)                       # drawn again by its clock,
+            await pilot.press("x", "backspace")          # and at a key
+            await pilot.pause()
+        assert says(app) == "● Reading 127.0.0.1:7788: the grange djp3 answers.", "and it names none to speak of"
+        assert [r.getMessage() for r in caplog.records] == []
+        assert settings.named() == (None, None)
+        assert len(caplog.records) == 1, "the log is told as the viewer starts, which reads it this way"
+
+
+@drive
 async def test_a_field_left_as_it_was_changes_nothing(isolated, monkeypatch):
     """A viewer started on a grange named in the environment stays on it while the settings
     are only looked through: Tab from a field to the other, with nothing typed, is no word to
