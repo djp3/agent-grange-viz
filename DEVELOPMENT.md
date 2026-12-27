@@ -4,8 +4,9 @@ The viewer is a Python [Textual](https://textual.textualize.io) program. The Mac
 are thin native shells around it: a window with a terminal in it that runs a PyInstaller build of
 the Python code. On the Mac that is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), with
 [Sparkle](https://sparkle-project.org) for updates; on Linux GTK 4 and VTE. Everything the viewer
-does happens in Python, so day-to-day development touches neither. Beyond Textual it uses only
-Python's standard library.
+does happens in Python, so day-to-day development touches neither. Beyond Textual, which draws,
+and the [cryptography](https://cryptography.io) library, which opens the key the viewer signs
+with and signs with it (`signkey.py`), it uses only Python's standard library.
 
 ## Layout
 
@@ -73,7 +74,8 @@ What differs between the Mac and Linux is behind `desktop.py`, and no other modu
 - what to call the computer on screen: "this Mac";
 - where a secret is kept, and under what name it is told to the user (`keep_secret`,
   `read_secret`, `secret_store`): the Keychain on the Mac, through Apple's `security`, and the
-  desktop's keyring on Linux, through libsecret's `secret-tool`. A secret goes to either on its
+  desktop's keyring on Linux, through libsecret's `secret-tool`, which the Linux package
+  recommends (`libsecret-tools`) and does not need. A secret goes to either on its
   standard input and never on a command line. No test reaches the real one
   (`no_secret_store` in `tests/conftest.py`).
 

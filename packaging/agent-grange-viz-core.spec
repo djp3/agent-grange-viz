@@ -11,8 +11,11 @@ from PyInstaller.utils.hooks import collect_all
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 
 datas, binaries, hiddenimports = [(os.path.join(ROOT, "VERSION"), ".")], [], []
-# textual and rich ship data files and import modules lazily. They are all the app carries
-# of anybody else's: the grange is read with the standard library.
+# textual and rich ship data files and import modules lazily, so each is collected whole.
+# cryptography, which signkey.py signs with, is found from its import and needs no
+# collecting; the self-check signs once, so a build that left it out would fail there. The
+# three, and what they bring with them (requirements.lock names every one), are all the app
+# carries of anybody else's: the grange is read with the standard library.
 for pkg in ("textual", "rich"):
     d, b, h = collect_all(pkg)
     datas += d
