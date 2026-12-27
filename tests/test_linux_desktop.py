@@ -128,6 +128,19 @@ def test_a_secret_comes_back_as_it_was_kept_to_its_last_character(tmp_path, secr
     assert _a_python_of_its_own(tmp_path, body) == ascii(("", ((secret,), "")))
 
 
+def test_a_secret_longer_than_secret_tool_reads_is_refused_unrun(monkeypatch):
+    """secret-tool reads 8192 bytes of a secret (read_password_stdin, in libsecret's
+    tool/secret-tool.c), keeps those and ends well: the first part of a longer one would be
+    kept in place of the secret there, and the viewer told it was kept."""
+    calls = _secret_tool(monkeypatch)
+    assert REAL_KEEP_SECRET(NAME, "h" * 8192) == ""
+    [(_, kwargs)] = calls
+    assert len(kwargs["input"]) == 8192
+    assert REAL_KEEP_SECRET(NAME, "h" * 8193) == "it is too long to keep"
+    assert REAL_KEEP_SECRET(NAME, "牧" * 2731) == "it is too long to keep"      # 8193 bytes, not 2731 characters
+    assert len(calls) == 1
+
+
 def test_a_secret_that_cannot_be_written_and_an_item_that_is_not_text_are_said_not_raised(monkeypatch):
     calls = _secret_tool(monkeypatch)
     assert REAL_KEEP_SECRET(NAME, "hay\ud800") == "it holds a character that cannot be written"

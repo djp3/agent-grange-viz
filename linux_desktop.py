@@ -26,6 +26,7 @@ SECRET_SERVICE = "agent-grange-viz"     # the keyring items the viewer keeps for
 # hyphen as an option of its own: a name begins with a letter or a digit.
 SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 SECRET_TIMEOUT_S = 30           # the keyring may be asking the user to unlock it
+SECRET_BYTES_MOST = 8192        # what secret-tool reads of a secret: it keeps those, leaves the rest, and ends well
 
 
 def _use_system_libraries() -> None:
@@ -88,7 +89,9 @@ def read_secret(name: str) -> tuple[tuple[str, ...], str]:
 
 def keep_secret(name: str, secret: str) -> str:
     """Put a secret in the keyring under a name, in place of the one there; "" when done.
-    secret-tool reads it from its standard input, so it is on no command line."""
+    secret-tool reads it from its standard input, so it is on no command line. One longer
+    than the tool reads is refused before the tool is run: its first part would be kept, in
+    place of the secret already there, and nothing would say so."""
     tool = secret_tool()
     if not tool:
         return "secret-tool is not installed (the libsecret-tools package), so there is nowhere to keep it"
@@ -100,6 +103,8 @@ def keep_secret(name: str, secret: str) -> str:
         sent = secret.encode("utf-8")
     except UnicodeEncodeError:          # half of a character that takes two, by itself
         return "it holds a character that cannot be written"
+    if len(sent) > SECRET_BYTES_MOST:
+        return "it is too long to keep"
     try:
         r = subprocess.run([tool, "store", "--label", f"{SECRET_SERVICE}: {name}",
                             "service", SECRET_SERVICE, "account", name],
