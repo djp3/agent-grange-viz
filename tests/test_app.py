@@ -643,6 +643,12 @@ async def test_started_while_the_grange_is_down_the_lead_agents_pane_claims_noth
         assert text_of(app, "#news") == "lead agents  not known: your grange has not answered yet"
         screen = "\n".join(screen_of(app))
         assert "none known" not in screen and "has changed" not in screen and "no report" not in screen
+        await pilot.press("enter")                                 # the raw gossip pane claims no more than that
+        await pilot.pause()
+        said = " ".join(text_of(app, "#raw").split())
+        assert said == "raw gossip data Your grange has not answered yet, so there is no gossip to show."
+        await pilot.press("enter")
+        await pilot.pause()
         up = today([healthy("alice", bound=True)], has_mesh=True)
         up.leads = [Lead("alice-web", 1, 4, left=200.0, term=300.0, count=1, agents=[Agent("pr-7 docs", "busy")])]
         up.watched = 2.0

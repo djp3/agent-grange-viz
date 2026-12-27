@@ -141,6 +141,16 @@ def test_with_no_lead_agent_known_there_is_no_message_to_ask_for():
                                              "and remembers no key.")
 
 
+def test_before_the_grange_has_answered_it_says_only_that():
+    """The viewer was started while the grange is down, and the pane is opened. No board has been
+    read, so it does not say that no lead agent is known: it says what the pane beside it says."""
+    never = today([healthy("alice")], reachable=False, ever_reached=False)
+    never.me.group, never.me.groups = "", ()
+    for picked in (None, "alice-web"):
+        pane = shown(never, picked, width=200).plain.splitlines()
+        assert pane == ["raw gossip data", "Your grange has not answered yet, so there is no gossip to show."]
+
+
 def test_with_no_lead_agent_it_claims_no_more_than_was_read():
     """Which keys are remembered is GET /v1/mesh's to say; and a board that lists no group, as an
     older grange's does, was not read at all."""
