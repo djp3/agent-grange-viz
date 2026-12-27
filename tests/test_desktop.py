@@ -211,6 +211,15 @@ def test_keeping_a_secret_says_when_the_keychain_would_not_take_it(monkeypatch):
     assert REAL_READ_SECRET(NAME) == ((), "the Keychain did not answer")
 
 
+def test_keeping_a_secret_waits_for_the_keychain_as_long_as_reading_one_does(monkeypatch):
+    """A locked Keychain asks for its password before either, and the user is given the same
+    time to type it: two minutes, where keeping once gave up after half of one."""
+    calls = _security(monkeypatch, out="hay\n")
+    assert REAL_KEEP_SECRET(NAME, "hay") == "" and REAL_READ_SECRET(NAME) == (("hay",), "")
+    assert [kwargs["timeout"] for _, kwargs in calls] == [120, 120]
+    assert mac_desktop.KEYCHAIN_TIMEOUT_S == 120 and not hasattr(mac_desktop, "SECRET_TIMEOUT_S")
+
+
 def test_a_secret_is_read_back_in_each_form_security_may_print_it(monkeypatch):
     calls = _security(monkeypatch, out="plain ascii words\n")
     assert REAL_READ_SECRET(NAME) == (("plain ascii words",), "")

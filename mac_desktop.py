@@ -18,12 +18,12 @@ import desktop
 log = logging.getLogger("agent_grange_viz.mac")
 
 SECURITY = "/usr/bin/security"
-KEYCHAIN_TIMEOUT_S = 120        # macOS may be showing the user an allow/deny dialog
+KEYCHAIN_TIMEOUT_S = 120        # macOS may be showing the user a dialog, to allow it or to unlock the
+#                                 Keychain, when a secret is kept as much as when one is read
 SECRET_SERVICE = "agent-grange-viz"     # the Keychain items the viewer keeps for itself
 # What a name may be. It goes into a command, where one that begins with a hyphen could be
 # read as an option: a name begins with a letter or a digit, as on Linux.
 SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
-SECRET_TIMEOUT_S = 30
 SECURITY_LINE_MOST = 4095       # characters of a line `security -i` takes, its line feed among them: what
 #                                 is past them it runs as another command
 
@@ -77,7 +77,7 @@ def keep_secret(name: str, secret: str) -> str:
         return "it is too long to keep"
     try:
         r = subprocess.run([SECURITY, "-i"], input=line, capture_output=True, text=True,
-                           timeout=SECRET_TIMEOUT_S)
+                           timeout=KEYCHAIN_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         return "the Keychain did not answer"
     except OSError:
