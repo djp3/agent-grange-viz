@@ -734,8 +734,9 @@ def _facts(subtitle: str, rows: list, width: int) -> Text:
     lines = [head]
     for mark, mstyle, key, text, tstyle in rows:
         line = Text(f" {mark or ' '} ", style=mstyle)
-        # the keys stand in a column of their own; an address too long for it pushes its own row along
-        line.append(f"{key:<16}" if len(key) < 15 else f"{key}  ", style=f"bold {INK}" if mark else MUTED)
+        # the keys stand in a column of their own, 16 wide; an address that would fill it, or is too long
+        # for it, pushes its own row along. One of 15 fits, with a space after it: 127.0.0.1:17788
+        line.append(f"{key:<16}" if len(key) < 16 else f"{key}  ", style=f"bold {INK}" if mark else MUTED)
         line.append(text, style=tstyle)
         lines.append(line)
     for line in lines:                                # a row is cut, never wrapped: the fix stays in view
