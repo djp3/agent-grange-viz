@@ -217,6 +217,7 @@ class GrangeViz(App):
         self.answered = False                         # whether there is such a one
         self.columns: list = []
         self.view = stack.View()
+        self.group: Optional[str] = None              # the group last chosen with g; None: none was
         self.lead: Optional[str] = None               # the lead agent picked, by id
         self.strip = agentrow.View()                  # where the agents' strip is scrolled to
         self.show_detail = False                      # whether the raw gossip pane is open
@@ -368,8 +369,10 @@ class GrangeViz(App):
         groups = list(self.shown.me.groups)
         if len(groups) < 2:
             return
-        i = groups.index(self.shown.me.group) if self.shown.me.group in groups else -1
-        self.source.choose(groups[(i + 1) % len(groups)])
+        # from the one last chosen: the picture goes over to it once its mesh is read, a moment after the key
+        at = self.group if self.group in groups else self.shown.me.group
+        self.group = groups[(groups.index(at) + 1 if at in groups else 0) % len(groups)]
+        self.source.choose(self.group)
         self.tick()
 
     def action_detail(self) -> None:

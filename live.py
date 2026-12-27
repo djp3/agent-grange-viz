@@ -19,7 +19,8 @@ The sidecar is reached through the grange and no other way. Nothing is asked of 
 
 A grange may carry several groups, each a mesh of its own (R5.39). The board lists every one,
 and a Snapshot is of one: the one chosen (`choose`), or the first by name. /v1/mesh is asked
-for that group by name.
+for that group by name. The Snapshots go over to a group that was chosen once its mesh has
+been read, which is asked for at once: none is of one group's board with nothing of its mesh.
 
 A column is an address of /v1/mesh joined to its device in /v1/tailnet by `address`, the same
 string in each; a device the grange has not discovered yet gets a column of its own. A grange
@@ -204,7 +205,8 @@ class LiveSource:
         self._mesh: Optional[dict] = None
         self._mesh_at = now
         self._mesh_due = now                         # when a grange that answered 404 is asked again
-        self._mesh_asked: Optional[str] = None       # the group it was last asked for
+        self._mesh_asked: Optional[str] = None       # the group it was last asked for: the one the Snapshots
+                                                     # are of, while the grange carries it
         self._has_mesh = False
         self._api_note = ""
         # the sidecar, as the grange relays it
@@ -265,25 +267,31 @@ class LiveSource:
 
     def choose(self, group: Optional[str]) -> None:
         """Which of the grange's groups the Snapshots are to be of; None for the first by name.
-        A group the grange does not carry is as good as None."""
+        A group the grange does not carry is as good as None. The Snapshots are of it once its
+        mesh has been read, which is asked for at once (`poll_group`)."""
         with self._lock:
             if group == self._group_wanted:
                 return
-            self._group_wanted, self._raw = group, None
-            self._mesh_due = self._clock()           # its mesh is asked for at the next round
+            self._group_wanted = group
         self._wake.set()
 
     def _carried(self) -> list:
         """The groups this grange carries, in the board's order, which is by name (R5.5)."""
         return list(self._boards)
 
-    def _group(self) -> Optional[str]:
-        """The group the Snapshots are of: the one chosen while the grange carries it, else its
-        first. None while no board has said which it carries."""
+    def _target(self) -> Optional[str]:
+        """The group to read: the one chosen while the grange carries it, else its first. None
+        while no board has said which it carries."""
         carried = self._carried()
         if self._group_wanted in carried:
             return self._group_wanted
         return carried[0] if carried else None
+
+    def _group(self) -> Optional[str]:
+        """The group the Snapshots are of: the one /v1/mesh was last asked for, so that what a
+        Snapshot holds of the mesh is of the same group as its board. Before any was asked,
+        and once that one is no longer carried, it is the group to read."""
+        return self._mesh_asked if self._mesh_asked in self._carried() else self._target()
 
     # ------------------------------------------------------------------ the threads
     def _api_loop(self) -> None:
@@ -304,6 +312,7 @@ class LiveSource:
 
     def _gossip_loop(self) -> None:
         while not self._stop.is_set():
+            self._guard(self.poll_group)             # a group just chosen first: whose message, depends on it
             self._guard(self.poll_gossip)
             self._wake.wait(self.gossip_every)
             self._wake.clear()
@@ -349,17 +358,10 @@ class LiveSource:
                     with self._lock:
                         self._version = version.body
             with self._lock:
-                group = self._group()
+                group = self._target()
                 due = self._has_mesh or now >= self._mesh_due or group != self._mesh_asked
             if due:
-                mesh = self.api.mesh(group)
-                with self._lock:
-                    self._mesh_asked = group
-                    self._has_mesh = mesh is not None and not mesh.stale and isinstance(mesh.body, dict)
-                    if self._has_mesh:
-                        self._on_mesh(mesh.body, group, self._clock())
-                    else:                            # it answered, and does not serve this: in a minute, then.
-                        self._mesh_due = now + self.probe_every      # Nothing answering is no such word
+                self._read_mesh(group)
         except Unreachable:
             self._lost()
             return False
@@ -367,6 +369,41 @@ class LiveSource:
             self._note(str(e))
         else:
             self._note("")
+        return True
+
+    def _read_mesh(self, group: Optional[str]) -> None:
+        """One GET /v1/mesh, for the group to read. With its answer the Snapshots are of that
+        group, whichever they were of before."""
+        with self._lock:
+            asked_in = self._epoch
+        mesh = self.api.mesh(group)
+        with self._lock:
+            if self._epoch != asked_in or group != self._target():
+                return                               # the grange has since restarted, gone stale or run again,
+            now = self._clock()                      # or another group was chosen: not an answer to keep
+            if group != self._mesh_asked:
+                self._raw = None                     # the gossip message in hand is of the group shown until now
+            self._mesh_asked = group
+            self._has_mesh = mesh is not None and not mesh.stale and isinstance(mesh.body, dict)
+            if self._has_mesh:
+                self._on_mesh(mesh.body, group, now)
+            else:                                    # it answered, and does not serve this: in a minute, then.
+                self._mesh_due = now + self.probe_every      # Nothing answering is no such word
+
+    def poll_group(self) -> bool:
+        """Read the mesh of a group that was just chosen, so that the Snapshots go over to it at
+        once: the round of the grange may be held a second on the board before it asks. False
+        when nothing was asked: the group to read is the one shown, no mesh has been asked for
+        yet, or the grange is not answering or not running."""
+        with self._lock:
+            group = self._target()
+            if (group is None or self._mesh_asked is None or group == self._mesh_asked
+                    or not self._reachable or self._stale is not None):
+                return False
+        try:
+            self._read_mesh(group)
+        except (Unreachable, ApiError):              # the round of the grange asks again, and says what came of it
+            return False
         return True
 
     def _note(self, text: str) -> None:

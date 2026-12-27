@@ -210,14 +210,15 @@ def test_a_snapshot_is_of_the_first_group_by_name_until_another_is_chosen(grange
     assert grange.asked_mesh() == ["default"], "by name: asked for none, a grange that carries several answers 400"
 
     src.choose("staging")
-    snap = src.snapshot()                                # before the next round: its board is known already,
-    assert snap.me.group == "staging" and [la.name for la in snap.leads] == ["bob-docs"]      # and its mesh is not
-    assert not snap.has_mesh and snap.peers == [], "the granges of default are not shown as those of staging"
-    assert src.poll_api() and grange.asked_mesh() == ["default", "staging"], "asked at the next round"
+    snap = src.snapshot()                                # until its mesh is read the picture is default's, whole:
+    assert snap.me.group == "default" and snap.has_mesh and set(by_name(snap)) == {"alice"}       # no board of one
+    assert [la.name for la in snap.leads] == ["alice-web"]                                        # group beside
+    assert src.poll_group() and grange.asked_mesh() == ["default", "staging"], "asked at once"    # no mesh of it
     snap = src.snapshot()
     assert snap.has_mesh and set(by_name(snap)) == {"bob"}
     assert [(la.name, la.held) for la in snap.leads] == [("bob-docs", True), ("carol-api", False)]
     assert (snap.me.group, snap.me.groups) == ("staging", ("default", "staging"))
+    assert not src.poll_group() and grange.asked_mesh() == ["default", "staging"], "it is the one shown: nothing to ask"
 
     src.choose(None)                                     # the first again
     assert src.poll_api() and grange.asked_mesh()[-1] == "default"
@@ -280,12 +281,76 @@ def test_each_group_has_news_of_its_own(grange):
     src.poll_api()
     assert src.snapshot().news == [], "nothing changed in the group shown"
     src.choose("staging")
+    src.poll_group()
     clock.tick(2)
     snap = src.snapshot()
     assert told(snap) == [("bob-docs", "state", "bob-docs-pr-0 task", "busy", "idle")], "it was watched all along"
     assert snap.news[0].age == pytest.approx(2) and snap.watched == pytest.approx(7)
     src.choose("default")
+    src.poll_group()
     assert src.snapshot().news == []
+
+
+def test_choosing_a_group_is_not_the_mesh_going_quiet(grange):
+    """The key that steps to the next group is pressed between two rounds of the grange. Until
+    the mesh of the group chosen is read, every Snapshot is of the one shown before, with its
+    mesh: no column reads "unknown" for a second, and none is lost with what was selected."""
+    two_groups(grange)
+    src, _ = source(grange)
+    src.poll_api()
+    src.choose("staging")
+    seen = []
+    for step in (lambda: None, src.poll_group, src.poll_api):
+        step()
+        snap = src.snapshot()
+        seen.append((snap.me.group, snap.has_mesh, sorted(by_name(snap)), [la.name for la in snap.leads]))
+    assert seen == [("default", True, ["alice"], ["alice-web"]),
+                    ("staging", True, ["bob"], ["bob-docs", "carol-api"]),
+                    ("staging", True, ["bob"], ["bob-docs", "carol-api"])]
+
+
+def test_a_group_just_chosen_is_read_at_once_only_while_there_is_a_grange_to_ask(grange):
+    """Before any mesh was asked for, the round of the grange asks; nothing is asked of a grange
+    that does not answer or is not running; and an answer is not kept when the grange has
+    started again since it was asked, or when another group was chosen meanwhile."""
+    two_groups(grange)
+    src, clock = source(grange)
+    src.choose("staging")
+    assert not src.poll_group() and grange.asked_mesh() == [], "the first read is the round's"
+    src.choose(None)
+    src.poll_api()
+    src.choose("staging")
+    src._lost()
+    assert not src.poll_group(), "nothing answers"
+    src.poll_api()                                       # it answers again, and the round reads the group chosen
+    assert src.snapshot().me.group == "staging"
+    src.choose("default")
+    grange.stale = STALE_BODY
+    src.poll_api()
+    assert not src.poll_group(), "it is not running"
+    grange.stale = None
+    src.poll_api()
+    assert src.snapshot().me.group == "default"
+
+    ask = src.api.mesh
+    src.choose("staging")
+    src.api.mesh = lambda group=None: (src.choose("default"), ask(group))[1]       # another is chosen mid-request
+    assert src.poll_group() and src.snapshot().me.group == "default", "staging's answer is not kept"
+    assert set(by_name(src.snapshot())) == {"alice"}
+
+    def restarts(group=None):
+        src._lost()
+        clock.tick(20)
+        grange.restart(2000, [lead("alice-web", 2)])
+        src._on_picture(dict(grange.picture))            # the round of the grange sees it first
+        return ask(group)
+
+    src.api.mesh = restarts
+    src.choose("staging")
+    src.poll_group()
+    assert src.snapshot().me.group == "default", "an answer asked of the grange before it restarted"
+    src.api.mesh = ask
+    assert src.poll_group() and src.snapshot().me.group == "staging"
 
 
 # ---- the lead agents: the keys remembered (/v1/mesh), and the statements held (/v1/agents) -----------
@@ -1966,6 +2031,8 @@ def test_the_gossip_message_is_that_of_the_group_shown(grange):
     src.watch("alice-web")
     assert src.poll_gossip() and json.loads(src.snapshot().raw.text)["group"]["name"] == "default"
     src.choose("staging")
+    assert json.loads(src.snapshot().raw.text)["group"]["name"] == "default", "the group shown, until staging is read"
+    assert src.poll_group()
     raw = src.snapshot().raw
     assert (raw.lead, raw.state, raw.text) == ("alice-web", "asking", ""), "default's message is not shown as staging's"
     assert src.poll_gossip()
@@ -1983,7 +2050,7 @@ def test_an_answer_about_a_group_no_longer_shown_is_not_kept(grange):
     src.poll_api()
     src.watch("alice-web")
     ask = src.api.gossip
-    src.api.gossip = lambda who, group=None: (src.choose("staging"), ask(who, group))[1]      # it changes mid-request
+    src.api.gossip = lambda who, group=None: (src.choose("staging"), src.poll_group(), ask(who, group))[2]
     assert not src.poll_gossip()
     raw = src.snapshot().raw
     assert (raw.lead, raw.state, raw.text) == ("alice-web", "asking", ""), "what came back is default's message"

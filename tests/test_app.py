@@ -399,6 +399,11 @@ async def test_g_steps_to_the_next_group_where_the_grange_carries_more_than_one(
         assert "group staging (2 of 2)" in text_of(app, "#head")
         await pilot.press("g")
         assert source.chosen == ["staging", "default"], "and round to the first"
+        snap.me.groups, snap.me.group = ("default", "qa", "staging"), "default"
+        app.tick()
+        await pilot.pause()
+        await pilot.press("g", "g")                                  # twice, before the picture has gone over
+        assert source.chosen[-2:] == ["qa", "staging"], "each press steps on from the one last chosen"
 
 
 @drive
