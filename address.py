@@ -111,10 +111,15 @@ def written(host: str, port: int) -> str:
 
 def is_here(host: str) -> bool:
     """Whether the address is this computer's own: 127.0.0.1 and the rest of its block, ::1,
-    and localhost. Anywhere else a grange has to have opened its port to be read."""
+    and localhost. Anywhere else a grange has to have opened its port to be read.
+
+    0.0.0.0 and :: are its own as well. They are what a grange is told to listen on to be
+    open to every network, and so what may be typed for it. Asked for, they are no other
+    computer: the call goes to this one."""
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        ip = ipaddress.ip_address(host)
     except ValueError:
         return False
+    return ip.is_loopback or ip.is_unspecified

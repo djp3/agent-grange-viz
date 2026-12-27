@@ -42,7 +42,10 @@ class Clocks(FakeClock):
 
 
 def source(grange, **kw):
+    """A source that reads the stand-in grange, and its clocks. The grange stamps its answers
+    with the same time of day, as one on this computer does."""
     clock = Clocks()
+    grange.clock = clock.wall
     return LiveSource(port=grange.port, agents_wait=0, clock=clock, wall=clock.wall, **kw), clock
 
 
@@ -1279,7 +1282,8 @@ def test_a_lead_agent_going_off_the_board_takes_its_agents_as_one_piece_of_news(
 
 
 def test_a_statement_that_goes_within_seconds_of_its_time_expired(grange):
-    """The grange's clock and this Mac's are taken to be within a few seconds (R4.21)."""
+    """The grange's clock and this computer's are within a few seconds when they are one clock,
+    or two that are kept right (R4.21)."""
     grange.set_leads([lead("alice-web", 1, expires=WALL + 104.0), lead("bob-docs", 1, expires=WALL + 106.0)])
     src, clock = source(grange)
     src.poll_api()
@@ -1288,6 +1292,60 @@ def test_a_statement_that_goes_within_seconds_of_its_time_expired(grange):
     src.poll_api()
     assert [(c.lead, c.note) for c in src.snapshot().news] == [("alice-web", "its statement expired"),
                                                                ("bob-docs", "its key was replaced")]
+
+
+def test_a_statement_is_held_against_the_granges_clock_where_that_is_another(grange):
+    """A grange on another computer drops a statement by its own clock, and stamps each answer
+    with it. Here it is 90 s ahead of this computer's: a statement with 300 s left by this
+    clock has 210, and one that goes at its time expired, 90 s before this clock says so."""
+    grange.set_leads([lead("alice-web", 1, expires=WALL + 300.0), lead("bob-docs", 1, expires=WALL + 100.0)])
+    src, clock = source(grange)
+    grange.clock = lambda: clock.wall() + 90.0
+    src.poll_api()
+    leads = by_lead(src.snapshot())
+    assert (leads["alice-web"].left, leads["alice-web"].term) == (210.0, 210.0)
+    assert (leads["bob-docs"].left, leads["bob-docs"].term) == (10.0, 10.0)
+    clock.tick(10)
+    grange.set_leads([lead("alice-web", 1, expires=WALL + 300.0)])
+    src.poll_api()
+    snap = src.snapshot()
+    assert [(c.lead, c.note) for c in snap.news] == [("bob-docs", "its statement expired")]
+    assert (by_lead(snap)["alice-web"].left, by_lead(snap)["alice-web"].term) == (200.0, 210.0)
+
+
+def test_a_granges_clock_that_is_behind_gives_a_statement_more_time(grange):
+    grange.set_leads([lead("alice-web", 1, expires=WALL + 300.0)])
+    src, clock = source(grange)
+    grange.clock = lambda: clock.wall() - 45.0
+    src.poll_api()
+    assert by_lead(src.snapshot())["alice-web"].left == 345.0
+
+
+def test_clocks_within_a_few_seconds_are_one_clock(grange):
+    """Clocks are kept within a few seconds of the true time (R4.21), and the time on an answer
+    is in whole seconds and took a moment to come. So a few seconds between the two is no
+    difference to act on: a grange on this computer is read as it always was, however slow
+    its answer. Nor is an answer with no time on it held against anything but this clock."""
+    grange.set_leads([lead("alice-web", 1, expires=WALL + 300.0)])
+    src, clock = source(grange)
+    for theirs in (lambda: clock.wall() + 4.5, lambda: clock.wall() - 3.5, None):
+        grange.clock = theirs
+        clock.tick(2)                                    # /health is asked again
+        src.poll_api()
+        assert by_lead(src.snapshot())["alice-web"].left == 300.0 - (clock.wall() - WALL)
+
+
+def test_a_clock_that_is_set_is_followed_and_one_that_wavers_is_not(grange):
+    """What is heard of a grange's clock is short of the truth by up to a second, and by a
+    different amount each time. The most that was heard stands, so the time a statement has
+    left does not waver with it. A clock that is set is another matter, and is followed."""
+    grange.set_leads([lead("alice-web", 1, expires=WALL + 300.0)])
+    src, clock = source(grange)
+    for ahead, left_at_the_start in ((89.2, 211.0), (90.5, 210.0), (89.0, 210.0), (30.0, 270.0), (0.0, 300.0)):
+        grange.clock = lambda: clock.wall() + ahead
+        clock.tick(2)
+        src.poll_api()
+        assert by_lead(src.snapshot())["alice-web"].left + (clock.wall() - WALL) == left_at_the_start, ahead
 
 
 def test_a_restart_refilling_the_board_is_not_news(grange):

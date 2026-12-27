@@ -101,6 +101,10 @@ from model import (DEFAULT_HOST, DEFAULT_PORT, EXPIRE_S, FORGET_S, GOSSIP_PORT, 
 EVENTS_S = 300.0                         # how long an event is kept
 BACK_S = 60.0                            # how long a return counts as "lately"
 EXPIRY_SLACK_S = 5.0                     # a statement that left the board this close to its time expired
+CLOCKS_AGREE_S = 5.0                     # a grange's clock this close to this computer's is taken to be the
+                                         # same: clocks are kept within a few seconds of the true time
+                                         # (R4.21), and the time on an answer is in whole seconds and took a
+                                         # moment to come, never as long as this
 ADMITTED = {"first": "join", "restart": "restart", "readmit": "readmit"}     # how an entry came to be held
                                                                              # (R5.23), as an event's kind
 CAME = {"join": "its first report", "restart": "it restarted", "readmit": "heard from again"}
@@ -202,7 +206,9 @@ class LiveSource:
         self.agents_wait, self.health_every, self.probe_every = agents_wait, health_every, probe_every
         self.tailnet_every, self.ping_every, self.gossip_every = tailnet_every, ping_every, gossip_every
         self._clock = clock
-        self._wall = wall                            # this Mac's clock: what a statement's expiry is held against
+        self._wall = wall                            # this computer's clock. A statement's expiry is held
+        self._ahead = 0.0                            # against the grange's, which is this far ahead of it
+                                                     # (behind: below 0) as its /health answers are stamped
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._threads: list = []
@@ -378,6 +384,7 @@ class LiveSource:
                     return False
                 with self._lock:
                     self._health, self._health_at = health.body, self._clock()
+                    self._hear_clock(health.date)
             if self._version is None or restarted:
                 version = self.api.version()
                 if not version.stale:
@@ -462,6 +469,35 @@ class LiveSource:
             if self._frozen_at is None and self._picture is not None:
                 self._frozen_at = now
 
+    def _hear_clock(self, date: Optional[float]) -> None:
+        """Take the time a /health answer was stamped with as the grange's clock.
+
+        A grange drops a statement when its own clock reaches the statement's `expires_at`, and
+        a grange on another computer has another clock. /health is asked every two seconds and
+        answered at once, so the time on it, held against this computer's, says how far ahead
+        the grange's clock is. What is heard is never more than the truth: the time is cut to
+        the second, and took a moment to come. So the most that was heard is kept, until an
+        answer is CLOCKS_AGREE_S from it: one of the clocks was set. An answer with no time on
+        it is of a clock that is taken to be this one.
+
+        A statement's term was measured against the clock as it was known then, and moves with
+        it, so that the time a statement has left is not shown against a term of another clock."""
+        before = self._their_lead()
+        heard = 0.0 if date is None else date - self._wall()
+        self._ahead = heard if abs(heard - self._ahead) >= CLOCKS_AGREE_S else max(self._ahead, heard)
+        moved = self._their_lead() - before
+        if moved:
+            self._terms = {key: (k, s, left - moved) for key, (k, s, left) in self._terms.items()}
+
+    def _their_lead(self) -> float:
+        """How far the grange's clock is ahead of this computer's, as it is used: nothing while
+        the two agree within CLOCKS_AGREE_S, which is every grange on this computer."""
+        return self._ahead if abs(self._ahead) >= CLOCKS_AGREE_S else 0.0
+
+    def _there(self) -> float:
+        """The time of day by the grange's clock: what a statement's expiry is held against."""
+        return self._wall() + self._their_lead()
+
     def _gid(self) -> str:
         if self._picture:
             return self._picture.get("grange", "")
@@ -470,7 +506,7 @@ class LiveSource:
     def _on_picture(self, body: dict) -> bool:
         """Take a /v1/agents answer; True when the grange behind it has restarted."""
         with self._lock:
-            now, wall = self._clock(), self._wall()
+            now, wall = self._clock(), self._there()
             first = self._picture is None
             self._reachable, self._ever, self._lost_at = True, True, None
             if self._stale is not None:              # it runs again: ask what it serves now
@@ -772,7 +808,7 @@ class LiveSource:
                            for at, kind, peer, ok, status, note in self._events if now - at <= EVENTS_S]
             if not stale and group is not None:       # as of the picture: its times stop where it froze
                 as_of = self._frozen_at or now
-                snap.leads = self._leads(group, self._wall() - (now - as_of), snap.has_mesh)
+                snap.leads = self._leads(group, self._there() - (now - as_of), snap.has_mesh)
                 watch = self._watches.get(group)
                 if watch is not None:
                     snap.news = watch.news(as_of)

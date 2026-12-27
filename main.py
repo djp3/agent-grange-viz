@@ -66,7 +66,7 @@ import hints
 import news
 import raw
 import stack
-from address import is_here
+from address import PORT_WORDS, is_here, port_of
 from apppaths import APP_NAME, LOG_NAME, app_version, log_dir
 from fmt import age, one_line
 from model import DEFAULT_PORT, Snapshot
@@ -356,14 +356,21 @@ class GrangeViz(App):
         import settings as settings_module
         from settingsscreen import SettingsScreen
         self.push_screen(SettingsScreen(settings_module.load(), lambda: self.snap, self.read_grange,
-                                        reads=self.connect is not None),
+                                        reads=self.reads),
                          callback=lambda _: self.redraw())
+
+    @property
+    def reads(self) -> bool:
+        """Whether this window can go over to another grange. One that was given no way to
+        another cannot, and nor can one that shows the demo, whatever it was given: the demo
+        reads no grange, and is not left for one because a setting was typed."""
+        return self.connect is not None and not self.snap.demo
 
     def read_grange(self, host: str, port: int) -> None:
         """Read the grange at this address and port from now on. The source that read the last
         one is stopped, and nothing it said is kept: another grange has another board, another
         list of granges and other groups, and the window starts over as it does when it opens."""
-        if self.connect is None or (not self.snap.demo and (host, port) == (self.snap.host, self.snap.port)):
+        if not self.reads or (host, port) == (self.snap.host, self.snap.port):
             return
         before, self.source = self.source, self.connect(host, port)
         if self.live:
@@ -609,12 +616,21 @@ def live_source(host: str, port: int):
     return LiveSource(port=port, host=host)
 
 
+def a_port(given: str) -> int:
+    """What --port was given, when it is a port. When it is not, the viewer does not start, and
+    says what a port is: the settings and the environment are held to the same."""
+    port = port_of(given)
+    if port is None:
+        raise argparse.ArgumentTypeError(f"not a port: {PORT_WORDS} is one")
+    return port
+
+
 def parse(argv) -> argparse.Namespace:
     ap = argparse.ArgumentParser(prog="agent-grange-viz", description="Watch agent-grange's communication plane.")
     ap.add_argument("--version", action="store_true", help="print the version and exit")
     ap.add_argument("--selfcheck", action="store_true", help="check that this copy of the app is whole, and exit")
     ap.add_argument("--demo", action="store_true", help="a made-up team on a four-minute loop; nothing real is read")
-    ap.add_argument("--port", type=int, default=None, help=f"the grange's port (default {DEFAULT_PORT}, or the settings)")
+    ap.add_argument("--port", type=a_port, default=None, help=f"the grange's port (default {DEFAULT_PORT}, or the settings)")
     ap.add_argument("--shot", metavar="FILE.svg", help="draw one frame headless, write it, and exit")
     ap.add_argument("--at", type=float, default=None, help="with --demo: seconds into the scenario to start at")
     ap.add_argument("--size", default="150x46", help="with --shot: columns x rows")
@@ -662,11 +678,13 @@ def selfcheck() -> int:
     """For the build (scripts/build_app.sh): prove this copy of the app is whole, and say so.
 
     It loads every part a packaged copy could be missing, the live readers included, and draws
-    the demo without a screen. It reads no grange. Returns 0 when the Stack drew with its rows
-    and a verdict for every column."""
+    the demo without a screen, then the settings over it: they are loaded only when s is
+    pressed, so nothing else here would miss them. It reads no grange. Returns 0 when the
+    Stack drew with its rows and a verdict for every column, and the settings with their fields."""
     import grangeapi  # noqa: F401  only that they load
     import live       # noqa: F401
     from demo import DemoSource
+    from settingsscreen import SettingsScreen
 
     async def look() -> str:
         app = GrangeViz(DemoSource(start=165.0), live=False)
@@ -678,7 +696,12 @@ def selfcheck() -> int:
             missing = [word for word in ("headscale", "tailnet", "gossip", "report", "verdict", agentrow.SOURCE,
                                          "diagnosis", "lead agents")
                        if word not in shown]
-            return f"not drawn: {', '.join(missing)}" if missing else ""
+            if missing:
+                return f"not drawn: {', '.join(missing)}"
+            await pilot.press("s")
+            await pilot.pause()
+            fields = [box.id for box in app.screen.query("Input")] if isinstance(app.screen, SettingsScreen) else None
+            return "" if fields == ["grange-host", "grange-port"] else "the settings did not open with their fields"
 
     trouble = asyncio.run(look())
     print(f"{APP_NAME} {app_version() or '(no version)'}: "

@@ -37,6 +37,8 @@ import json
 import socket
 import urllib.parse
 from dataclasses import dataclass
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Optional
 
 from fmt import json_text, one_id, one_line
@@ -93,6 +95,20 @@ class Reply:
     stale: bool = False                  # the 503 "image out of date" body (R5.16)
     left_out: int = 0                    # of a gossip message: how many lead agents whose key was removed
                                          # were taken out of its digest before it was written out
+    date: Optional[float] = None         # the grange's clock as it sent this, in seconds since 1970: what
+                                         # its Date header says, to the second. None: it was not stamped
+
+
+def stamped(header: Optional[str]) -> Optional[float]:
+    """When an answer was sent by the clock of whoever sent it: its Date header as seconds since
+    1970, or None when there is none or it is no date."""
+    if not header:
+        return None
+    try:
+        when = parsedate_to_datetime(header)
+        return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def without_removed(message: Any, removed: dict) -> int:
@@ -203,7 +219,7 @@ class GrangeApi:
             conn.request(method, path, headers=headers)
             resp = conn.getresponse()
             raw = resp.read(MAX_BODY + 1)
-            status = resp.status
+            status, date = resp.status, stamped(resp.getheader("Date"))
         except (OSError, http.client.HTTPException, socket.timeout) as e:
             raise Unreachable(f"{written(self.host, self.port)}{path}: {type(e).__name__}: {e}") from None
         finally:
@@ -216,8 +232,8 @@ class GrangeApi:
         if status == 200:
             if parsed is None:
                 raise ApiError(status, f"{path} did not answer JSON")
-            return Reply(status, body if clean else parsed)
+            return Reply(status, body if clean else parsed, date=date)
         if status == 503 and isinstance(body, dict) and "built_commit" in body:
-            return Reply(status, body, stale=True)
+            return Reply(status, body, stale=True, date=date)
         message = body.get("error", "") if isinstance(body, dict) else ""
         raise ApiError(status, message or one_line(raw[:120].decode("utf-8", "replace")))

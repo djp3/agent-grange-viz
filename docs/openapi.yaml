@@ -418,6 +418,11 @@ paths:
         **A lead agent that goes quiet (R5.9).** The board gives the one time, `expires_at`,
         and no count of the seconds left. A reader that wants to show a lead agent going
         quiet holds `expires_at` against the clock of the machine it shares with the grange.
+        A reader on another machine has another clock, and holds it against the grange's all
+        the same: a grange's answers carry the time of day by its clock in their `Date`
+        header, to the second. No requirement names that header; it is how a grange's HTTP
+        server answers. The viewer takes the one on `/health`, and acts on a difference of
+        five seconds or more (R4.21 takes clocks to be within a few seconds of the true time).
       parameters:
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/wait'
