@@ -4,7 +4,9 @@
 
 A secret of the viewer's is kept in the keyring the desktop has (GNOME Keyring, KWallet),
 through libsecret's secret-tool, as agent-farm does it. Where that tool is not installed
-there is nowhere to keep one, and the Desktop says so."""
+there is nowhere to keep one, and the Desktop says so. A secret goes to the tool and comes
+back from it as the bytes of its UTF-8, whatever the session's locale writes text in: one
+kept under one locale is the same one under another."""
 from __future__ import annotations
 
 import logging
@@ -62,15 +64,18 @@ def read_secret(name: str) -> tuple[tuple[str, ...], str]:
         return (), "not a name a secret is kept under"
     try:
         r = subprocess.run([tool, "lookup", "service", SECRET_SERVICE, "account", name],
-                           capture_output=True, text=True, timeout=SECRET_TIMEOUT_S, check=False)
+                           capture_output=True, timeout=SECRET_TIMEOUT_S, check=False)
     except subprocess.TimeoutExpired:
         return (), "the keyring did not answer"
     except OSError:
         return (), "secret-tool would not run"
-    said = r.stdout[:-1] if r.stdout.endswith("\n") else r.stdout
+    said = r.stdout[:-1] if r.stdout.endswith(b"\n") else r.stdout
     if r.returncode != 0 or not said:
         return (), "the keyring holds none"
-    return (said,), ""
+    try:
+        return (said.decode("utf-8"),), ""
+    except UnicodeDecodeError:          # not one keep_secret() put there
+        return (), "what the keyring holds is not text"
 
 
 def keep_secret(name: str, secret: str) -> str:
@@ -84,9 +89,13 @@ def keep_secret(name: str, secret: str) -> str:
     if not secret:
         return "there is nothing to keep"
     try:
+        sent = secret.encode("utf-8")
+    except UnicodeEncodeError:          # half of a character that takes two, by itself
+        return "it holds a character that cannot be written"
+    try:
         r = subprocess.run([tool, "store", "--label", f"{SECRET_SERVICE}: {name}",
                             "service", SECRET_SERVICE, "account", name],
-                           input=secret, capture_output=True, text=True, timeout=SECRET_TIMEOUT_S, check=False)
+                           input=sent, capture_output=True, timeout=SECRET_TIMEOUT_S, check=False)
     except subprocess.TimeoutExpired:
         return "the keyring did not answer"
     except OSError:
