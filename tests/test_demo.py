@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import dataclasses
 import json
+import pathlib
 import re
 import time
 
@@ -759,6 +760,17 @@ def test_next_moment_stops_before_a_key_is_removed():
     source.advance(1.0)
     gone = source.snapshot()
     assert lead(gone, "carol-docs") is None and told(gone, "carol-docs")[-1] == ("off", 0, "its key was removed")
+
+
+def test_the_readme_counts_the_demos_team_as_the_demo_has_it():
+    """Under the picture, and where it tells of the demo: your grange is one of them."""
+    readme = " ".join((pathlib.Path(__file__).parent.parent / "README.md").read_text().split())
+    words = dict(zip(range(10, 21), "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
+                                    "nineteen twenty".split()))
+    sim = DemoSource(start=0).sim
+    granges, leads = words[len(sim.team)], words[len(sim.team_leads)]
+    assert re.findall(r"a made-up team of (\w+) granges", readme) == [granges, granges]
+    assert f"a made-up team of {granges} granges and {leads} lead agents" in readme
 
 
 def test_a_snapshot_is_cheap_enough_for_four_a_second():

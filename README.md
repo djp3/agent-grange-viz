@@ -354,7 +354,7 @@ behind it is section 5.5 of agent-grange's requirements.
 [docs/data-sources.md](docs/data-sources.md) is the survey that came before them.
 
 **The demo** fills every row. `--demo` (or **Viewer ▸ Show the Demo**) runs a made-up team of
-thirteen granges and sixteen lead agents through a four-minute loop: a lid closes, a path
+fourteen granges and sixteen lead agents through a four-minute loop: a lid closes, a path
 falls back to DERP, a private build carries another group, a lead agent's key is replaced, a
 teammate joins, a lead agent stops and its statement runs out, a grange restarts, a device
 without the tag knocks, an image goes stale, headscale becomes unreachable, the grange loses
