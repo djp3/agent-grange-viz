@@ -211,6 +211,33 @@ async def test_a_variable_that_names_no_grange_is_not_told_to_the_log_again_and_
 
 
 @drive
+async def test_a_settings_file_that_cannot_be_written_is_said_and_enter_tries_again(isolated, monkeypatch):
+    """A folder that cannot be written, or a full disk: the grange typed is read, and is not
+    kept. The screen says so where it would say the grange answers, and Enter writes it once
+    the file can be written, though nothing in the field has changed since."""
+    (isolated / "in-the-way").write_text("a file where the settings' folder would be")
+    monkeypatch.setenv("AGENT_GRANGE_VIZ_SETTINGS", str(isolated / "in-the-way" / "settings.json"))
+    app, made = window()
+    async with app.run_test(size=(150, 46)) as pilot:
+        await pilot.pause()
+        await pilot.press("s")
+        await pilot.pause()
+        await pilot.press(*"192.168.1.20", "enter")
+        await pilot.pause()
+        assert says(app) == ("Not saved: settings.json could not be written, and the log says why. It is lost when "
+                             "the viewer stops. Enter tries again.")
+        assert [s.snap.host for s in made] == ["192.168.1.20"], "it is read all the same"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert says(app).startswith("Not saved: settings.json could not be written"), "and it still cannot"
+        (isolated / "in-the-way").unlink()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert saved(isolated / "in-the-way") == {"grange_host": "192.168.1.20", "grange_port": 7788}
+        assert says(app) == "✗ Reading 192.168.1.20:7788: nothing has answered there yet." and len(made) == 1
+
+
+@drive
 async def test_a_field_left_as_it_was_changes_nothing(isolated, monkeypatch):
     """A viewer started on a grange named in the environment stays on it while the settings
     are only looked through: Tab from a field to the other, with nothing typed, is no word to

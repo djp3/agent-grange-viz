@@ -112,6 +112,8 @@ class SettingsScreen(Screen):
                                                      # started, read once: the line under the fields is
                                                      # drawn every second, and it does not change
         self._note: Optional[Text] = None            # why what was typed was not saved, until more is typed
+        self._unsaved = False                        # the file could not be written when a field was last done:
+                                                     # what the fields hold is not what it holds
         self._leaving = False                        # esc was pressed: what a field holds is left as it is
         self._each_second = None                           # what draws the line under the fields again, each second
 
@@ -182,11 +184,14 @@ class SettingsScreen(Screen):
                                  f"and the port is still {self.settings.grange_port}.")
             changed, self.settings.grange_port = port != self.settings.grange_port, port
             box.value = str(port)
-        if changed:
-            self.settings.save()
+        if changed or self._unsaved:
+            self._unsaved = not self.settings.save()
         self._note = None
         if changed or asked:
             self.read(self.settings.grange_host, self.settings.grange_port)
+        if self._unsaved:                            # it is read, and is gone with this window: say so
+            return self._say(f"Not saved: {settings_module.Settings.path().name} could not be written, and the "
+                             "log says why. It is lost when the viewer stops. Enter tries again.")
         self._show()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:

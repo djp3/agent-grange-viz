@@ -77,8 +77,10 @@ class Settings:
         s.grange_host = host or DEFAULT_HOST
         return s
 
-    def save(self) -> None:
-        write_json(self.path(), asdict(self))
+    def save(self) -> bool:
+        """Write them to the file. False when it could not be written: the log says why, and
+        the file is as it was."""
+        return write_json(self.path(), asdict(self))
 
 
 def load() -> Settings:
@@ -109,5 +111,5 @@ def grange(settings: Settings, environ: Optional[Mapping] = None) -> tuple:
     return host or settings.grange_host, port or settings.grange_port
 
 
-def save(settings: Settings) -> None:
-    settings.save()
+def save(settings: Settings) -> bool:
+    return settings.save()
