@@ -2173,9 +2173,9 @@ components:
       summary: djp3's grange asked for `alice-web`, whose key entry it remembers and whose statement it holds
       description: |
         The moment of `MeshTeam`: three granges in the list, frank's entry having expired,
-        and two lead agents in the digest. The key entry and the statement are those of
-        `KeyEntryAliceWeb` and `StatementTwoAgents`, their long strings cut short in the same
-        way.
+        and three lead agents in the digest, `dave-ci` as the removal of his key. The key
+        entry and the statement are those of `KeyEntryAliceWeb` and `StatementTwoAgents`,
+        their long strings cut short in the same way.
       value:
         proto: 4
         group:
@@ -2189,6 +2189,7 @@ components:
           lead_agent_digest:
             alice-web: [1, 12]
             bob-docs: [2, 40]
+            dave-ci: [3, 0]
           key_entries:
             - signed:
                 format_version: 1
@@ -2229,6 +2230,7 @@ components:
           lead_agent_digest:
             alice-web: [1, 12]
             bob-docs: [2, 40]
+            dave-ci: [3, 0]
           key_entries:
             - signed:
                 format_version: 1
@@ -2254,6 +2256,7 @@ components:
           lead_agent_digest:
             alice-web: [1, 12]
             bob-docs: [2, 40]
+            dave-ci: [3, 0]
           key_entries: []
           lead_agent_statements: []
     GossipKeyRemoved:
@@ -2295,8 +2298,9 @@ components:
         answered this grange's one repair to it with 409 and said so. So `carries` is false,
         the address is not marked failed, nothing more is sent to it, and no exchange has
         bound an id to it. Its own request, about a group this grange does not carry, is
-        under `refusals`. Of the two lead agents a key entry is remembered for, `alice-web`
-        has a statement held, and the last statement of `bob-docs` has expired.
+        under `refusals`. Of the three lead agents an entry is remembered for, `alice-web`
+        has a statement held, the last statement of `bob-docs` has expired, and the key of
+        `dave-ci` was removed: his entry is the removal, with null for `public_key_hash`.
         `TailnetTeam` is the same moment as the sidecar reports it, `BoardTeam` as the board
         shows it, and `GossipHeld` as gossip carries it.
       value:
