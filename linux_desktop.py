@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import desktop
@@ -21,6 +22,22 @@ SECRET_TOOL = "/usr/bin/secret-tool"    # libsecret-tools: the desktop's keyring
 SECRET_SERVICE = "agent-grange-viz"     # the keyring items the viewer keeps for itself
 SECRET_NAME = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 SECRET_TIMEOUT_S = 30           # the keyring may be asking the user to unlock it
+
+
+def _use_system_libraries() -> None:
+    """PyInstaller's Linux bootloader puts the packaged app's own libraries on LD_LIBRARY_PATH,
+    and every program started from here would load those: the system's secret-tool with the
+    libraries of the day the package was built. Give them back the path from before. This
+    process is not affected, since the loader read the variable when it started."""
+    if getattr(sys, "frozen", False) and "LD_LIBRARY_PATH" in os.environ:
+        before = os.environ.pop("LD_LIBRARY_PATH_ORIG", None)
+        if before is None:
+            del os.environ["LD_LIBRARY_PATH"]
+        else:
+            os.environ["LD_LIBRARY_PATH"] = before
+
+
+_use_system_libraries()         # while loading: before anything here or elsewhere starts a program
 
 
 def xdg_folder(name: str, otherwise: str) -> Path:

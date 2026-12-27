@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Linux's side of desktop.py. Nothing here needs Linux to run."""
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,22 @@ def test_a_variable_that_names_no_absolute_folder_is_ignored(monkeypatch, value)
         monkeypatch.delenv(name, raising=False) if value is None else monkeypatch.setenv(name, value)
     assert LinuxDesktop().app_data_dir("app") == Path.home() / ".config" / "app"
     assert LinuxDesktop().app_log_dir("app") == Path.home() / ".local" / "state" / "app"
+
+
+@pytest.mark.parametrize("frozen, env, expected", [
+    (True, {"LD_LIBRARY_PATH": "/app/_internal"}, None),
+    (True, {"LD_LIBRARY_PATH": "/app/_internal", "LD_LIBRARY_PATH_ORIG": "/opt/mine"}, "/opt/mine"),
+    (True, {}, None),
+    (False, {"LD_LIBRARY_PATH": "/opt/mine"}, "/opt/mine"),          # from a checkout it is the user's own
+])
+def test_programs_the_packaged_app_starts_use_the_systems_libraries(frozen, env, expected):
+    """The packaged app is started with its own libraries first on the path, and secret-tool,
+    started from here, is the system's: it gets the path from before."""
+    code = (f"import os, sys; sys.frozen = {frozen}; import linux_desktop\n"
+            "print(os.environ.get('LD_LIBRARY_PATH'), 'LD_LIBRARY_PATH_ORIG' in os.environ)")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          cwd=Path(linux_desktop.__file__).parent, env={"PATH": "/usr/bin:/bin", **env})
+    assert done.stdout.strip() == f"{expected} False", done.stderr
 
 
 # ---- the secrets the viewer keeps for itself: the desktop's keyring ---------------------------------
