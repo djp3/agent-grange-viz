@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+import linux_desktop
+
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = (ROOT / "VERSION").read_text().strip()
 
@@ -27,6 +29,15 @@ def test_the_package_asks_for_what_its_window_is_made_with():
     host = (ROOT / "linux" / "host.py").read_text()
     assert 'require_version("Gtk", "4.0")' in host and 'require_version("Vte", "3.91")' in host
     assert asks["Maintainer"] == ["djp3"]
+
+
+def test_the_package_asks_for_the_tool_that_reaches_the_keyring():
+    """secret-tool is libsecret-tools', which a new Ubuntu does not have. The package recommends
+    it, so that it comes along unless it is turned away: the viewer runs without it, and
+    says then that it has nowhere to keep a passphrase."""
+    asks = control()
+    assert asks["Recommends"] == ["libsecret-tools"] and "libsecret-tools" not in asks["Depends"]
+    assert linux_desktop.SECRET_TOOL == "/usr/bin/secret-tool"
 
 
 def test_the_menu_entry_and_the_window_have_one_name():

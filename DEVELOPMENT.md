@@ -73,7 +73,8 @@ What differs between the Mac and Linux is behind `desktop.py`, and no other modu
 - what to call the computer on screen: "this Mac";
 - where a secret is kept, and under what name it is told to the user (`keep_secret`,
   `read_secret`, `secret_store`): the Keychain on the Mac, through Apple's `security`, and the
-  desktop's keyring on Linux, through libsecret's `secret-tool`. A secret goes to either on its
+  desktop's keyring on Linux, through libsecret's `secret-tool`, which the Linux package
+  recommends (`libsecret-tools`) and does not need. A secret goes to either on its
   standard input and never on a command line. No test reaches the real one
   (`no_secret_store` in `tests/conftest.py`).
 
