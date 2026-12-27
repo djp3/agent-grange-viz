@@ -60,7 +60,9 @@ def secret_tool() -> str:
 def read_secret(name: str) -> tuple[tuple[str, ...], str]:
     """A secret keep_secret() put in the keyring, as (forms, why not). It is what secret-tool
     writes, whole: the tool ends it with a line feed for a terminal and not for a program, so
-    a line feed at the end is the secret's own."""
+    a line feed at the end is the secret's own. Where there is none the tool ends with 1 and
+    says nothing; it ends with 1 as well when the keyring cannot be reached or stays locked,
+    and then says why, which is how the two are told apart."""
     tool = secret_tool()
     if not tool:
         return (), "secret-tool is not installed"
@@ -73,6 +75,9 @@ def read_secret(name: str) -> tuple[tuple[str, ...], str]:
         return (), "the keyring did not answer"
     except OSError:
         return (), "secret-tool would not run"
+    if r.returncode != 0 and (r.returncode != 1 or r.stderr.strip()):
+        log.info("reading a secret from the keyring failed (exit %d)", r.returncode)
+        return (), "the keyring would not give it"
     if r.returncode != 0 or not r.stdout:
         return (), "the keyring holds none"
     try:

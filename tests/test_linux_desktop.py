@@ -50,12 +50,12 @@ NAME = "sign-key/mira-reader"
 ROOT = Path(linux_desktop.__file__).parent
 
 
-def _secret_tool(monkeypatch, code=0, out=b"", there=True):
+def _secret_tool(monkeypatch, code=0, out=b"", there=True, err=b""):
     calls = []
 
     def run(cmd, **kwargs):
         calls.append((cmd, kwargs))
-        return subprocess.CompletedProcess(cmd, code, out, b"")
+        return subprocess.CompletedProcess(cmd, code, out, err)
     monkeypatch.setattr(linux_desktop.subprocess, "run", run)
     monkeypatch.setattr(linux_desktop, "secret_tool", lambda: linux_desktop.SECRET_TOOL if there else "")
     return calls
@@ -103,6 +103,21 @@ def test_a_secret_is_kept_and_read_as_utf8_whatever_the_locale_writes_text_in(tm
     body = (f"print(ascii((linux_desktop.keep_secret(NAME, {secret!a}), linux_desktop.read_secret(NAME))))")
     assert _a_python_of_its_own(tmp_path, body, LC_ALL="C") == ascii(("", ((secret,), "")))
     assert (tmp_path / "secret-tool.kept").read_bytes() == secret.encode("utf-8")
+
+
+@pytest.mark.parametrize("code, err", [
+    (1, b"secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY\n"),     # no session to ask
+    (1, b"secret-tool: The name org.freedesktop.secrets was not provided by any .service files\n"),
+    (1, b"secret-tool: secret does not contain a textual password\n"),
+    (2, b"usage: secret-tool lookup attribute value ...\n"), (2, b""), (-9, b""), (127, b"")])
+def test_a_keyring_that_cannot_be_asked_is_not_one_that_holds_none(monkeypatch, code, err):
+    """secret-tool ends with 1 and says nothing when there is no such secret. Anything else is
+    a keyring that did not give it: the secret may well be there, and is not to be asked for
+    again as if it were not."""
+    _secret_tool(monkeypatch, code=code, err=err, out=b"")
+    assert REAL_READ_SECRET(NAME) == ((), "the keyring would not give it")
+    _secret_tool(monkeypatch, code=1, err=b" \n")
+    assert REAL_READ_SECRET(NAME) == ((), "the keyring holds none")
 
 
 @pytest.mark.parametrize("secret", ["hay\n", "hay\n\n", "\n", "a\rb", "a\r\nb", " hay ", "hay\t"])
