@@ -168,8 +168,8 @@ Under the title bar, from top to bottom:
   key entry and its statement with its agents. It
   is the grange's answer, not something the app worked out, so it can be held against what the
   rows above say. A key or a signature is shown by its two ends, with its length. One thing is
-  taken out: the digest's entry for a lead agent whose key was removed, and the pane's first
-  row then says how many it is without.
+  taken out: the digest's entry for a lead agent whose key was removed, and the head of the
+  pane then says how many it is without.
 - **The bar at the foot**: the [keys](#keys), each one lit beside what it does, and at the
   far end what a column's three marks mean.
 
@@ -354,11 +354,13 @@ behind it is section 5.5 of agent-grange's requirements.
 [docs/data-sources.md](docs/data-sources.md) is the survey that came before them.
 
 **The demo** fills every row. `--demo` (or **Viewer ▸ Show the Demo**) runs a made-up team of
-thirteen granges and sixteen lead agents through a four-minute loop: a lid closes, a path
+fourteen granges and sixteen lead agents through a four-minute loop: a lid closes, a path
 falls back to DERP, a private build carries another group, a lead agent's key is replaced, a
 teammate joins, a lead agent stops and its statement runs out, a grange restarts, a device
 without the tag knocks, an image goes stale, headscale becomes unreachable, the grange loses
-its sidecar's socket, and the sidecar container stops. A statement stands for a minute there,
+its sidecar's socket, and the sidecar container stops. Every loop after the first begins
+with a removal: the teammate who joined has left, the key of her lead agent is removed, and
+that lead agent is shown nowhere until she joins again. A statement stands for a minute there,
 so that one loop shows it running out; a real lead agent's stands for five. Every name and
 number in it is invented, and the screen says so.
 

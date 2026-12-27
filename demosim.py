@@ -1504,9 +1504,11 @@ class Sim:
         return [e for e in self.events if e.t >= self.now - seconds and (kinds is None or e.kind in kinds)]
 
     def next_scenario(self) -> float:
-        """Seconds until the next scripted moment, for an `e` key that jumps to it."""
-        marks = (20, 35, 50, 60, 68, 74, 80, 88, 108, 110, 112, 125, 131, 132, 140, 150, 160, 162, 170, 185, 190,
-                 196, 210, 211, 225, 230, 235)
+        """Seconds until the next scripted moment, for an `e` key that jumps to it. The one at 10
+        is of every loop but the first, where carol-docs has no key to remove yet."""
+        marks = (10, 20, 35, 50, 60, 68, 74, 80, 88, 108, 110, 112, 125, 131, 132, 140, 150, 160, 162, 170, 185,
+                 190, 196, 210, 211, 225, 230, 235)
         pos = self.now % LOOP
-        nxt = next((m for m in marks if m > pos + 0.5), marks[0] + LOOP)
+        ahead = [m for m in marks if m > pos + 0.5 and (m != 10 or self.now >= LOOP)]
+        nxt = ahead[0] if ahead else marks[0] + LOOP     # into the next loop, which is not the first
         return nxt - pos - 0.5

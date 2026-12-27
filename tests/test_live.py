@@ -495,6 +495,95 @@ def test_why_a_statement_went_waits_for_the_mesh_to_show_the_entry_that_was_take
     assert off()[1] == ("carol-api", "its key was replaced") and src.snapshot().leads == []
 
 
+def test_why_a_statement_went_in_a_group_that_is_not_shown_waits_for_that_groups_mesh(grange):
+    """Only the mesh of the group shown is read. A statement that goes before its time in
+    another group waits for that group's own mesh to say which entry took its key's place,
+    and that mesh is read when the group is next shown: however long after."""
+    two_groups(grange)
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(5)
+    grange.set_leads([], group="staging")                # bob-docs's key is removed, with default shown
+    grange.mesh["staging"]["lead_agents"] = [removed("bob-docs", 2), known("carol-api")]
+    src.poll_api()
+    clock.tick(15)
+    src.poll_api()                                       # rounds of default go by, and say nothing of staging
+    assert grange.asked_mesh() == ["default"] * 3
+    src.choose("staging")
+    assert src.poll_group()
+    snap = src.snapshot()
+    assert [(c.lead, c.kind, c.note) for c in snap.news] == [("bob-docs", "off", "its key was removed")]
+    assert [la.name for la in snap.leads] == ["carol-api"]
+
+
+def test_a_removal_older_than_a_statements_key_is_not_why_the_statement_went(grange):
+    """The mesh in hand may be older than the board. A lead agent whose key was removed is
+    given another, signs, and that key is replaced in turn, all before a mesh shows any of
+    it: the removal in hand is of an older serial than the key the statement was signed
+    with, and is not what dropped it. What did is asked of the next mesh, as ever."""
+    grange.mesh = mesh("djp3", lead_agents=[removed("bob-docs", 2), removed("carol-api", 2)])
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(5)
+    grange.set_leads([lead("bob-docs", 1, key_serial=3), lead("carol-api", 1, key_serial=3)])
+    src.poll_api()                                       # each has key 3, and the mesh still says removed
+    clock.tick(5)
+    grange.set_leads([])                                 # and each statement goes before its time
+    src.poll_api()
+
+    def off() -> list:
+        return [(c.lead, c.note) for c in src.snapshot().news if c.kind == "off"]
+
+    assert off() == [("bob-docs", "its key was replaced"), ("carol-api", "its key was replaced")]
+    clock.tick(1)                                        # the mesh catches up: key 4 for one, a removal for the other
+    grange.mesh["lead_agents"] = [known("bob-docs", 4), removed("carol-api", 4)]
+    src.poll_api()
+    assert off() == [("bob-docs", "its key was replaced"), ("carol-api", "its key was removed")]
+    assert [la.name for la in src.snapshot().leads] == ["bob-docs"]
+
+
+def test_a_mesh_read_long_after_a_statement_went_says_why_only_where_nothing_came_between(grange):
+    """The mesh shows a lead agent's newest entry. Read more than ten seconds after a statement
+    went, that may be a removal of the key that had replaced the statement's: another matter,
+    and nothing told is changed. A removal whose serial is the next after the statement's
+    key's took that key's place itself, whenever it is read."""
+    grange.set_leads([lead("bob-docs", 2), lead("carol-api", 1)])
+    whole = mesh("djp3", lead_agents=[known("bob-docs", 1, 1, WALL + 300.0, 2),
+                                      known("carol-api", 1, 1, WALL + 300.0, 1)])
+    grange.mesh = whole
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(5)
+    grange.set_leads([])                                 # both go, and the mesh route answers nothing
+    grange.mesh = None
+    src.poll_api()
+
+    def off() -> list:
+        return [(c.lead, c.note) for c in src.snapshot().news if c.kind == "off"]
+
+    assert off() == [("bob-docs", "its key was replaced"), ("carol-api", "its key was replaced")]
+    clock.tick(61)                                       # until it is asked again, a minute later: by then
+    whole["lead_agents"] = [removed("bob-docs", 3), removed("carol-api", 2)]     # bob-docs's key 2 is removed too
+    grange.mesh = whole
+    src.poll_api()
+    assert src.snapshot().has_mesh and src.snapshot().leads == []
+    assert off() == [("bob-docs", "its key was replaced"), ("carol-api", "its key was removed")]
+
+
+def test_nothing_waits_for_the_mesh_of_a_group_the_grange_no_longer_carries(grange):
+    two_groups(grange)
+    src, clock = source(grange)
+    src.poll_api()
+    clock.tick(5)
+    grange.set_leads([], group="staging")
+    src.poll_api()
+    assert list(src._cut_short) == [("staging", "bob-docs")]
+    grange.carry("default")                              # staging is taken out of its .env
+    grange.set_leads([lead("alice-web", 2)])
+    src.poll_api()
+    assert src.snapshot().me.groups == ("default",) and not src._cut_short
+
+
 def test_a_lead_agent_that_expired_before_its_key_was_removed_expired(grange):
     """What is said of why it went is why its statement went. A removal that comes later takes
     it off the list of lead agents and changes nothing that was told."""

@@ -162,6 +162,12 @@ def removed_in(mesh: dict) -> dict:
             and "public_key_hash" in la and la["public_key_hash"] is None}
 
 
+def _newer(serial, than) -> bool:
+    """Whether the key entry with `serial` is a newer one than the entry with the serial `than`
+    (R4.14). An entry whose serial is not a number is newer than none."""
+    return isinstance(serial, int) and (not isinstance(than, int) or serial > than)
+
+
 def boards(picture: dict) -> dict:
     """group -> {lead agent id -> Said}, for every group a /v1/agents answer lists, in its order."""
     out: dict = {}
@@ -257,7 +263,7 @@ class LiveSource:
                                                      # how long that statement had left when first seen)
         self._cut_short: dict = {}                   # (group, lead agent id) -> (the key serial of a statement
                                                      # that went off the board before its time, when): the mesh
-                                                     # has yet to say what took that key's place
+                                                     # of that group has yet to say what took that key's place
 
     # ------------------------------------------------------------------ model.Source
     def start(self) -> None:
@@ -495,14 +501,16 @@ class LiveSource:
                 # lead agent is taken (R5.6). Which it was is told by the time it had left. A newer
                 # entry is another key or a removal (R4.23), and the mesh says which: as it was
                 # last read here, and as it is read next (_on_mesh), which is where a removal that
-                # was just taken shows.
+                # was just taken shows. The mesh in hand may be older than the statement: a removal
+                # it shows is the newer entry only with a higher serial than the statement's key.
                 why, removed = {}, self._removed(group)
                 for lead, was in self._boards.get(group, {}).items():
                     if lead not in leads and was.expires_at is not None:
                         expired = was.expires_at / 1000.0 <= wall + EXPIRY_SLACK_S
+                        gone = _newer(removed.get(lead), was.key_serial)
                         why[lead] = ("its statement expired" if expired else
-                                     "its key was removed" if lead in removed else "its key was replaced")
-                        if not expired and not quiet and lead not in removed:
+                                     "its key was removed" if gone else "its key was replaced")
+                        if not expired and not quiet and not gone:
                             self._cut_short[(group, lead)] = (was.key_serial, now)
                 self._watches.setdefault(group, Watch()).take({lead: s.agents for lead, s in leads.items()}, now,
                                                               quiet=quiet, why=why)
@@ -517,6 +525,8 @@ class LiveSource:
                 del self._terms[key]
             for group in [g for g in self._watches if g not in said]:     # a group it no longer carries
                 del self._watches[group]
+            for key in [k for k in self._cut_short if k[0] not in said]:  # and its mesh will not be read
+                del self._cut_short[key]
             self._picture, self._picture_at, self._boards = body, now, said
             self._cursor, self._incarnation = cursor, incarnation
             return restarted
@@ -552,21 +562,30 @@ class LiveSource:
         """A statement that went off the board before its time was told to have gone because its
         key was replaced. With a mesh answer in hand, say so where the key was removed instead
         (R4.23). An answer may be of a moment before the grange took the newer entry, so the
-        question stays open until one shows that entry, or CUT_SHORT_S have passed."""
+        question stays open until one shows that entry, or CUT_SHORT_S have passed.
+
+        Only the mesh of the group shown is read. What went in another group waits for that
+        group's own mesh, however long it is until that group is shown.
+
+        An answer that comes later than CUT_SHORT_S shows the newest entry of now, which may
+        have come after the one that took the key's place: a removal of a key that had itself
+        replaced the statement's. Then a removal is taken for what took the key's place only
+        where its serial is the next after that key's, since nothing came between the two. It
+        is the serial agent-grange's own tool gives a removal (R8.16)."""
         removed = removed_in(mesh)
         serial = {la.get("lead_agent"): la.get("key_serial") for la in mesh.get("lead_agents") or ()
                   if isinstance(la, dict)}
         for (of, lead), (was, at) in list(self._cut_short.items()):
-            waited = now - at > CUT_SHORT_S
-            if of == group:
-                newer = isinstance(serial.get(lead), int) and (not isinstance(was, int) or serial[lead] > was)
-                if not newer and not waited:
-                    continue                         # the entry that took its place is not in this answer yet
-                watch = self._watches.get(group)
-                if newer and lead in removed and watch is not None:
-                    watch.explain(lead, "its key was removed")
-            elif not waited:
+            if of != group:
                 continue                             # of another group, whose own mesh is to say
+            newer = _newer(serial.get(lead), was)
+            late = now - at > CUT_SHORT_S
+            if not newer and not late:
+                continue                             # the entry that took its place is not in this answer yet
+            took = newer and lead in removed and (not late or (isinstance(was, int) and serial[lead] == was + 1))
+            watch = self._watches.get(group)
+            if took and watch is not None:
+                watch.explain(lead, "its key was removed")
             del self._cut_short[(of, lead)]
 
     def _appeared(self, gid: str, entry: dict, now: float) -> None:

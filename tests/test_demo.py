@@ -1,13 +1,14 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The demo source: the simulation's scripted moments as model.Snapshots of a grange of
-agent-grange 1.2.0, its controls, and that it passes on only what a grange and its sidecar
+agent-grange 1.3.0, its controls, and that it passes on only what a grange and its sidecar
 could know."""
 from __future__ import annotations
 
 import base64
 import dataclasses
 import json
+import pathlib
 import re
 import time
 
@@ -747,8 +748,36 @@ def test_next_moment_stops_before_each_moment_of_the_loop_and_goes_on_into_the_n
         source.next_moment()
         stops.append(source.sim.now + 0.5)
         source.advance(0.5)
-    assert stops[:6] == [20, 35, 50, 60, 68, 74] and stops[-3:] == [235, 240 + 20, 240 + 35]
+    assert stops[:6] == [20, 35, 50, 60, 68, 74] and stops[-3:] == [235, 240 + 10, 240 + 20]
     assert {110, 162, 170, 190} <= set(stops) and 200 not in stops
+    assert 10 not in stops, "nothing happens at 10 in the first loop: carol-docs has no key to remove yet"
+
+
+def test_next_moment_stops_before_a_key_is_removed():
+    source = DemoSource(start=236)                    # carol left at 235
+    source.next_moment()
+    assert source.sim.now == 240 + 9.5 and lead(source.snapshot(), "carol-docs").held, "half a second before it"
+    source.advance(1.0)
+    gone = source.snapshot()
+    assert lead(gone, "carol-docs") is None and told(gone, "carol-docs")[-1] == ("off", 0, "its key was removed")
+
+
+def test_the_readme_counts_the_demos_team_as_the_demo_has_it():
+    """Under the picture, and where it tells of the demo: your grange is one of them."""
+    readme = " ".join((pathlib.Path(__file__).parent.parent / "README.md").read_text().split())
+    words = dict(zip(range(10, 21), "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
+                                    "nineteen twenty".split()))
+    sim = DemoSource(start=0).sim
+    granges, leads = words[len(sim.team)], words[len(sim.team_leads)]
+    assert re.findall(r"a made-up team of (\w+) granges", readme) == [granges, granges]
+    assert f"a made-up team of {granges} granges and {leads} lead agents" in readme
+
+
+def test_the_readme_tells_of_the_key_the_demo_removes():
+    readme = " ".join((pathlib.Path(__file__).parent.parent / "README.md").read_text().split())
+    told = readme[readme.index("**The demo** fills every row."):readme.index("## What it reads")]
+    assert "a lead agent's key is replaced" in told and "the key of her lead agent is removed" in told
+    assert "Every loop after the first" in told, "as the loop has it: carol-docs has no key to remove in the first"
 
 
 def test_a_snapshot_is_cheap_enough_for_four_a_second():
