@@ -99,7 +99,7 @@ with its notes. **agent-grange-viz ▸ Check for Updates…** checks now. (Versi
 once.)
 
 You need macOS 27 (Golden Gate) or later on Apple silicon. To watch something real you also
-need a grange running on this Mac ([agent-grange](https://github.com/djp3/agent-grange) 1.3.0
+need a grange running on this Mac ([agent-grange](https://github.com/djp3/agent-grange) 1.5.0
 or later: `cd docker && make up`). Without one the app says so, and **Viewer ▸ Show the Demo** (⌘D)
 shows a made-up team instead.
 
@@ -344,9 +344,12 @@ The app reads the grange's API and nothing else.
 | `POST /v1/tailnet/ping` | the round trip in the tailnet row: the grange asks its sidecar for one ping when the app asks for one |
 | `GET /v1/mesh/gossip` | the **raw gossip pane**: one lead agent's gossip message, asked for only while the pane is open, for the lead agent picked, once a second |
 
-The app reads a grange of agent-grange 1.3.0, which speaks version 4 of the gossip protocol.
-An older grange answers in another shape: the diagnosis then says which version it speaks, and
-the rows the app cannot read from it say *not known*. Where a grange has not answered a route
+The app reads a grange of agent-grange 1.5.0, which speaks version 5 of the gossip protocol
+and answers over an encrypted connection alone. A grange before 1.5.0 speaks plain HTTP, which
+the app never does: the window says that what answers there does not speak TLS, and sends it
+nothing. A grange that speaks another version of the protocol answers in another shape: the
+diagnosis then says which version it speaks, and the rows the app cannot read from it say
+*not known*. Where a grange has not answered a route
 at all, the app asks again once a minute, and at once when the grange restarts; until then the
 rows that route would fill read *not known*, and their tips say that this is why.
 
@@ -368,7 +371,8 @@ number in it is invented, and the screen says so.
 ## What it reads, and what it never does
 
 - **The grange's API**, on `127.0.0.1` and port 7788 unless the settings name another address
-  or another port: the routes above. It never sends `PUT /v1/statement` or
+  or another port: the routes above, each over an encrypted connection to the grange whose
+  fingerprint you confirmed, and each signed. It never sends `PUT /v1/statement` or
   `PUT /v1/key`: those are a lead agent's voice and a super user's, and the app has none. Its
   one `POST` asks the grange for a ping to one
   teammate's sidecar. A packet goes out, and nothing the grange holds changes but the last
@@ -425,25 +429,56 @@ The log records what changed about reaching the grange and its sidecar, why anyt
 and any crash; never who is on the board, nor any agent's name. If the viewer inside the window ever stops, the
 window says so and **Restart Viewer** in the menu (⌘R, or Ctrl+Shift+R on Linux) starts it again.
 
-The settings file holds which grange is read and the name of the key file its calls are signed
-with, and no secret: the key's passphrase is kept in the system's own store (the Keychain on
-the Mac, the desktop's keyring on Linux) and in no file of the app's.
+The settings file holds which grange is read, the fingerprint you confirmed for each grange,
+and the name of the key file the calls are signed with, and no secret: the key's passphrase is
+kept in the system's own store (the Keychain on the Mac, the desktop's keyring on Linux) and
+in no file of the app's.
 
 | key | default | meaning |
 |-----|---------|---------|
 | `grange_host` | `127.0.0.1` | the address of the grange to read: an IP address or a host's name |
 | `grange_port` | `7788` | its port there (1 to 65535) |
+| `grange_tls_keys` | `{}` | the fingerprint you confirmed for each grange, by its address and port: `{"127.0.0.1:7788": "sha256:…"}`. The settings screen writes it |
 | `grange_key_file` | `` | the file of the read-only agent's private key the viewer signs its calls with; empty for none |
 
 A key the file gets wrong is ignored, and the default used. So is a key the app no longer
 has.
 
+### The grange's fingerprint
+
+Every connection to a grange is encrypted: TLS 1.3, with a key exchange that holds against a
+quantum computer as well (X25519MLKEM768), and no plain HTTP to fall back to. No authority
+vouches for a grange. Each has a key of its own, made at its first start, and the hash of
+that key is its **fingerprint**: `sha256:` and 64 digits. The viewer holds each address it
+reads to one fingerprint, as `ssh` holds a host to its key.
+
+1. **The first time**, the viewer sends the grange nothing. The window says that it shows a
+   fingerprint nobody has confirmed, and `s` opens the settings, which show it.
+2. **Compare it** with the one the grange printed: `make up` prints its TLS key in
+   agent-grange, and `make info` prints it again. For a grange on another computer, compare it
+   with the one its user sent you, by a way nobody on the network can change: in person, by
+   voice, or in a message you both trust.
+3. **Confirm it**, with the button under it (Tab reaches it, Enter presses it). From then on
+   the viewer reads that grange, sends nothing to whatever shows another fingerprint at its
+   address, and does not ask again.
+
+If the grange at an address shows **another fingerprint** later, the viewer sends it nothing,
+and the window and the settings show both: the one you confirmed, and the one shown now.
+Either the grange has a new key (`make new-tls-key`, or its volume was lost) or something
+else answers there, and the viewer cannot tell which. It looks again by itself, and goes on
+once the confirmed one is back. **Forget the old one**, in the settings, only when the
+grange's user says the key is new; the new one is then shown to compare and confirm, as the
+first was.
+
+A fingerprint is no secret. What is confirmed is kept in the settings file, by address and
+port, in the form agent-farm and agent-frolic keep theirs.
+
 ### The key the viewer signs with
 
-A grange of agent-grange 1.3.0 answers no call that is not signed, the ones that only read
-included. The viewer signs as a **read-only agent**: a name your group's super user makes a
-key for, which a grange lets read and never write. Until it has that key, the window says
-that the grange turns its calls away, and why.
+A grange answers no call that is not signed, the ones that only read included, and the
+viewer makes none without a key. It signs as a **read-only agent**: a name your group's super
+user makes a key for, which a grange lets read and never write. Until it has that key open,
+the window says that it sends the grange nothing, and why.
 
 1. The super user makes the key, in agent-grange: `make new-key ID=<name> READ_ONLY=1`. Two
    files come of it, `<name>-private.pem` and `<name>-entry-<serial>.json`, and both are
@@ -461,9 +496,6 @@ the app's package recommends); without it the passphrase is asked for at each st
 Only a read-only agent's key is taken. A lead agent's key, which can put agents on a board, is
 turned away by its entry file. So is any key with no entry file beside it, which is what a
 super user's key is: the viewer only reads, and is not where a key that can write should lie.
-
-A grange before 1.3.0 takes the viewer's calls signed or not, so a key that is set does no
-harm there.
 
 ### A grange somewhere else
 
@@ -483,19 +515,23 @@ two ways to tell it.
 
   It wins over the settings as the viewer starts, and the settings screen says what was taken
   from it: without the brackets, `::1:7788` is one address and no port. `--port N`, from a
-  checkout, still names another port.
+  checkout, still names another port. An address may begin with `https://`, which is how a
+  grange is read whether that is said or not; one that begins with `http://` is refused.
 
-A grange opens its port to its own computer only. From agent-grange 1.3.0 it answers signed
-calls alone, but its answers are not encrypted: whoever can see them on their way reads
-everything this window shows. So the port of a grange on another computer has to be brought
-to you, and SSH does that, asks who you are, and hides what passes:
+A grange opens its port to its own computer only, until its user opens it further:
+`GRANGE_PUBLISH_ADDRESS` in the grange's `.env` names the address of its computer the port is
+published on. Give the viewer that address. What passes is encrypted, and the viewer sends
+nothing until the grange there has shown the fingerprint you confirmed, so nobody on the way
+reads what this window shows, and nothing else at that address is taken for the grange. Have
+its user send you the fingerprint first (see [The grange's fingerprint](#the-granges-fingerprint)).
+
+A tunnel brings a grange's port to you where it is not opened, and asks who you are:
 
     ssh -N -L 17788:127.0.0.1:7788 you@the-other-computer
 
-While that runs the grange is at `127.0.0.1`, port `17788`. Where a grange's port is
-published on an address of its computer instead, give that address, and publish it only to a
-network you trust. Whichever way it is reached, what the viewer calls yours is then that
-grange's, and the fixes it names are for the computer that grange runs on. Its clock need
+While that runs the grange is at `127.0.0.1`, port `17788`, and its fingerprint is confirmed
+for that address and port. Whichever way it is reached, what the viewer calls yours is then
+that grange's, and the fixes it names are for the computer that grange runs on. Its clock need
 not agree with yours: the time a statement has left is held against the grange's own clock,
 which each of its answers is stamped with.
 

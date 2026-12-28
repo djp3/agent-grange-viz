@@ -3,7 +3,7 @@
 """
 The demo source: `python main.py --demo` draws the whole Stack on made-up data, so every row
 can be seen without a team to watch. It plays demosim.py's simulation and maps what one grange
-of agent-grange 1.3.0 could tell a viewer onto model.Snapshot, as GET /v1/mesh, GET /v1/agents
+of agent-grange 1.5.0 could tell a viewer onto model.Snapshot, as GET /v1/mesh, GET /v1/agents
 and GET /v1/tailnet would.
 
 It passes on only what a real grange could know, of itself and of its sidecar: the Sim's links,

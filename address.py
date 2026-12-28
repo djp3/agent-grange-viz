@@ -17,11 +17,18 @@ either kind, or a host's name. The port is a TCP port.
     parse("[fd7a::5]:17981")       ("fd7a::5", 17981)
     parse("grange")                ("grange", None)
     parse(":17981")                (None, 17981)
+    parse("https://grange:17981")  ("grange", 17981)
+    parse("http://grange:17981")   ValueError: a grange is asked over an encrypted connection alone
     written("fd7a::5", 7788)       "[fd7a::5]:7788"
 
 An address is typed by a person, read from a file, or taken from the environment, and it is
 drawn on the screen and written in the log. So what is taken for one is narrow: nothing with
 a space or a control character in it is an address, and none is ever passed on as it came.
+
+agent-farm and agent-frolic have the same module, for the grange each of them speaks to: the
+three take the same words for an address, so what names a grange to one names it to the others.
+What is said here of https:// and http:// is agent-grange's rule for all three (its requirements,
+R5.52): a grange is asked over an encrypted connection and in no other way (grange_tls.py).
 """
 from __future__ import annotations
 
@@ -37,6 +44,7 @@ LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")      # and each p
 PLAIN = re.compile(r"[0-9A-Za-z:.%_\[\]-]+")       # every character an address or a name is written in
 ADDRESS_WORDS = "an IP address or a host's name"
 PORT_WORDS = f"a number from 1 to {PORT_MOST}"
+PLAIN_HTTP = "http:// is not encrypted, and no grange is asked without that: give it as https://"
 
 
 def host_of(text) -> Optional[str]:
@@ -81,9 +89,18 @@ def port_of(value) -> Optional[int]:
 def parse(text: str) -> tuple:
     """(address, port) from what names a grange in one piece: an address, an address and a
     port with a colon between, or a colon and a port. Each is None where it was not given. An
-    IPv6 address is in brackets before a port. ValueError, saying what is wrong, when any of
-    what was given is not what it should be: half of it is not taken without the rest."""
+    IPv6 address is in brackets before a port. It may begin with https://, which is how a grange
+    is asked whether that is said or not, and may not with http://. ValueError, saying what is
+    wrong, when any of what was given is not what it should be: half of it is not taken without
+    the rest."""
     text = text.strip()
+    scheme, said, rest = text.partition("://")
+    if said:
+        if scheme.lower() == "http":
+            raise ValueError(PLAIN_HTTP)
+        if scheme.lower() != "https":
+            raise ValueError("what comes before :// is not https")
+        text = rest.removesuffix("/")
     if text.startswith("["):
         host, bracket, rest = text.partition("]")
         host, port = host + bracket, rest[1:] if rest.startswith(":") else None

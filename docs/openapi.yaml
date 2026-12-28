@@ -2,19 +2,49 @@ openapi: 3.1.0
 info:
   title: agent-grange local API
   version: 2.1.0
-  summary: The loopback API of a grange of agent-grange release 1.3.0, the four routes agent-grange-viz reads the mesh, one lead agent's gossip and the tailnet from among them.
+  summary: The local API of a grange of agent-grange release 1.5.0, the four routes agent-grange-viz reads the mesh, one lead agent's gossip and the tailnet from among them.
   license:
     name: GPL-3.0-or-later
     identifier: GPL-3.0-or-later
   description: |
     One grange runs on each developer's machine, beside a Tailscale sidecar. This document
-    describes the API it serves on `127.0.0.1:${GRANGE_PORT}` in agent-grange release 1.3.0,
-    in which a lead agent signs what a board shows and a group's super user can remove a lead
-    agent's key.
+    describes the API it serves on `127.0.0.1:${GRANGE_PORT}` in agent-grange release 1.5.0,
+    in which a lead agent signs what a board shows, a group's super user can remove a lead
+    agent's key, every call is signed, and the port speaks TLS 1.3 and nothing else.
 
     The contract is agent-grange's requirements (`docs/requirements.md`, as revised on
-    2026-12-23 for release 1.2.0 and on 2026-12-26 for release 1.3.0). Where this document and
-    they disagree, they are right and this document is to be corrected.
+    2026-12-23 for release 1.2.0, on 2026-12-26 for release 1.3.0 and on 2026-12-27 for
+    releases 1.4.0 and 1.5.0). Where this document and they disagree, they are right and this
+    document is to be corrected.
+
+    ## The encrypted port, from release 1.5.0
+
+    The routes, the bodies and the signed headers below are as they were in releases 1.3.0
+    and 1.4.0. What release 1.5.0 changes is the connection they travel on (section 5.8 of
+    the requirements, R5.50 to R5.53), on the grange's own machine as from another:
+
+    - The port speaks TLS 1.3 and no older version, with one key exchange, X25519MLKEM768.
+      A caller that cannot make that exchange is refused in the handshake. A connection
+      that does not begin with a TLS handshake is closed with no answer: nothing is ever
+      answered in plain text.
+    - No authority vouches for a grange. Its certificate carries its TLS key, an ML-DSA-44
+      key it made at its first start and keeps in its volume `grange-tls`. The certificate
+      is made again at every start, and a caller looks at nothing in it but the key.
+    - The key's hash is `sha256:` and the SHA-256 of the key's 1312 bytes in 64 hexadecimal
+      digits. `make up` and `make info` print it, and `/v1/mesh` gives it as
+      `tls_public_key_hash`. It is no secret.
+    - A caller holds each address it calls to one key, as `ssh` holds a host to its key.
+      Before it sends anything it works out the hash of the key shown. With none confirmed
+      for the address it closes the connection and has a person compare the hash with the
+      one the grange's user sent; with another confirmed it closes the connection, sends
+      nothing, and says so with both. agent-grange-viz calls the hash the grange's
+      fingerprint, shows it in its settings to be confirmed, and keeps what was confirmed
+      there by address and port.
+    - A connection may serve one call after another, each signed and checked on its own.
+      agent-grange-viz makes a connection for each call.
+
+    From release 1.4.0 the port can be published on another address of the grange's machine
+    than `127.0.0.1` (`GRANGE_PUBLISH_ADDRESS`, R8.18).
 
     What release 1.3.0 adds is the removal (R4.23): a key entry with `null` for `public_key`,
     and the `public_key_hash` of a lead agent in `/v1/mesh`. It adds signed calls as well
@@ -26,7 +56,7 @@ info:
 
     ## Not yet in this document: signed calls
 
-    A grange of release 1.3.0 answers no call that is not signed (R5.44 to R5.47), and the
+    From release 1.3.0 a grange answers no call that is not signed (R5.44 to R5.47), and the
     operations below do not say so yet. Until they do, the requirements are where it is
     written, and this is the short of it:
 
@@ -52,10 +82,11 @@ info:
 
     Every operation carries `x-status`. All nine have the same value today:
 
-    - **`agreed`**: in the requirements and built. Release 1.3.0 is out, and its granges
-      answer as this document says, and ask for a signature as the section above says. A
-      grange of release 1.2.0 asks for none: its `proto` is 3, a lead agent in `/v1/mesh`
-      has no `public_key_hash`, and no key entry is a removal.
+    - **`agreed`**: in the requirements and built. Release 1.5.0 is out, and its granges
+      answer as this document says, over the encrypted port, and ask for a signature as
+      the section above says. Granges of releases 1.3.0 and 1.4.0 answer the same in plain
+      HTTP. A grange of release 1.2.0 asks for no signature: its `proto` is 3, a lead agent
+      in `/v1/mesh` has no `public_key_hash`, and no key entry is a removal.
 
     ## What a grange holds
 
@@ -157,8 +188,8 @@ info:
     - `x-source`: for a value relayed from the sidecar's daemon, where the daemon gives it: a
       field of its `status`, a counter of its user metrics, or a field of its ping result.
 servers:
-  - url: http://127.0.0.1:{port}
-    description: The grange's local API, published by the sidecar on the host's loopback.
+  - url: https://127.0.0.1:{port}
+    description: The grange's local API, published by the sidecar on the host's loopback, or on the address `GRANGE_PUBLISH_ADDRESS` names. TLS 1.3 with the grange's own key, which a caller confirms by its hash (R5.50 to R5.52).
     variables:
       port:
         default: "7788"
@@ -1573,6 +1604,11 @@ components:
             - $ref: '#/components/schemas/SuperuserKeyHash'
             - type: 'null'
           description: What this grange sends under that name for this group (R5.34). Null when it has no super user key for the group.
+        tls_public_key_hash:
+          type: string
+          pattern: '^sha256:[0-9a-f]{64}$'
+          x-rule: R5.51
+          description: 'From release 1.5.0. The hash of this grange''s TLS key, as a caller confirms it (R5.52): `sha256:` and the SHA-256 of the key''s 1312 bytes, in 64 hexadecimal digits. It is the key the connection this answer came over was held to. It is no secret.'
         incarnation:
           type: integer
           description: Of this grange's own entry (4.2), the same in every group.

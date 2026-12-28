@@ -3,8 +3,11 @@
 #       -o requirements.lock requirements.txt requirements-build.txt
 # so builds made from the lock move with it (scripts/locked_venv.sh makes a venv holding
 # exactly what the lock names, each file checked against its hash).
-# Textual draws, and the grange's API is read with the standard library. cryptography opens
-# the key file of the read-only agent the viewer signs its calls as, and signs with it
-# (ML-DSA-44, signkey.py): the same library, at the same version, as agent-farm signs with.
+# Textual draws. cryptography opens the key file of the read-only agent the viewer signs its
+# calls as, and signs with it (ML-DSA-44, signkey.py): the same library, at the same version,
+# as agent-farm signs with. pyOpenSSL makes the encrypted connection to a grange, over the
+# OpenSSL inside cryptography (grange_tls.py): the one Python is built on is too old for a
+# grange where the Linux package is made. It is at agent-farm's and agent-frolic's version.
 textual==8.2.8
 cryptography==51.0.1
+pyopenssl==26.5.1

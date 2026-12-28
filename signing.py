@@ -4,7 +4,7 @@
 What signs the viewer's calls: the key the settings name, opened once, and held while the
 viewer runs.
 
-A grange of agent-grange 1.3.0 answers no call that is not signed. The viewer signs as a
+A grange answers no call that is not signed, and the viewer makes none. It signs as a
 read-only agent, with the key in the file the settings name (settings.grange_key_file) and
 with no other kind of key: signkey.py opens the file, finds the entry file beside it that
 says whose key it is, and turns away a key that is not a read-only agent's. A Signer is that

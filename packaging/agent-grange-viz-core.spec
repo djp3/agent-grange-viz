@@ -12,10 +12,11 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 
 datas, binaries, hiddenimports = [(os.path.join(ROOT, "VERSION"), ".")], [], []
 # textual and rich ship data files and import modules lazily, so each is collected whole.
-# cryptography, which signkey.py signs with, is found from its import and needs no
-# collecting; the self-check signs once, so a build that left it out would fail there. The
-# three, and what they bring with them (requirements.lock names every one), are all the app
-# carries of anybody else's: the grange is read with the standard library.
+# cryptography, which signkey.py signs with, and pyOpenSSL, which grange_tls.py connects with,
+# are found from their imports and need no collecting; the self-check signs once and makes
+# one encrypted connection, so a build that left either out would fail there. The four, and
+# what they bring with them (requirements.lock names every one), are all the app carries of
+# anybody else's.
 for pkg in ("textual", "rich"):
     d, b, h = collect_all(pkg)
     datas += d
@@ -26,7 +27,7 @@ for pkg in ("textual", "rich"):
 # is only ever reached by its name in a string (a source chosen at run time) is not left out.
 OURS = ("apppaths", "settings", "settingsscreen", "address", "model", "theme", "fmt", "stack", "panels", "agentrow",
         "news", "raw", "board", "hints", "rows", "grangeapi", "live", "demo", "demosim", "desktop", "mac_desktop",
-        "linux_desktop", "signkey", "signing")
+        "linux_desktop", "signkey", "signing", "grange_tls")
 hiddenimports += [name for name in OURS if os.path.exists(os.path.join(ROOT, name + ".py"))]
 
 a = Analysis(

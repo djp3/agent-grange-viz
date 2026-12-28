@@ -1,22 +1,34 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The grange's API as a grange of agent-grange 1.3.0 serves it (docs/openapi.yaml), on
+The grange's API as a grange of agent-grange 1.5.0 serves it (docs/openapi.yaml), on
 127.0.0.1:<GRANGE_PORT> or at whatever address and port the viewer was given (address.py):
 GET /health, /version and /v1/agents, and the four routes the viewer reads the mesh and the
 tailnet from: GET /v1/mesh, GET /v1/mesh/gossip, GET /v1/tailnet and POST /v1/tailnet/ping.
 It is all the viewer reads. The sidecar is reached through the grange and no other way.
 
-Every call is signed when the viewer has a key to sign with (signing.py): a grange of 1.3.0
-answers no other, and one before it takes no notice of the six headers. What signs is handed
-in as `sign`, which gives the headers for a method and a request target; the target goes to
-the grange exactly as it was signed, since a grange checks the signature against the request
-line as it arrived.
+Every call goes over an encrypted connection, and never otherwise: a grange's port speaks
+TLS 1.3 and nothing else (its requirements, 5.8), on this computer as on another, and there
+is no plain HTTP here to fall back to. No authority vouches for a grange. It shows a key of
+its own, and the hash of that key, its fingerprint, is what a person compared with the one
+the grange's user has, and confirmed (grange_tls.py). `held` is the one confirmed for the
+address, and the key shown is looked at before anything is sent, at every connection.
 
-Four things are told apart, because the viewer draws each differently:
+Every call is signed (signing.py): a grange answers no other, and the viewer makes no other.
+What signs is handed in as `sign`, which gives the headers for a method and a request target;
+the target goes to the grange exactly as it was signed, since a grange checks the signature
+against the request line as it arrived. It is signed once the connection is made: a call is
+good for a minute from then.
+
+Five things are told apart, because the viewer draws each differently:
 
   • nothing answers (refused, reset, timed out): Unreachable is raised. The port is published
     by the sidecar container, so this is what a stopped sidecar looks like;
+  • nothing was sent: NotSent is raised, and says which of these it was. What answers does not
+    speak TLS ("plain": a grange from before release 1.5.0, or no grange); it speaks it as no
+    grange does ("unfit"); it shows a fingerprint that nobody has confirmed ("unconfirmed") or
+    another than the one confirmed ("changed"); or there is no key here to sign with
+    ("unsigned"). In each the connection was closed with nothing on it but a handshake;
   • the image is out of date: every route answers 503 with one JSON body naming the built
     commit, the tag's commit and the fix (R5.16). That body comes back as a Reply with
     stale=True; it is a state to show, not an error;
@@ -41,15 +53,18 @@ nothing the grange holds but the last result it keeps for that device.
 """
 from __future__ import annotations
 
+import errno
 import http.client
 import json
 import socket
+import time
 import urllib.parse
 from dataclasses import dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Optional
 
+import grange_tls
 from fmt import json_text, one_id, one_line
 from address import written
 from model import DEFAULT_HOST, DEFAULT_PORT
@@ -88,6 +103,11 @@ def cut(words: str, most: int) -> str:
     return words if len(words) <= most else words[:most - 1] + "…"
 
 
+def _tells(wrong: Exception) -> int:
+    """How much a failure at one address of a name tells, against one at another."""
+    return TELLS.get(wrong.kind, 0) if isinstance(wrong, NotSent) else 0
+
+
 def _query(**named) -> str:
     """?name=value&… for every one that has a value; nothing when none has."""
     pairs = [f"{name}={urllib.parse.quote(str(value), safe='')}" for name, value in named.items() if value]
@@ -96,6 +116,27 @@ def _query(**named) -> str:
 
 class Unreachable(OSError):
     """Nothing answered where the grange's API is: refused, reset, or silent past the timeout."""
+
+
+TELLS = {"changed": 3, "plain": 2, "unfit": 1}      # of what went wrong at each address of a name, what tells
+                                                    # the most
+
+
+class NotSent(Exception):
+    """Something answers where the grange's API is, and nothing was sent to it. `kind` says why:
+
+      plain         it does not speak TLS: a grange from before release 1.5.0, or no grange
+      unfit         it speaks TLS as no grange does, and `words` says how
+      unconfirmed   it shows a key that nobody has confirmed: `shown` is its hash, its fingerprint
+      changed       it shows another key than the one confirmed, `held`
+      unsigned      it showed the key it is held to, and there is no key here to sign a call with
+
+    Trying again comes to the same until something is done about it, by a person for all but
+    "plain" and "changed": an older grange may be updated, and the confirmed one may be back."""
+
+    def __init__(self, kind: str, shown: str = "", held: str = "", words: str = ""):
+        super().__init__(f"nothing was sent ({kind})" + (f": {words}" if words else ""))
+        self.kind, self.shown, self.held, self.words = kind, shown, held, words
 
 
 class ApiError(Exception):
@@ -166,12 +207,15 @@ def without_removed(message: Any, removed: dict) -> int:
 
 class GrangeApi:
     def __init__(self, port: int = DEFAULT_PORT, host: str = DEFAULT_HOST, timeout: float = 3.0,
-                 sign: Optional[Callable[[str, str, Optional[bytes]], dict]] = None):
+                 sign: Optional[Callable[[str, str, Optional[bytes]], dict]] = None, held: str = ""):
         self.host = host
         self.port = port
         self.timeout = timeout
         self.sign = sign                 # (method, request target, body) -> the headers that sign that call;
-                                         # None, or no headers: the call goes as it is
+                                         # None, or no headers: there is no key, and the call is not made
+        self.held = held                 # the fingerprint a person confirmed for this address and port: the
+                                         # grange is held to it at every connection. "": none, and nothing
+                                         # is sent. It may be set while calls are made: the next one goes by it
 
     # ------------------------------------------------------------------ routes
     def health(self) -> Reply:
@@ -248,24 +292,82 @@ class GrangeApi:
     def _get(self, path: str, timeout: Optional[float] = None) -> Reply:
         return self._ask("GET", path, timeout)
 
+    def _connect(self, path: str = "") -> tuple:
+        """(the encrypted connection, its socket) to the grange, which has proved the key it is held
+        to. Nothing has been sent on it. The socket is the caller's to close. `path` is what the
+        connection is for, and is in the words of an Unreachable.
+
+        A name can have several addresses, and each is tried in turn: one has failed too when
+        what answers there does not show the key held to, since nothing was sent to it. When
+        none is left the call fails for what tells the most: another key, then no encryption,
+        then whatever went wrong last. With no key held to, the first shown is the one to ask
+        a person about."""
+        there = written(self.host, self.port) + path
+        failed: Optional[Exception] = None
+        try:
+            found = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        except OSError as e:
+            raise Unreachable(f"{there}: {type(e).__name__}: {e}") from None
+        for family, kind, proto, _, where in found:
+            try:
+                sock = socket.socket(family, kind, proto)
+            except OSError as e:                       # with IPv6 turned off there is no making one for it
+                failed = failed or Unreachable(f"{there}: {type(e).__name__}: {e}")
+                continue
+            try:
+                sock.settimeout(self.timeout)
+                sock.connect(where)
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)     # as http.client sets it
+                except OSError:
+                    pass
+                return grange_tls.connect(sock, self.held, time.monotonic() + self.timeout), sock
+            except grange_tls.NotHeld as e:
+                wrong: Exception = NotSent("changed" if e.held else "unconfirmed", e.shown, e.held)
+            except grange_tls.NotEncrypted:
+                wrong = NotSent("plain")
+            except OSError as e:
+                if e.errno == errno.EPROTO:            # it answered, and as no grange does: in a few words
+                    wrong = NotSent("unfit", words=cut(one_line(e.strerror or ""), WORDS_MOST))
+                else:
+                    wrong = Unreachable(f"{there}: {type(e).__name__}: {e}")
+            sock.close()
+            if isinstance(wrong, NotSent) and wrong.kind == "unconfirmed":
+                raise wrong
+            if failed is None or _tells(wrong) >= _tells(failed):
+                failed = wrong
+        raise failed or Unreachable(f"{there}: no address to connect to")
+
     def _ask(self, method: str, path: str, timeout: Optional[float] = None, clean: bool = True) -> Reply:
         """`clean=False` hands a 200's body on as it was parsed, for the one caller that writes it
-        out again as text that is safe. Every other body, and every error's words, is cleaned."""
-        conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout or self.timeout)
-        headers = {"Accept": "application/json", "Connection": "close"}
-        if method != "GET":
-            headers["Content-Length"] = "0"            # the ping has no body
-        if self.sign is not None:
-            headers.update(self.sign(method, path, None))      # over the target as it is sent, and no body
+        out again as text that is safe. Every other body, and every error's words, is cleaned.
+
+        All of a call is done within `timeout` seconds of its connection being made, the
+        viewer's own unless another is given: a grange that answers a byte at a time gets no
+        longer than one that does not answer."""
+        over, sock = self._connect(path)
         try:
+            headers = {"Accept": "application/json", "Connection": "close"}
+            if method != "GET":
+                headers["Content-Length"] = "0"            # the ping has no body
+            # Signed now, over the target as it is sent and no body: the connection is there, and
+            # the grange on it is the one a person confirmed
+            signed = self.sign(method, path, None) if self.sign is not None else None
+            if not signed:
+                raise NotSent("unsigned", held=self.held)
+            headers.update(signed)
+            over.until = time.monotonic() + (timeout or self.timeout)
+            conn = http.client.HTTPConnection(self.host, self.port)
+            conn.default_port = http.client.HTTPS_PORT     # which its Host header goes by
+            conn.sock = over                               # connected already: http.client makes none itself
             conn.request(method, path, headers=headers)
             resp = conn.getresponse()
             raw = resp.read(MAX_BODY + 1)
             status, date = resp.status, stamped(resp.getheader("Date"))
-        except (OSError, http.client.HTTPException, socket.timeout) as e:
+        except (OSError, http.client.HTTPException, grange_tls.Stopped) as e:
             raise Unreachable(f"{written(self.host, self.port)}{path}: {type(e).__name__}: {e}") from None
         finally:
-            conn.close()
+            sock.close()
         try:
             parsed = json.loads(raw.decode("utf-8")) if raw else None
         except (UnicodeDecodeError, ValueError):

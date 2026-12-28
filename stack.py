@@ -45,7 +45,7 @@ from rich.text import Text
 
 from address import is_here
 from fmt import age, counts, fit, ms_int, secs, short_age, size
-from model import EXPIRE_S, Event, Peer, Snapshot
+from model import EXPIRE_S, RELEASE, Event, Peer, Snapshot
 from theme import (AXIS, BREAK_BG, CRIT, DIVIDER, GHOST, GOOD, INK, INK2, MUTED, RAISED, WAITING, WARN,
                    YOU_BG)
 
@@ -721,7 +721,7 @@ def refusal_words(snap: Snapshot) -> tuple:
     if no.reason == "call_not_signed":
         if key.state == "none":
             return ("it answers signed calls only, and the viewer has no key",
-                    "a grange of agent-grange 1.3.0 answers nothing that is not signed (R5.44)",
+                    "a grange answers nothing that is not signed (R5.44)",
                     "name a read-only agent's key file in the settings: s · " + new_key)
         if key.state in ("unopened", "locked"):
             return ("it answers signed calls only, and the viewer's key is not open",
@@ -791,6 +791,84 @@ def turned_away(snap: Snapshot, width: int, shows: bool = True) -> Text:
             ("", MUTED, "not shown", held, INK2),
             ("▲", WAITING, "fix", fix, WAITING)]
     return _facts("the grange turns the viewer's calls away", rows, width)
+
+
+def compare_with(snap: Snapshot) -> str:
+    """What a person compares the fingerprint a grange shows with: the one its own start
+    printed, where the grange is on this computer, and else the one its user sent."""
+    sent = "the one its user sent you, by a way nobody on the network can change"
+    return (f"the TLS key that make up prints in agent-grange on this computer (make info prints it again) · "
+            f"for a grange a tunnel brings here, {sent}" if is_here(snap.host) else sent)
+
+
+def unsent_words(snap: Snapshot) -> tuple:
+    """(what, so, fix) for a grange the viewer sends nothing to, each a few words: what was
+    seen of it, what that comes to, and what puts it right (agent-grange R5.50 to R5.52)."""
+    no, key = snap.unsent, snap.signing
+    there = "" if is_here(snap.host) else ", on its computer"
+    if no.kind == "unconfirmed":
+        return ("it shows a fingerprint that nobody has confirmed here",
+                "a grange is held to the key a person confirmed for its address, and is sent nothing until one "
+                "is (R5.52)",
+                "compare it, and confirm it if they are the same, in the settings: s")
+    if no.kind == "changed":
+        return ("it shows another fingerprint than the one confirmed here",
+                "either the grange has a new key or something else answers there, and the viewer cannot tell "
+                "which (R5.52) · it looks again by itself, and goes on once the confirmed one is back",
+                "forget the old one in the settings, s, only if the grange's user says its key is new")
+    if no.kind == "plain":
+        return ("what answers there does not speak TLS",
+                f"a grange of agent-grange {RELEASE} answers over an encrypted connection alone, and the viewer "
+                "asks in no other way (R5.50): this is an older grange, or no grange",
+                f"cd docker && make update, in agent-grange{there} · another address: s")
+    if no.kind == "unfit":
+        return ("what answers there makes no encrypted connection as a grange does" +
+                (f" ({no.words})" if no.words else ""),
+                "a grange takes TLS 1.3 with one key exchange, X25519MLKEM768, and shows an ML-DSA-44 key of "
+                "its own (R5.50): this is not a grange's port",
+                "the address and the port of a grange, in the settings: s")
+    new_key = f"the group's super user makes one: make new-key ID={key.agent or '<id>'} READ_ONLY=1"
+    so = "a grange answers signed calls only, and the viewer makes no other (R5.44)"
+    if key.state == "none":
+        return "the viewer has no key to sign its calls with", so, \
+            "name a read-only agent's key file in the settings: s · " + new_key
+    if key.state == "problem":
+        return ("the viewer's key file cannot be used", key.words or "the settings say why",
+                "another key file, in the settings: s")
+    return ("the viewer's key is not open", key.words or "the key file needs its passphrase",
+            "its passphrase, in the settings: s")
+
+
+def sent_nothing(snap: Snapshot, width: int, shows: bool = True) -> Text:
+    """The diagnosis while something answers where the grange is and the viewer sends it
+    nothing: what was seen of it, the fingerprints there are to compare, what follows, and the
+    fix. Five rows, so the fix is in view in the smallest window. `shows` is whether the window
+    still draws what the grange said before."""
+    no, key = snap.unsent, snap.signing
+    what, so, fix = unsent_words(snap)
+    since = f" for {age(snap.unreachable_for)}" if snap.unreachable_for else ""
+    stays = snap.ever_reached and shows               # the last picture is still drawn, dimmed
+    held = (f"what it holds now · the window shows what it said {age(snap.unreachable_for or 0.0)} ago" if stays
+            else "anything it holds: nothing was read of it")
+    # Where the rows below are for the fingerprints, the first says that the picture is an old one
+    before = " · the window shows what it said before" if stays and no.kind in ("unconfirmed", "changed", "unsigned") \
+        else ""
+    rows = [("✗", CRIT, snap.where, f"{what} · nothing is sent to it{since}{before}", INK2)]
+    if no.kind == "unconfirmed":
+        rows += [("", MUTED, "it shows", no.shown, INK),
+                 ("", MUTED, "compare with", compare_with(snap), INK2)]
+    elif no.kind == "changed":
+        rows += [("", MUTED, "confirmed", no.held, INK),
+                 ("", MUTED, "it shows now", no.shown, INK)]
+    elif no.kind == "unsigned":
+        rows += [("", MUTED, "signing as", "nobody: no key file is named" if key.state == "none" else
+                  "nobody yet: the key file is not open", INK2),
+                 ("", MUTED, "its fingerprint", "the one that was confirmed here", INK2)]
+    else:
+        rows += [("", MUTED, "not shown", held, INK2)]
+    rows += [("", MUTED, "so", so, INK2),
+             ("▲", WAITING, "fix", fix, WAITING)]
+    return _facts("nothing is sent to the grange", rows, width)
 
 
 def not_running(snap: Snapshot, width: int) -> Text:
@@ -1364,5 +1442,5 @@ def recent(snap: Snapshot, kinds: tuple, within: float = 300.0) -> list:
 
 
 __all__ = ["Cell", "Column", "View", "build", "grid", "diagnosis", "unreachable", "not_running", "turned_away",
-           "refusal_words", "tip_for",
+           "refusal_words", "sent_nothing", "unsent_words", "compare_with", "tip_for",
            "fit_height", "layout", "strangers", "recent", "Event"]

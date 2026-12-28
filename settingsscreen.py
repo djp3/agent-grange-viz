@@ -19,9 +19,18 @@ it read as it started. What is typed here is read from then on all the same: it 
 newest word, and the file keeps it. So is Enter on a field as it stands: it asks for the
 grange the fields name.
 
+Under them is the grange's fingerprint: the hash of the key it shows on its encrypted port
+(grange_tls.py). The first time a grange is read, nothing is sent to it: its fingerprint is
+shown here, to compare with the one `make up` printed, or the one the grange's user sent, and
+a button confirms it for that address and port. From then on the viewer sends nothing to
+whatever shows another one there. A grange that does is shown with both, and the button
+forgets the old one, which is for when its user says the key is new; the new one is then
+asked about as the first was. What is confirmed is saved to the settings file, by address
+and port. It is no secret.
+
 The other two are the key: the file of a read-only agent's private key, as agent-grange's
-make new-key writes one, and its passphrase. A grange of agent-grange 1.3.0 answers signed
-calls only. The file's name is saved like the address; the key is then opened, with the
+make new-key writes one, and its passphrase. A grange answers signed calls only, and the
+viewer makes no other. The file's name is saved like the address; the key is then opened, with the
 passphrase the system's store keeps for it if it keeps one, and the line under the two fields
 says what came of it: whose key it is, by the entry file beside it, or why it cannot be used.
 Nothing but a read-only agent's key is signed with (signkey.misfit). The passphrase is typed
@@ -35,6 +44,7 @@ shown through fmt.one_line, cut short.
 """
 from __future__ import annotations
 
+import time
 from typing import Callable, Optional
 
 from rich.text import Text
@@ -43,7 +53,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import Screen
-from textual.widgets import Input, Label, Static
+from textual.widgets import Button, Input, Label, Static
 
 import address
 import hints
@@ -55,6 +65,9 @@ from model import DEFAULT_HOST, DEFAULT_PORT, Signing, Snapshot
 from theme import CRIT, DIVIDER, GOOD, INK, INK2, MUTED, PLANE, RAISED, SURFACE, WARN
 
 SHOWN_MOST = 40                          # how much of what was refused is shown back
+SETTLE_S = 1.0                           # how long the fingerprint's button does nothing after what it would do
+                                         # has changed: the second click of a double click, and an Enter held
+                                         # down, land on a button that has since become another
 PASSPHRASE_MOST = 1024                   # characters of a passphrase that are taken: a secret's bytes are
                                          # bounded by what each system's store takes of one
 
@@ -65,7 +78,12 @@ def reading(snap: Snapshot, reads: bool = True) -> Text:
         return Text("The demo is showing, which reads no grange. What is set here is read when the viewer "
                     "next starts without it.", style=MUTED)
     line = Text()
-    if snap.refusal is not None:
+    if snap.unsent is not None:
+        line.append("✗ ", style=CRIT)
+        line.append(f"Reading {snap.where}: ", style=INK)
+        what = stack.unsent_words(snap)[0]
+        line.append(f"nothing is sent to it. {what[:1].upper()}{what[1:]}.", style=INK2)
+    elif snap.refusal is not None:
         line.append("✗ ", style=CRIT)
         line.append(f"Reading {snap.where}: ", style=INK)
         line.append(f"it turns the viewer's calls away. {stack.refusal_words(snap)[0].capitalize()}.", style=INK2)
@@ -90,13 +108,56 @@ def reading(snap: Snapshot, reads: bool = True) -> Text:
     return line
 
 
+CONFIRM, FORGET_OLD, FORGET = "Confirm this fingerprint", "Forget the old one", "Forget it"
+
+
+def fingerprint(snap: Snapshot, reads: bool = True) -> tuple:
+    """(what the settings say of the grange's fingerprint, what its button says): the one it
+    shows, to compare and confirm; the one confirmed and the other it shows now; or the one it
+    is held to. The button says nothing where there is nothing to confirm or forget, and is
+    then not shown. A fingerprint is on a line of its own: it is what is compared, digit by
+    digit."""
+    if snap.demo or not reads:
+        return Text("The demo reads no grange, and holds none to a fingerprint.", style=MUTED), ""
+    no, out = snap.unsent, Text()
+    if no is not None and no.kind == "unconfirmed":
+        out.append("? ", style=WARN)
+        out.append("It shows this fingerprint, which nobody has confirmed here. Nothing is sent to it until "
+                   "somebody has.\n", style=INK)
+        out.append(f"  {no.shown}\n", style=f"bold {INK}")
+        out.append(f"Compare it with {stack.compare_with(snap)}. If they are the same, confirm it: the viewer then "
+                   "reads that grange, sends nothing to any other at its address, and does not ask again.", style=INK2)
+        return out, CONFIRM
+    if no is not None and no.kind == "changed":
+        out.append("✗ ", style=CRIT)
+        out.append("It shows another fingerprint than the one confirmed here, and nothing is sent to it.\n", style=INK)
+        out.append("  confirmed   ", style=MUTED).append(f"{no.held}\n", style=f"bold {INK}")
+        out.append("  shown now   ", style=MUTED).append(f"{no.shown}\n", style=f"bold {INK}")
+        known = ("you know that its key is new (after make new-tls-key, or when the grange's volume was lost), or "
+                 "its user says so of a grange that a tunnel brings here" if address.is_here(snap.host) else
+                 "the grange's user says that its key is new")
+        out.append("Either it has a new key or something else answers there, and the viewer cannot tell which. It "
+                   f"looks again by itself, and goes on once the confirmed one is back. Forget the old one only if "
+                   f"{known}. The new one is then shown here, to compare and confirm.", style=INK2)
+        return out, FORGET_OLD
+    if snap.held:
+        out.append("● ", style=GOOD)
+        out.append("Held to the fingerprint that was confirmed here:\n", style=INK)
+        out.append(f"  {snap.held}\n", style=f"bold {INK}")
+        out.append("The viewer sends nothing to whatever shows another at this address. Forget it when the grange's "
+                   "user says its key is new: the one it shows then is asked about here.", style=INK2)
+        return out, FORGET
+    return Text(f"None is confirmed for {snap.where}. The one a grange shows there is asked about here, once one "
+                "answers over an encrypted connection.", style=MUTED), ""
+
+
 def signing(status: Signing) -> Text:
     """What became of the key the viewer signs with, in a line or two: whose it is, or why it
     cannot be used. A key file's name is shown without its folder, and cut short."""
     name = one_line(signing_module.key_path(status.key_file).name)[:SHOWN_MOST] if status.key_file else ""
     if status.state == "none":
-        return Text("No key file is named, so the viewer's calls go unsigned. A grange of agent-grange 1.3.0 "
-                    "answers signed calls only.", style=MUTED)
+        return Text("No key file is named, so the viewer asks nothing: a grange answers signed calls only, and "
+                    "the viewer makes no other.", style=MUTED)
     if status.state == "unopened":
         return Text(f"Opening {name}…", style=INK2)
     line = Text()
@@ -129,7 +190,9 @@ class SettingsScreen(Screen):
     cannot go over to another (the demo, which reads none): what is typed is saved, and read
     when the viewer next starts. `signer` is what signs the window's calls: a key file that is
     named here is opened by it, so the calls are signed with that key from then on. A window
-    that was given none signs nothing, and its settings open no key."""
+    that was given none signs nothing, and its settings open no key. `hold(fingerprint)` has
+    the window hold the grange it reads to a fingerprint that was just confirmed here, or to
+    none ("") once the one confirmed was forgotten."""
 
     BINDINGS = [Binding("escape", "close", "Back"), Binding("s", "close", "Back"), Binding("q", "close", "Back")]
     DEFAULT_CSS = f"""
@@ -147,6 +210,8 @@ class SettingsScreen(Screen):
     #settings #grange-key {{ width: 58; }}
     #settings #grange-passphrase {{ width: 40; }}
     #settings #status {{ height: auto; margin-top: 1; }}
+    #settings #fingerprint {{ height: auto; }}
+    #settings #fingerprint-do {{ margin-top: 1; }}
     #settings #signing {{ height: auto; margin-top: 1; }}
     #settings .hint {{ color: {MUTED}; margin-top: 1; }}
     #settings-foot {{ dock: bottom; height: 1; padding: 0 1; background: {RAISED}; }}
@@ -158,12 +223,21 @@ class SettingsScreen(Screen):
 
     def __init__(self, settings: settings_module.Settings, reading: Callable[[], Snapshot],
                  read: Callable[[str, int], None], reads: bool = True,
-                 signer: Optional[signing_module.Signer] = None) -> None:
+                 signer: Optional[signing_module.Signer] = None,
+                 hold: Optional[Callable[[str], None]] = None) -> None:
         super().__init__()
         self.settings = settings
         self.reading = reading
         self.read = read
         self.reads = reads
+        self.hold = hold
+        self._seen: tuple = ()                       # what the fingerprint's part said when it was last drawn:
+                                                     # (the grange, what it shows that it is not held to, what it
+                                                     # is held to, what the button says). The button answers for
+        self._seen_at = 0.0                          # that, and for nothing newer, and not within SETTLE_S of
+                                                     # when it came to say it
+        self._print_note: Optional[Text] = None      # what came of the button, until the part says another thing;
+        self._note_stays = False                     # that it could not be saved stays until the button is next used
         self.signer = signer if signer is not None else signing_module.Signer("")
         self._key_note: Optional[Text] = None        # why what was typed of the key was not taken, until more is
         self._named = settings_module.named(quiet=True)    # the grange the environment named as the viewer
@@ -188,6 +262,9 @@ class SettingsScreen(Screen):
                 yield Input(value=str(self.settings.grange_port), max_length=5, restrict=r"[0-9]*",
                             id="grange-port", placeholder=str(DEFAULT_PORT))
             yield Static("", id="status")
+            yield Static("Its fingerprint", classes="section second")
+            yield Static("", id="fingerprint")
+            yield Button(CONFIRM, id="fingerprint-do")
             yield Static("The key the viewer signs its calls with", classes="section second")
             with Horizontal(classes="row"):
                 yield Label("Its file: a read-only agent's private key  (Enter opens it)")
@@ -230,10 +307,57 @@ class SettingsScreen(Screen):
     def _show(self) -> None:
         try:
             line, key = self.query_one("#status", Static), self.query_one("#signing", Static)
+            print_, button = self.query_one("#fingerprint", Static), self.query_one("#fingerprint-do", Button)
         except NoMatches:                            # closing: its parts go before its clock has stopped
             return
         line.update(self.status())
         key.update(self.key_status())
+        snap = self.reading()
+        said, does = fingerprint(snap, self.reads)
+        seen = (snap.where, snap.unsent.shown if snap.unsent is not None else "", snap.held, does)
+        if seen != self._seen:                       # it says another thing: what the button did is over, and
+            if not self._note_stays:                 # for a moment it does nothing. Not as the settings open:
+                self._print_note = None              # nothing was under the pointer before
+            if self._seen:
+                self._seen_at = time.monotonic()
+            self._seen = seen
+        print_.update(Text("\n").join([said, self._print_note]) if self._print_note is not None else said)
+        if button.display != bool(does):
+            button.display = bool(does)
+        if does and str(button.label) != does:
+            button.label = does
+
+    # ---------------------------------------------------------------- the fingerprint
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Confirm the fingerprint the grange shows, or forget the one confirmed for it. What is
+        done is about what the screen said when the button was pressed, and nothing newer: a
+        grange that has since shown another, or gone back to the confirmed one, is left as it
+        is, and the screen says what it shows now."""
+        event.stop()
+        if event.button.id != "fingerprint-do" or not self._seen or self.hold is None:
+            return
+        if time.monotonic() - self._seen_at < SETTLE_S:
+            return                                   # the button has only just come to say this
+        where, shown, held, does = self._seen
+        snap = self.reading()
+        now = (snap.where, snap.unsent.shown if snap.unsent is not None else "", snap.held,
+               fingerprint(snap, self.reads)[1])
+        if now != self._seen or not does:
+            return self._show()
+        keys = self.settings.grange_tls_keys
+        if does == CONFIRM:
+            keys[where] = shown
+        else:
+            keys.pop(where, None)
+        saved = self.settings.save()
+        self.hold(keys.get(where, ""))
+        words = "Confirmed." if does == CONFIRM else "Forgotten."
+        self._print_note = Text(f"{words} The grange is being looked at again." if saved else
+                                f"{words} It holds for this run alone: {settings_module.Settings.path().name} "
+                                "could not be written, and the log says why.", style=GOOD if saved else CRIT)
+        self._note_stays = not saved
+        self._seen_at = time.monotonic()             # and for a moment the button does nothing more
+        self._show()
 
     def _say(self, words: Optional[str]) -> None:
         self._note = Text(words, style=CRIT) if words else None
@@ -283,7 +407,7 @@ class SettingsScreen(Screen):
 
     def _commit_key(self, box: Input, asked: bool) -> None:
         """The key file's field is done: its name is saved, and the key in it is opened. An
-        emptied field names none, and the calls go unsigned again. A field that was only left
+        emptied field names none, and no call is made from then on. A field that was only left
         is read when it holds something else than it did, as the address is. Enter on the name
         of the key that is open leaves it open: it would be let go to be opened again, and where
         its passphrase is in no store that takes typing it again. One that is not open is tried

@@ -46,6 +46,8 @@ def test_a_port_is_a_number_from_1_to_65535():
     ("grange", ("grange", None)), ("grange:7788", ("grange", 7788)), (":17981", (None, 17981)),
     ("fd7a::5", ("fd7a::5", None)), ("[fd7a::5]", ("fd7a::5", None)), ("[fd7a::5]:17981", ("fd7a::5", 17981)),
     ("  Grange.Local:80  ", ("grange.local", 80)),
+    ("https://grange", ("grange", None)), ("https://grange:17981/", ("grange", 17981)),     # as an address is often given
+    (" HTTPS://[fd7a::5]:17981 ", ("fd7a::5", 17981)), ("https://:17981", (None, 17981)),
 ])
 def test_a_grange_is_named_in_one_piece_by_its_address_its_port_or_both(given, found):
     assert address.parse(given) == found
@@ -56,6 +58,10 @@ def test_a_grange_is_named_in_one_piece_by_its_address_its_port_or_both(given, f
     ("grange:0", "the port is not"), ("grange:70000", "the port is not"), ("grange:", "the port is not"),
     (":", "the port is not"), ("grange:77:88", "the address is not"), ("[fd7a::5]7788", "after the ]"),
     ("[fd7a::5", "the address is not"), ("[grange]:7788", "the address is not"),
+    ("http://grange:7788", "http:// is not encrypted, and no grange is asked without that: give it as https://"),
+    ("HTTP://127.0.0.1", "give it as https://"), ("ssh://grange", "what comes before :// is not https"),
+    ("://grange", "what comes before :// is not https"), ("https://", "neither an address nor a port"),
+    ("https://grange/v1", "the address is not"), ("https://you@grange", "the address is not"),
 ])
 def test_what_names_no_grange_is_refused_whole_and_says_why(given, why):
     """Half of it is not taken: an address with a port that is none names nothing."""

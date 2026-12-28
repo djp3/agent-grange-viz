@@ -5,7 +5,7 @@ What the viewer draws: one Snapshot of the communication plane, as this Mac's gr
 and its Tailscale sidecar, which the grange relays. Sources build Snapshots (live.py from the
 grange's local API, demo.py from a simulation); the views read Snapshots and nothing else.
 
-It is the picture of a grange of agent-grange 1.3.0, which speaks `proto` 5. A grange says of
+It is the picture of a grange of agent-grange 1.5.0, which speaks `proto` 5. A grange says of
 itself only that it is there: when it started, and how many heartbeats on it is. Who the
 agents are is said by lead agents: each signs the list of its agents as a statement, with the
 time it expires, and puts it to any grange of its group. A grange may carry several groups,
@@ -46,7 +46,8 @@ from address import written
 
 # The grange's defaults (agent-grange content/grange/config.py); the views measure against them.
 PROTO = 5                        # the protocol version this viewer reads,
-RELEASE = "1.3.0"                # and the release of agent-grange that speaks it
+RELEASE = "1.5.0"                # and the release of agent-grange that the viewer reads: it speaks that
+                                 # protocol, as 1.3.0 and 1.4.0 did, and its port speaks TLS, as theirs did not
 EXPIRE_S = 60.0                  # R6.4: a grange not heard from for this long is taken off the group's list
 FORGET_S = 600.0                 # R6.6: how long a grange taken off the list is remembered
 REKEY_S = 120.0                  # WireGuard re-keys a session this old when it next sends
@@ -278,6 +279,22 @@ class Refusal:
 
 
 @dataclass
+class Unsent:
+    """A grange the viewer sends nothing to. Something answers at its address, over an encrypted
+    connection or not, and either it is not known to be the grange a person confirmed, or the
+    viewer has no key to sign a call with (grange_tls.py; agent-grange R5.50 to R5.52). Nothing
+    but a handshake went to it."""
+    kind: str = ""                       # plain: it does not speak TLS, as a grange before release 1.5.0 does
+                                         # not. unfit: it speaks TLS as no grange does, and `words` says how.
+                                         # unconfirmed: nobody has confirmed the fingerprint it shows. changed:
+                                         # it shows another than the one confirmed. unsigned: it showed the one
+                                         # confirmed, and there is no key here to sign with
+    shown: str = ""                      # the fingerprint it showed, when that is not the one it is held to
+    held: str = ""                       # the one a person confirmed for its address; "": none
+    words: str = ""                      # unfit: how, in words that are bounded and safe to draw
+
+
+@dataclass
 class Signing:
     """The key the viewer signs its calls with, as far as it has got with it (signing.py)."""
     state: str = "none"                  # none: no key file is named. unopened: one is, and has not been
@@ -306,8 +323,12 @@ class Snapshot:
     watched: Optional[float] = None                  # how long answers have been compared; None: not yet
     raw: Optional[Raw] = None            # the gossip message for the lead agent the source was told to watch
     reachable: bool = True               # the grange answered on its local API, with something to read:
-                                         # False as well while it turns the viewer's calls away (`refusal`)
+                                         # False as well while it turns the viewer's calls away (`refusal`),
+                                         # and while nothing is sent to it (`unsent`)
     refusal: Optional[Refusal] = None    # it answers, and only to turn the viewer's calls away: why
+    unsent: Optional[Unsent] = None      # something answers there, and the viewer sends it nothing: why
+    held: str = ""                       # the fingerprint a person confirmed for this address and port, which
+                                         # the grange there is held to (grange_tls.py); "": none yet
     signing: Signing = field(default_factory=Signing)    # the key the calls are signed with
     unreachable_for: Optional[float] = None   # how long nothing has answered
     ever_reached: bool = True            # False until the first answer: "not started" reads differently

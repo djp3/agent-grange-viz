@@ -72,6 +72,7 @@ LATE = 0.5                                       # a statement this far through 
 ROLL_MIN = 4                                     # the least of a first agent's name worth showing cut
 NEVER_ANSWERED = "not known: your grange has not answered yet"
 TURNED_AWAY = "not known: your grange turns the viewer's calls away"
+SENT_NOTHING = "not known: the viewer sends your grange nothing"
 NO_BOARD = "not known: your grange's board lists no group"
 NONE_KNOWN = "none known: no statement is held, and no key is remembered"
 NONE_HELD = "none on the board: no statement is held"
@@ -82,8 +83,9 @@ def unknown(snap: Snapshot) -> Optional[str]:
     asks the same, so the two never disagree."""
     if snap.refusing:
         return GRANGE_DOWN
-    if not snap.ever_reached:                        # nothing was read of it: it never answered, or only to say no
-        return TURNED_AWAY if snap.refusal is not None else NEVER_ANSWERED
+    if not snap.ever_reached:                        # nothing was read of it: it never answered, or only to say no,
+        return (TURNED_AWAY if snap.refusal is not None else             # or was asked nothing
+                SENT_NOTHING if snap.unsent is not None else NEVER_ANSWERED)
     if not snap.me.groups:                           # a 1.2.0 grange carries one group at least (R5.39)
         return NO_BOARD
     return None

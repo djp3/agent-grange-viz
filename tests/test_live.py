@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The live source against a stand-in grange of agent-grange 1.3.0: what a Snapshot holds, how
+"""The live source against a stand-in grange of agent-grange 1.5.0: what a Snapshot holds, how
 its ages tick, and what it works out when the board, the list of granges, the paths and the
 sidecar change. Each test runs the source's rounds by hand, on clocks it moves itself."""
 import dataclasses
@@ -13,10 +13,10 @@ import pytest
 import news
 import signing
 from grangeapi import Unreachable
-from live import LiveSource, path_of
+from live import path_of
 from model import FORGET_S
-from standins import (HOSTILE, REJECTED, STALE_BODY, WALL, FakeClock, FakeGrange, closed_port, device, known, lead,
-                      mesh, mesh_peer, message, no_pong, pong, removed, spoiled, tailnet)
+from standins import (HELD, HOSTILE, REJECTED, STALE_BODY, WALL, FakeClock, FakeGrange, Signs, a_source, closed_port, device,
+                      known, lead, mesh, mesh_peer, message, no_pong, pong, removed, spoiled, tailnet)
 from test_signing import Store
 from test_signkey import PASSPHRASE, PUBLIC, a_folder, an_entry
 
@@ -49,7 +49,7 @@ def source(grange, **kw):
     with the same time of day, as one on this computer does."""
     clock = Clocks()
     grange.clock = clock.wall
-    return LiveSource(port=grange.port, agents_wait=0, clock=clock, wall=clock.wall, **kw), clock
+    return a_source(grange.port, agents_wait=0, clock=clock, wall=clock.wall, **kw), clock
 
 
 def devices(grange, *listed, **kw) -> None:
@@ -203,7 +203,7 @@ def test_a_snapshot_says_where_the_grange_it_is_of_is_read(grange):
     assert src.poll_api()
     snap = src.snapshot()
     assert snap.reachable and snap.me.gid == "djp3" and snap.where == f"localhost:{grange.port}"
-    nowhere = LiveSource(port=closed_port(), host="::1", agents_wait=0)
+    nowhere = a_source(closed_port(), host="::1", agents_wait=0)
     assert not nowhere.poll_api() and nowhere.snapshot().where.startswith("[::1]:")
 
 
@@ -443,7 +443,7 @@ def test_a_row_that_does_not_say_whether_it_has_a_key_is_of_a_key(grange):
     src.poll_api()
     snap = src.snapshot()
     assert [(la.name, la.key_serial, la.held) for la in snap.leads] == [("bob-docs", 2, False)]
-    assert snap.note == "this grange speaks protocol 3; this viewer reads protocol 5 (agent-grange 1.3.0)"
+    assert snap.note == "this grange speaks protocol 3; this viewer reads protocol 5 (agent-grange 1.5.0)"
 
 
 def test_a_lead_agent_given_a_key_again_is_shown_as_soon_as_it_signs(grange):
@@ -1057,7 +1057,7 @@ def test_a_grange_that_speaks_another_protocol_is_said_to_in_one_line(grange):
     src.poll_api()
     snap = src.snapshot()
     assert snap.me.proto == 6
-    assert snap.note == "this grange speaks protocol 6; this viewer reads protocol 5 (agent-grange 1.3.0)"
+    assert snap.note == "this grange speaks protocol 6; this viewer reads protocol 5 (agent-grange 1.5.0)"
     grange.mesh["proto"] = 5
     src.poll_api()
     assert src.snapshot().note == ""
@@ -1073,7 +1073,7 @@ def test_a_board_that_is_not_by_group_is_said_to_be_in_one_line_and_nobody_is_re
     src, clock = source(grange)
     assert src.poll_api() and src.poll_tailnet()
     snap = src.snapshot()
-    assert snap.note == "this grange's board is not by group; this viewer reads protocol 5 (agent-grange 1.3.0)"
+    assert snap.note == "this grange's board is not by group; this viewer reads protocol 5 (agent-grange 1.5.0)"
     assert snap.leads == [] and snap.news == [] and snap.watched is None and (snap.me.group, snap.me.groups) == ("", ())
     assert news.unknown(snap) == "not known: your grange's board lists no group", "so no view says nobody is there"
     assert not snap.has_mesh and not snap.mesh_unread, "404: that route has not answered"
@@ -1086,7 +1086,7 @@ def test_a_board_that_is_not_by_group_is_said_to_be_in_one_line_and_nobody_is_re
     clock.tick(61)
     src.poll_api()
     snap = src.snapshot()
-    assert snap.note == "this grange speaks protocol 2; this viewer reads protocol 5 (agent-grange 1.3.0)"
+    assert snap.note == "this grange speaks protocol 2; this viewer reads protocol 5 (agent-grange 1.5.0)"
     assert snap.leads == []
     assert not snap.has_mesh and snap.mesh_unread, "it answered: the protocol is read from that answer, and no more"
 
@@ -1122,7 +1122,7 @@ def test_nothing_answering_freezes_the_last_picture(grange):
 
 
 def test_a_grange_never_reached_says_so():
-    src = LiveSource(port=closed_port(), agents_wait=0, clock=(clock := FakeClock()))
+    src = a_source(closed_port(), agents_wait=0, clock=(clock := FakeClock()))
     src.api.timeout = 0.5
     assert src.poll_api() is False and src.poll_tailnet() is False and src.poll_ping() is False
     clock.tick(5)
@@ -1836,7 +1836,7 @@ def test_a_viewer_opened_before_the_grange_reads_its_routes_as_soon_as_it_answer
     it lacks one is left alone for a minute."""
     grange.mesh = mesh("djp3", [peer("alice", 6, seen=1.0)])
     devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
-    src = LiveSource(port=closed_port(), agents_wait=0, clock=(clock := FakeClock()))
+    src = a_source(closed_port(), agents_wait=0, clock=(clock := FakeClock()))
     src.api.timeout = 0.5
     assert src.poll_api() is False and src.poll_tailnet() is False       # the grange is not up yet ...
     clock.tick(3)
@@ -2086,7 +2086,7 @@ def test_the_example_answers_of_the_requirements_are_read(grange):
     assert src.poll_api() and src.poll_tailnet()
     snap = src.snapshot()
     assert snap.has_mesh and snap.has_tailnet
-    assert snap.note == "this grange speaks protocol 3; this viewer reads protocol 5 (agent-grange 1.3.0)"
+    assert snap.note == "this grange speaks protocol 3; this viewer reads protocol 5 (agent-grange 1.5.0)"
     peers = {p.address: p for p in snap.peers}
     assert set(peers) == {"100.64.0.6:7789", "100.64.0.9:7789", "100.64.0.10:7789"}
 
@@ -2219,7 +2219,7 @@ def test_start_reads_and_stop_stops(grange):
     grange.set_leads([lead("alice-web", 2)])
     grange.mesh = mesh("djp3", [peer("alice", 6, seen=2.0)])
     devices(grange, dev("alice", 6, cur_addr="1.2.3.4:5"))
-    src = LiveSource(port=grange.port, agents_wait=0.2, tailnet_every=0.2, ping_every=0.1, wall=FakeClock(WALL))
+    src = a_source(grange.port, agents_wait=0.2, tailnet_every=0.2, ping_every=0.1, wall=FakeClock(WALL))
     src.start()
     try:
         deadline = time.monotonic() + 5
@@ -2512,20 +2512,27 @@ def a_signer(grange, tmp_path, off: float = 0.0, store=None, **entry):
     return signing.Signer(str(path), wall=lambda: grange.clock() + off, here=lambda: store or Store())
 
 
-def test_a_viewer_with_no_key_is_turned_away_says_why_and_asks_no_more_than_the_board(grange):
+@pytest.mark.parametrize("signer, state", [(None, "none"), (Signs("none"), "none"), (Signs("locked"), "locked")])
+def test_a_viewer_with_no_key_sends_nothing_says_why_and_looks_no_more_than_the_board(grange, signer, state):
+    """Every call is signed, or is not made. The grange is connected to all the same, so that
+    its fingerprint can be seen to meanwhile: it showed the one it is held to, and was sent
+    nothing."""
     grange.signers = {}
     grange.mesh = mesh("djp3")
     devices(grange, dev("alice", 6))
-    src, _ = source(grange)
+    src, _ = source(grange, signer=signer)
     src.watch("alice-web")
     assert not src.poll_api()
     snap = src.snapshot()
     assert not snap.reachable and not snap.ever_reached and snap.unreachable_for == 0.0
-    assert (snap.refusal.status, snap.refusal.reason) == (401, "call_not_signed") and "not signed" in snap.refusal.words
-    assert snap.signing.state == "none" and snap.note == ""
-    asked = len(grange.requests)
+    assert snap.refusal is None and (snap.unsent.kind, snap.unsent.shown, snap.unsent.held) == ("unsigned", "", HELD)
+    assert snap.signing.state == state and snap.note == "" and snap.held == HELD
     assert not (src.poll_tailnet() or src.poll_ping() or src.poll_gossip() or src.poll_group())
-    assert len(grange.requests) == asked, "each call that is turned away is one the grange counts"
+    deadline = time.monotonic() + 2
+    while grange.server.over < 1 and time.monotonic() < deadline:        # the stand-in counts one as it ends
+        time.sleep(0.01)
+    time.sleep(0.1)
+    assert grange.requests == [] and grange.server.over == 1, "one handshake, by the board's round, and no call"
 
 
 def test_given_its_key_the_viewer_reads_the_grange_and_every_call_it_makes_is_signed(grange, tmp_path):
@@ -2618,23 +2625,25 @@ def test_a_stale_image_is_said_before_any_signature_is_looked_at(grange):
 
 
 def test_a_grange_that_was_out_of_date_and_now_turns_the_viewer_away_is_out_of_date_no_longer(grange, tmp_path):
-    """A grange is updated to 1.3.0 while the viewer is open: 503 while its image is out of date,
-    then 401 to a viewer whose key is not open. It looks at a signature only once its image is
-    current (R5.46), so the 503 is over. What it said before the 503 is still not handed on."""
+    """A grange is updated while the viewer is open: 503 while its image is out of date, then
+    401 to a viewer whose key it has not heard of yet, as one that has just started has not.
+    It looks at a signature only once its image is current (R5.46), so the 503 is over. What
+    it said before the 503 is still not handed on."""
     grange.set_leads([lead("alice-web", 3)])
     devices(grange, dev("alice", 6))
-    key = a_signer(grange, tmp_path)                     # named, and not opened: the calls go unsigned
+    key = a_signer(grange, tmp_path)
     src, clock = source(grange, signer=key)
+    assert key.open(PASSPHRASE).state == "ready"
     assert src.poll_api() and src.poll_tailnet() and len(src.snapshot().leads) == 1
     grange.stale = STALE_BODY                            # the tag moved
     assert not src.poll_api()
     clock.tick(600)
     assert src.snapshot().refusing
-    grange.stale, grange.signers = None, {"mira-reader": (1, PUBLIC)}     # make update, to agent-grange 1.3.0
+    grange.stale, grange.signers = None, {}              # make update: it runs, and remembers no key yet
     assert not src.poll_api()
     clock.tick(5)
     snap = src.snapshot()
-    assert snap.refusal.reason == "call_not_signed" and not snap.reachable and snap.unreachable_for == 5.0
+    assert snap.refusal.reason == "no_key_entry" and not snap.reachable and snap.unreachable_for == 5.0
     assert not snap.refusing and not snap.me.image_stale and snap.me.stale_for is None
     assert snap.me.gid == "djp3" and snap.me.cursor == 0 and snap.me.groups == (), "who it is, and no more"
     assert snap.leads == [] and snap.peers == [] and snap.news == [] and not snap.has_tailnet
@@ -2649,12 +2658,13 @@ def test_a_grange_that_was_out_of_date_is_read_again_once_the_viewer_has_its_key
     devices(grange, dev("alice", 6))
     key = a_signer(grange, tmp_path)
     src, clock = source(grange, signer=key)
+    assert key.open(PASSPHRASE).state == "ready"
     assert src.poll_api() and src.poll_tailnet()
     grange.stale = STALE_BODY
     assert not src.poll_api()
-    grange.stale, grange.signers = None, {"mira-reader": (1, PUBLIC)}
+    grange.stale, grange.signers = None, {}
     assert not src.poll_api() and src.snapshot().refusal is not None
-    assert key.open(PASSPHRASE).state == "ready"
+    grange.signers = {"mira-reader": (1, PUBLIC)}        # the key's entry has reached it
     assert src.poll_api()
     assert src.poll_tailnet(), "asked again the moment it is read, not a minute later"
     snap = src.snapshot()
@@ -2662,9 +2672,9 @@ def test_a_grange_that_was_out_of_date_is_read_again_once_the_viewer_has_its_key
     assert [(la.name, la.count) for la in snap.leads] == [("alice-web", 3)] and snap.has_tailnet
 
 
-def test_no_reader_asks_before_the_key_was_tried_so_no_call_goes_unsigned(grange, tmp_path):
+def test_no_reader_asks_before_the_key_was_tried_so_none_is_held_back_for_want_of_it(grange, tmp_path):
     """Opening the key waits on the system's store, which may be asking the user. A reader that
-    went ahead would be turned away, and the window would say so of a key that is fine."""
+    went ahead would have nothing to sign with, and the window would say so of a key that is fine."""
     class Slow(Store):
         def read_secret(self, name):
             time.sleep(0.4)
@@ -2674,7 +2684,7 @@ def test_no_reader_asks_before_the_key_was_tried_so_no_call_goes_unsigned(grange
     path = a_folder(tmp_path, an_entry())
     store = Slow({signing.secret_name(path): PASSPHRASE})
     key = signing.Signer(str(path), here=lambda: store)
-    src = LiveSource(port=grange.port, agents_wait=0, signer=key)
+    src = a_source(grange.port, agents_wait=0, signer=key)
     src.start()
     try:
         time.sleep(0.2)
@@ -2696,7 +2706,7 @@ def test_a_source_that_is_stopped_while_its_key_is_being_opened_asks_nothing(gra
             return (), "the stand-in did not answer"
 
     key = signing.Signer(str(a_folder(tmp_path, an_entry())), here=Stuck)
-    src = LiveSource(port=grange.port, agents_wait=0, signer=key)
+    src = a_source(grange.port, agents_wait=0, signer=key)
     src.start()
     src.stop()
     time.sleep(0.8)

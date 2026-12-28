@@ -5,8 +5,10 @@ are thin native shells around it: a window with a terminal in it that runs a PyI
 the Python code. On the Mac that is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), with
 [Sparkle](https://sparkle-project.org) for updates; on Linux GTK 4 and VTE. Everything the viewer
 does happens in Python, so day-to-day development touches neither. Beyond Textual, which draws,
-and the [cryptography](https://cryptography.io) library, which opens the key the viewer signs
-with and signs with it (`signkey.py`), it uses only Python's standard library.
+the [cryptography](https://cryptography.io) library, which opens the key the viewer signs
+with and signs with it (`signkey.py`), and [pyOpenSSL](https://www.pyopenssl.org), which makes
+the encrypted connection to a grange over the OpenSSL inside that library (`grange_tls.py`), it
+uses only Python's standard library.
 
 ## Layout
 
@@ -22,12 +24,13 @@ with and signs with it (`signkey.py`), it uses only Python's standard library.
 | `board.py` | how a source works out what the statements said: one whole board from `GET /v1/agents` compared with the next |
 | `hints.py` | the bar at the foot of the window: the keys, drawn as agent-farm's footer and agent-frolic's hints are, fitted to the window's width |
 | `live.py` | the live source: reads the grange on threads of its own, the sidecar through it, and works every age out as of now |
-| `grangeapi.py` | the grange's API as agent-grange 1.3.0 serves it, at the address the viewer was given, which is all the viewer reads: `GET /health`, `/version`, `/v1/agents`, `/v1/mesh`, `/v1/mesh/gossip`, `/v1/tailnet`, and `POST /v1/tailnet/ping` |
+| `grange_tls.py` | the encrypted connection to a grange (TLS 1.3, the X25519MLKEM768 key exchange, a grange's own ML-DSA-44 key), and holding the grange to the key whose hash, its fingerprint, a person confirmed. The same module as agent-farm's and agent-frolic's. It is pyOpenSSL and not Python's `ssl`, which is built on the system's OpenSSL: 3.0 on Ubuntu 24.04, where the Linux package is made, and too old for a grange |
+| `grangeapi.py` | the grange's API as agent-grange 1.5.0 serves it, at the address the viewer was given, which is all the viewer reads, each call over an encrypted connection held to the confirmed fingerprint, and signed: `GET /health`, `/version`, `/v1/agents`, `/v1/mesh`, `/v1/mesh/gossip`, `/v1/tailnet`, and `POST /v1/tailnet/ping` |
 | `demo.py`, `demosim.py` | the demo source, and the simulation of a made-up team behind it |
 | `rows.py` | the parts of the window, which draw again only the rows that changed |
 | `theme.py`, `fmt.py` | the colors, and how numbers are written |
-| `settings.py` | persisted settings; a new setting is a dataclass field with a default. Which grange is read is one: its address and port, which `AGENT_GRANGE_VIZ_GRANGE` names for one run |
-| `settingsscreen.py` | the settings, which `s` opens over the window: the address and the port are typed there, saved, and read at once; and the key file the calls are signed with, and its passphrase |
+| `settings.py` | persisted settings; a new setting is a dataclass field with a default. Which grange is read is one: its address and port, which `AGENT_GRANGE_VIZ_GRANGE` names for one run. The fingerprint confirmed for each grange is another, by address and port |
+| `settingsscreen.py` | the settings, which `s` opens over the window: the address and the port are typed there, saved, and read at once; the grange's fingerprint is compared there, confirmed, and forgotten; and the key file the calls are signed with, and its passphrase |
 | `address.py` | what is taken for the address and the port of a grange, wherever they come from, and how the two are written |
 | `apppaths.py` | where the log and the settings live: next to the code from a checkout, where the platform says in the packaged app |
 | `desktop.py`, `mac_desktop.py`, `linux_desktop.py` | what differs from one system to another, behind one interface ([Platforms](#platforms)) |
