@@ -788,6 +788,16 @@ def test_which_grange_a_viewer_reads_as_it_starts(isolated, monkeypatch):
     assert isinstance(main.live_source("10.0.0.5", 7788), LiveSource)
 
 
+def test_the_self_check_signs_once_and_a_copy_that_cannot_sign_fails_it(monkeypatch, capsys):
+    """A build is held to its self-check. One whose cryptography library has no ML-DSA-44
+    loads all the same, and would fail only when a key was first opened."""
+    assert main.selfcheck() == 0 and "self-check passed" in capsys.readouterr().out
+    monkeypatch.setattr(main.asyncio, "run", lambda look: pytest.fail("went on to draw"))
+    monkeypatch.setattr("signkey.cannot_sign", lambda: "the cryptography library has no ML-DSA-44")
+    assert main.selfcheck() == 1
+    assert "self-check FAILED: the cryptography library has no ML-DSA-44" in capsys.readouterr().out
+
+
 def test_the_command_line():
     args = main.parse(["--demo", "--at", "70"])
     assert args.demo and args.at == 70.0 and args.port is None

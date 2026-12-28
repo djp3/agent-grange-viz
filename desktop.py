@@ -3,13 +3,14 @@
 """
 What agent-grange-viz needs from the computer it runs on, behind one interface.
 
-The viewer is the same everywhere: it reads the grange's local port and draws. The little that
+The viewer is the same everywhere: it reads the grange's API and draws. The little that
 differs from one system to another is here: where the packaged app keeps its files, what the
-app's own window sends the viewer to end it, and what to call the computer on screen. Each
-system has one implementation:
+app's own window sends the viewer to end it, what to call the computer on screen, and where a
+secret is kept: the passphrase of the key the viewer signs with, which goes in no file of the
+viewer's. Each system has one implementation:
 
-  mac_desktop      ~/Library, "Mac"
-  linux_desktop    the XDG folders, "computer"
+  mac_desktop      ~/Library, "Mac", the Keychain
+  linux_desktop    the XDG folders, "computer", the desktop's keyring
 
 Shared code asks current() and never looks at sys.platform itself (tests/test_desktop.py holds
 every module to that). A platform module imports nothing of agent-grange-viz's but this one.
@@ -37,6 +38,22 @@ class Desktop(ABC):
     @abstractmethod
     def app_data_dir(self, app: str) -> Path:
         """Where the packaged app keeps its settings."""
+
+    secret_store: str = ""      # where keep_secret() keeps one ("the Keychain"); "" for nowhere
+
+    def read_secret(self, name: str) -> tuple[tuple[str, ...], str]:
+        """A secret the viewer kept under this name with keep_secret(), from the system's own
+        store: (the forms it may have come back in, why not), the first empty when there is
+        none. More than one form when the store may have written the secret another way than
+        it was given; the caller tries each. The store may ask the user first, so never on
+        the thread that draws."""
+        return (), "there is nowhere on this system that keeps one"
+
+    def keep_secret(self, name: str, secret: str) -> str:
+        """Keep a secret under a name in the system's own store, in place of the one already
+        there: "" when it is kept, else why not. The secret is never put on a command line,
+        where any program could read it. Never on the thread that draws."""
+        return "there is nowhere on this system for the viewer to keep it"
 
     def quit_signals(self) -> tuple[signal.Signals, ...]:
         """What a window that closes sends the viewer, and a terminal that does: it is to end
