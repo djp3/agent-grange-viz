@@ -928,6 +928,31 @@ async def test_a_grange_that_was_not_running_and_now_turns_the_viewer_away_is_no
         assert app.columns and "ctr 535" in text_of(app, "#grid")
 
 
+@drive
+async def test_the_top_line_says_it_shows_what_the_grange_said_only_while_it_does():
+    """503, then 401, and then nothing answers: the window let the 503 picture go, and shows
+    nothing. One that still has its last picture up says so, as before."""
+    source = Scripted(not_running())
+    app = main.GrangeViz(source, live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        source.snap = turned_away(ever=True, since=5.0)
+        app.tick()
+        source.snap = Snapshot(reachable=False, ever_reached=True, unreachable_for=9.0)
+        app.tick()
+        await pilot.pause()
+        head = text_of(app, "#head")
+        assert "nothing answers on 127.0.0.1:7788 for 9s · connection refused" in head
+        assert "showing what the grange said" not in head and not app.columns
+        assert "waiting for the grange on 127.0.0.1:7788" in text_of(app, "#grid")
+        source.snap = today([healthy("alice")])
+        app.tick()
+        source.snap = today([healthy("alice")], reachable=False, unreachable_for=4.0)
+        app.tick()
+        await pilot.pause()
+        assert "connection refused · showing what the grange said 4s ago" in text_of(app, "#head")
+
+
 def test_the_log_says_when_a_grange_turns_the_viewer_away_and_why_by_its_code(caplog):
     caplog.set_level(logging.INFO)
     reads = today([healthy("alice")])

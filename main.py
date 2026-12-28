@@ -552,8 +552,10 @@ class GrangeViz(App):
             t.append("✗ ", style=CRIT)
             if snap.ever_reached:
                 t.append(f"nothing answers on {snap.where} for {gone}", style=f"bold {INK}")
+                # Nothing is shown of one whose last picture the window let go (redraw): it was read
+                # once, and what it said then was that its image was out of date
                 t.append((" · connection refused" if is_here(snap.host) else "") +
-                         f" · showing what the grange said {gone} ago", style=INK2)
+                         (f" · showing what the grange said {gone} ago" if self.columns else ""), style=INK2)
             else:
                 t.append(f"nothing answers on {snap.where}", style=f"bold {INK}")
                 t.append(" · is the grange running?", style=INK2)
