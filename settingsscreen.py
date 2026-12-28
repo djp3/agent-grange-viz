@@ -65,9 +65,10 @@ from model import DEFAULT_HOST, DEFAULT_PORT, Signing, Snapshot
 from theme import CRIT, DIVIDER, GOOD, INK, INK2, MUTED, PLANE, RAISED, SURFACE, WARN
 
 SHOWN_MOST = 40                          # how much of what was refused is shown back
-SETTLE_S = 1.0                           # how long the fingerprint's button does nothing after what it would do
-                                         # has changed: the second click of a double click, and an Enter held
-                                         # down, land on a button that has since become another
+SETTLE_S = 2.0                           # how long the fingerprint's button must be left alone, after what it
+                                         # would do has changed, before it does that: the second click of a
+                                         # double click, and an Enter held down, land on a button that has since
+                                         # become another. A held key first repeats after up to 1.8 s on a Mac
 PASSPHRASE_MOST = 1024                   # characters of a passphrase that are taken: a secret's bytes are
                                          # bounded by what each system's store takes of one
 
@@ -235,7 +236,7 @@ class SettingsScreen(Screen):
                                                      # (the grange, what it shows that it is not held to, what it
                                                      # is held to, what the button says). The button answers for
         self._seen_at = 0.0                          # that, and for nothing newer, and not within SETTLE_S of
-                                                     # when it came to say it
+                                                     # when it came to say it, or of the last press since then
         self._print_note: Optional[Text] = None      # what came of the button, until the part says another thing;
         self._note_stays = False                     # that it could not be saved stays until the button is next used
         self.signer = signer if signer is not None else signing_module.Signer("")
@@ -337,7 +338,8 @@ class SettingsScreen(Screen):
         if event.button.id != "fingerprint-do" or not self._seen or self.hold is None:
             return
         if time.monotonic() - self._seen_at < SETTLE_S:
-            return                                   # the button has only just come to say this
+            self._seen_at = time.monotonic()         # the button has only just come to say this, and is still being
+            return                                   # pressed: an Enter held down does nothing however long it is held
         where, shown, held, does = self._seen
         snap = self.reading()
         now = (snap.where, snap.unsent.shown if snap.unsent is not None else "", snap.held,

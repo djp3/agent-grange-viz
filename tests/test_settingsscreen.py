@@ -6,6 +6,7 @@ calls with, and that key's passphrase, which is kept in the system's store and n
 from __future__ import annotations
 
 import json
+import time
 
 from textual.widgets import Button, Input, Label
 
@@ -654,7 +655,7 @@ async def opened(pilot, app) -> None:
 
 
 async def a_moment_later(pilot, app) -> None:
-    """The second in which the fingerprint's button does nothing is over, and so is the moment a
+    """The time in which the fingerprint's button does nothing is over, and so is the moment a
     button of Textual's takes no click after one (while it is drawn as pressed)."""
     await pilot.pause(0.4)
     app.screen._seen_at -= settingsscreen.SETTLE_S
@@ -717,7 +718,36 @@ async def test_a_second_click_lands_on_nothing_once_the_button_has_come_to_say_a
         await a_moment_later(pilot, app)
         await pilot.click("#fingerprint-do")
         await pilot.pause()
-        assert saved(isolated)["grange_tls_keys"] == {} and source.holds == [PRINT, ""], "a second later it forgets"
+        assert saved(isolated)["grange_tls_keys"] == {} and source.holds == [PRINT, ""], "a moment later it forgets"
+
+
+@drive
+async def test_an_enter_held_down_on_forget_never_goes_on_to_confirm_what_is_shown_next(isolated, monkeypatch):
+    """The old fingerprint forgotten, the same button confirms the new one, which nobody has
+    compared yet: a key that is still held is no word that somebody has."""
+    monkeypatch.setattr(settingsscreen, "SETTLE_S", 0.5)
+    assert settings.Settings(grange_tls_keys={"127.0.0.1:7788": PRINT}).save()
+    source = Holds(sent_nothing("changed", ever=True))
+    app, _ = window(source)
+    async with app.run_test(size=(150, 60)) as pilot:
+        await opened(pilot, app)
+        await pilot.press("tab", "tab", "enter")
+        await pilot.pause()
+        assert source.holds == [""]
+        source.snap = sent_nothing()
+        source.snap.unsent.shown = OTHER_PRINT
+        app.tick()
+        app.screen._show()
+        until = time.monotonic() + 3 * settingsscreen.SETTLE_S
+        while time.monotonic() < until:
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+        assert str(button(app).label) == "Confirm this fingerprint" and source.holds == [""], "held on: nothing"
+        assert saved(isolated)["grange_tls_keys"] == {}
+        await a_moment_later(pilot, app)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert source.holds == ["", OTHER_PRINT], "let go, and pressed again: it is confirmed"
 
 
 @drive
