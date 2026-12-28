@@ -240,7 +240,8 @@ class SettingsScreen(Screen):
         self._seen_at = 0.0                          # that, and for nothing newer, and not within SETTLE_S of
                                                      # when it came to say it, or of the last press since then
         self._print_note: Optional[Text] = None      # what came of the button, until the part says another thing;
-        self._note_stays = False                     # that it could not be saved stays until the button is next used
+        self._note_stays = False                     # that it could not be saved stays until the button is next used,
+                                                     # or another grange is read
         self.signer = signer if signer is not None else signing_module.Signer("")
         self._key_note: Optional[Text] = None        # why what was typed of the key was not taken, until more is
         self._named = settings_module.named(quiet=True)    # the grange the environment named as the viewer
@@ -318,6 +319,8 @@ class SettingsScreen(Screen):
         snap = self.reading()
         said, does = fingerprint(snap, self.reads)
         seen = (snap.where, snap.unsent.shown if snap.unsent is not None else "", snap.held, does)
+        if self._seen and seen[0] != self._seen[0]:  # another grange: nothing said of the last is said of it
+            self._note_stays = False
         if seen != self._seen:                       # it says another thing: what the button did is over, and
             if not self._note_stays:                 # for a moment it does nothing. Not as the settings open:
                 self._print_note = None              # nothing was under the pointer before

@@ -841,6 +841,12 @@ async def test_a_fingerprint_that_cannot_be_saved_holds_for_the_run_and_the_scre
         app.screen._show()
         await pilot.pause()
         assert print_says(app).replace("\n", " ").endswith(told), "it stays, where a word that it was saved would go"
+        source.snap = sent_nothing(host="10.0.0.5")
+        app.tick()
+        app.screen._show()
+        await pilot.pause()
+        assert print_says(app).startswith("? It shows this fingerprint, which nobody has confirmed here.")
+        assert "Confirmed." not in print_says(app), "and is not said of another grange"
 
 
 @drive
