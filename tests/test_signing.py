@@ -6,6 +6,7 @@ passphrase the system's store keeps, and with no key but a read-only agent's.
 The store here is a stand-in that keeps what it is given in a dict. No test reaches the real
 one (conftest.py), and a Signer that was given no stand-in would."""
 import base64
+import threading
 from pathlib import Path
 
 import pytest
@@ -158,6 +159,76 @@ def test_where_there_is_no_store_the_passphrase_is_asked_for_at_each_start(tmp_p
     assert key.open().state == "locked"
     assert key.open(PASSPHRASE).state == "ready" and "was not kept" in key.status.words
     assert signer(path, Bare()).open().state == "locked"
+
+
+class Waits(Store):
+    """A store that answers when it is let, with what it held when it was asked: the Keychain
+    with its dialog up."""
+
+    def __init__(self, kept=None, on: str = "read"):
+        super().__init__(kept)
+        self.on, self.asked_it, self.let = on, threading.Event(), threading.Event()
+
+    def _wait(self, what: str) -> None:
+        if what == self.on:
+            self.asked_it.set()
+            assert self.let.wait(5)
+
+    def read_secret(self, name):
+        answer = super().read_secret(name)
+        self._wait("read")
+        return answer
+
+    def keep_secret(self, name, secret):
+        self._wait("keep")
+        return super().keep_secret(name, secret)
+
+
+def in_a_thread(work) -> tuple:
+    said = []
+    thread = threading.Thread(target=lambda: said.append(work()), daemon=True)
+    thread.start()
+    return thread, said
+
+
+def test_a_store_that_answers_late_does_not_close_a_key_the_passphrase_opened_meanwhile(tmp_path):
+    """The key is tried with no passphrase as the viewer starts, and the store is asked. While
+    it is, the passphrase is typed in the settings and opens the key. The store then says it
+    keeps none, which was so when it was asked."""
+    path, store = a_folder(tmp_path, an_entry()), Waits()
+    key = signer(path, store)
+    first, said = in_a_thread(key.open)
+    assert store.asked_it.wait(5)
+    assert key.open(PASSPHRASE).state == "ready"
+    store.let.set()
+    first.join(5)
+    assert key.status.state == "ready" and key.headers("GET", "/v1/mesh") != {}
+    assert said[0].state == "ready", "the late try is told how the key is now, not what it found"
+
+
+def test_what_a_late_try_found_does_not_take_the_place_of_what_a_later_one_said(tmp_path):
+    path, store = a_folder(tmp_path, an_entry()), Waits()
+    key = signer(path, store)
+    first, _ = in_a_thread(key.open)
+    assert store.asked_it.wait(5)
+    assert key.open("not it").words == "that is not its passphrase"
+    store.let.set()
+    first.join(5)
+    assert (key.status.state, key.status.words) == ("locked", "that is not its passphrase")
+
+
+def test_a_key_that_opened_is_taken_though_a_later_try_came_back_before_it(tmp_path):
+    """The passphrase is typed and opens the key, and the store is slow to take it. A try with
+    no passphrase, begun after it, comes back first: locked. The key is open all the same."""
+    path, store = a_folder(tmp_path, an_entry()), Waits(on="keep")
+    key = signer(path, store)
+    typed, said = in_a_thread(lambda: key.open(PASSPHRASE))
+    assert store.asked_it.wait(5)
+    assert key.open().state == "locked"
+    store.let.set()
+    typed.join(5)
+    assert said[0].state == "ready" and key.status.state == "ready" and key.status.kept == "the stand-in"
+    assert key.headers("GET", "/v1/mesh") != {}
 
 
 def test_a_key_that_stops_being_usable_stops_signing(tmp_path):
