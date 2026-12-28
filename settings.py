@@ -46,6 +46,11 @@ GRANGE_ENV = "AGENT_GRANGE_VIZ_GRANGE"   # names the grange to read, for one run
                                          # and a port, or a colon and a port (address.parse)
 
 
+_unwritten: dict = {}                    # the fingerprints confirmed and forgotten in this run that could not
+                                         # be written: the file's path -> {the grange: its fingerprint, "" for
+                                         # one forgotten}. load() puts them over what the file has
+
+
 @dataclass
 class Settings:
     grange_host: str = DEFAULT_HOST     # where the grange's API is: an IP address or a host's name
@@ -68,6 +73,15 @@ class Settings:
 
     @classmethod
     def load(cls) -> "Settings":
+        """The settings as the file has them, and what this run could not write there of the
+        granges' fingerprints."""
+        s = cls._read()
+        for where, print_ in _unwritten.get(cls.path(), {}).items():
+            s._hold(where, print_)
+        return s
+
+    @classmethod
+    def _read(cls) -> "Settings":
         s = cls()
         p = cls.path()
         try:
@@ -97,7 +111,27 @@ class Settings:
     def save(self) -> bool:
         """Write them to the file. False when it could not be written: the log says why, and
         the file is as it was."""
-        return write_json(self.path(), asdict(self))
+        saved = write_json(self.path(), asdict(self))
+        if saved:
+            _unwritten.pop(self.path(), None)                # the file has them now
+        return saved
+
+    def _hold(self, where: str, print_: str) -> None:
+        if print_:
+            self.grange_tls_keys[where] = print_
+        else:
+            self.grange_tls_keys.pop(where, None)
+
+    def hold(self, where: str, print_: str) -> bool:
+        """Hold the grange at `where`, its address and port as address.written() has them, to a
+        fingerprint a person confirmed, or to none ("") once it was forgotten, and write the
+        file. False when that could not be written: it holds for this run all the same,
+        whichever grange is read in between."""
+        self._hold(where, print_)
+        saved = self.save()
+        if not saved:
+            _unwritten.setdefault(self.path(), {})[where] = print_
+        return saved
 
 
 def _tls_keys(saved: dict, path: Path) -> dict:

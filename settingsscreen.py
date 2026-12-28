@@ -348,13 +348,9 @@ class SettingsScreen(Screen):
                fingerprint(snap, self.reads)[1])
         if now != self._seen or not does:
             return self._show()
-        keys = self.settings.grange_tls_keys
-        if does == CONFIRM:
-            keys[where] = shown
-        else:
-            keys.pop(where, None)
-        saved = self.settings.save()
-        self.hold(keys.get(where, ""))
+        print_ = shown if does == CONFIRM else ""
+        saved = self.settings.hold(where, print_)
+        self.hold(print_)
         words = "Confirmed." if does == CONFIRM else "Forgotten."
         self._print_note = Text(f"{words} The grange is being looked at again." if saved else
                                 f"{words} It holds for this run alone: {settings_module.Settings.path().name} "

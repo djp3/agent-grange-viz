@@ -5,6 +5,7 @@
 confirmed for it, and no call that is not signed, and what is said of one that is sent nothing.
 The granges are our own, on free ports of this computer, with keys made for the run."""
 import hashlib
+import json
 import logging
 import socket
 import ssl
@@ -19,6 +20,8 @@ from OpenSSL import SSL
 
 import grange_tls
 import grangeapi
+import main
+import settings
 from grangeapi import NotSent, Unreachable
 from settings import Settings, held
 from standins import FakeGrange, Signs, a_source, an_api, closed_port, lead
@@ -516,6 +519,21 @@ def test_the_fingerprints_confirmed_are_kept_by_address_and_port(isolated):
     assert held(loaded, "127.0.0.1", 7788) == HELD and held(loaded, "fd7a::5", 7788) == OTHER
     assert held(loaded, "127.0.0.1", 7789) == held(loaded, "localhost", 7788) == "", "an address is the host and the " \
         "port as the viewer was given them (R5.52)"
+
+
+def test_what_could_not_be_written_holds_for_the_run_whichever_grange_is_read_in_between(isolated, monkeypatch):
+    """The viewer goes to another grange and comes back: each time, the settings are read anew."""
+    assert settings.Settings(grange_tls_keys={"barn.example:7788": HELD}).save()
+    write = settings.write_json
+    monkeypatch.setattr(settings, "write_json", lambda path, value: False)
+    assert not settings.load().hold("127.0.0.1:7788", HELD) and not settings.load().hold("barn.example:7788", "")
+    assert main.live_source("127.0.0.1", 7788).api.held == HELD, "confirmed"
+    assert main.live_source("barn.example", 7788).api.held == "", "and forgotten"
+    monkeypatch.setattr(settings, "write_json", write)
+    assert settings.load().save(), "once the file can be written it has them, and is what counts again"
+    assert json.loads(settings.Settings.path().read_text())["grange_tls_keys"] == {"127.0.0.1:7788": HELD}
+    settings.Settings.path().unlink()
+    assert settings.load().grange_tls_keys == {}
 
 
 def test_an_entry_that_is_no_fingerprint_of_a_grange_is_passed_over(isolated, caplog):
