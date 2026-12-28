@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import signing
-from grangeapi import ApiError, GrangeApi, Refused, Unreachable, cleaned, stamped, without_removed
+from grangeapi import ApiError, GrangeApi, Refused, Unreachable, cleaned, cut, stamped, without_removed
 from standins import (HOSTILE, STALE_BODY, FakeGrange, closed_port, device, known, lead, mesh, mesh_peer, message,
                       no_pong, pong, spoiled, tailnet)
 
@@ -511,3 +511,30 @@ def test_a_401_that_gives_no_code_is_an_error_like_any_other_and_a_refusal_is_ma
     with pytest.raises(Refused) as e:
         GrangeApi(grange.port, sign=a_key(tmp_path).headers).health()
     assert "\x1b" not in e.value.message + e.value.reason + e.value.said["group"] and "\n" not in e.value.message
+
+
+def test_a_refusal_of_any_length_with_numbers_of_any_size_is_cut_to_what_can_be_drawn(grange, tmp_path):
+    """What answers on the port says what it likes. Its words and its code are kept to a length,
+    and a number is one a grange could mean, or none: the window draws them, and takes one
+    from another to say how far apart two clocks are."""
+    grange.signers = {"mira-reader": (1, PUBLIC)}
+    grange.refuses = (401, {"error": "no " * 3000, "refusal_reason": "signed_too_far_ahead" * 50,
+                            "signed_at": int("9" * 401), "grange_clock": 1798362000000,
+                            "key_serial_remembered": 2 ** 53, "a": 0, "b": -7, "c": True, "d": 1e300, "e": "12",
+                            "f": 2 ** 53 - 1})
+    with pytest.raises(Refused) as e:
+        GrangeApi(grange.port, sign=a_key(tmp_path).headers).health()
+    no = e.value
+    assert len(no.message) == 400 and no.message.endswith("no …")
+    assert len(no.reason) == 64 and no.reason.startswith("signed_too_far_ahead") and no.reason.endswith("…")
+    assert no.number("grange_clock") == 1798362000000 and no.number("f") == 2 ** 53 - 1
+    assert [no.number(name) for name in ("signed_at", "key_serial_remembered", "a", "b", "c", "d", "e", "g")] == [None] * 8
+
+
+def test_what_an_answer_that_is_no_200_says_of_itself_is_kept_to_a_length_whatever_it_is(grange, tmp_path):
+    grange.signers = {"mira-reader": (1, PUBLIC)}
+    grange.refuses = (500, {"error": "it broke " * 1000})
+    with pytest.raises(ApiError) as e:
+        GrangeApi(grange.port, sign=a_key(tmp_path).headers).health()
+    assert e.value.status == 500 and len(e.value.message) == 400 and e.value.message.endswith("…")
+    assert cut("as it is", 400) == "as it is" and cut("abcdef", 4) == "abc…"

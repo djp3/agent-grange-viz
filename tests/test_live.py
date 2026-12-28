@@ -2579,6 +2579,25 @@ def test_a_clock_that_is_off_is_told_by_how_much(grange, tmp_path):
     assert refusal.reason == "signed_too_long_ago" and refusal.grange_clock - refusal.signed_at == 300_000
 
 
+def test_a_refusal_with_a_number_no_grange_could_mean_is_one_with_no_number(grange, tmp_path):
+    """Whatever answers on the port may say it. A time of hundreds of digits is no time: the
+    window says the clocks are more than 60 s apart, and not by how much."""
+    import stack
+    grange.signers = {"mira-reader": (1, PUBLIC)}
+    grange.refuses = (401, {"error": "the call was signed too far ahead", "refusal_reason": "signed_too_far_ahead",
+                            "signed_at": int("9" * 401), "grange_clock": 1, "key_serial_remembered": int("9" * 4000)})
+    key = a_signer(grange, tmp_path)
+    src, _ = source(grange, signer=key)
+    key.open(PASSPHRASE)
+    assert not src.poll_api()
+    snap = src.snapshot()
+    refusal = snap.refusal
+    assert refusal.reason == "signed_too_far_ahead" and refusal.grange_clock == 1
+    assert refusal.signed_at is None and refusal.key_serial_remembered is None
+    assert stack.refusal_words(snap)[0] == "this computer's clock is more than 60 s ahead of the grange's"
+    assert len(stack.turned_away(snap, 200).plain) < 1200
+
+
 def test_a_grange_that_stops_answering_at_all_is_no_longer_one_that_turns_the_viewer_away(grange):
     grange.signers = {}
     src, _ = source(grange)

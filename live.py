@@ -494,20 +494,15 @@ class LiveSource:
         it does, so the picture stops as it does when nothing answers, and why is kept to be
         shown. Only the round of the grange asks again while it lasts, once a second: each call
         that is turned away is one the grange counts."""
-        said = refused.said
-
-        def number(name: str) -> Optional[int]:
-            value = said.get(name)
-            return value if isinstance(value, int) and not isinstance(value, bool) else None
-
         with self._lock:
             # A grange looks at a signature only once its image is current (R5.46): one that was out
             # of date is so no longer. What it said before that is no more known to be true than it
             # was (_on_stale), and stays out of the Snapshots until the grange is read again.
             if self._stale is not None:
                 self._stale, self._stale_at, self._void = None, None, True
-            self._gone(Refusal(refused.status, refused.reason, refused.message, number("key_serial_remembered"),
-                               number("signed_at"), number("grange_clock")))
+            self._gone(Refusal(refused.status, refused.reason, refused.message,
+                               refused.number("key_serial_remembered"), refused.number("signed_at"),
+                               refused.number("grange_clock")))
             self._api_note = ""
 
     def _gone(self, refusal: Optional[Refusal]) -> None:
