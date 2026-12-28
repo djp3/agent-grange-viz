@@ -63,7 +63,7 @@ def test_a_snapshot_says_it_is_a_demo_with_everything_filled():
     assert snap.loop == "1m40 into the loop"
     me = snap.me
     assert (me.gid, me.address) == ("djp3", "100.64.0.5:7789")
-    assert (me.group, me.groups, me.proto) == ("default", ("default",), 4) and PROTO == 4
+    assert (me.group, me.groups, me.proto) == ("default", ("default",), 5) and PROTO == 5
     assert me.incarnation == ORIGINAL_INCARNATION and me.cursor > 1
     # its entry: a heartbeat every ten seconds since the incarnation, which is the clock on the wall at its start
     assert me.counter == pytest.approx((demosim.EPOCH_MS + 100_000 - me.incarnation) / 10_000, abs=1.5)
@@ -485,13 +485,13 @@ def made_up(text: str, bytes_: int) -> bool:
         and "demodemodemo" in text
 
 
-def test_the_gossip_message_of_the_lead_agent_watched_is_one_of_protocol_4():
+def test_the_gossip_message_of_the_lead_agent_watched_is_one_of_protocol_5():
     source = DemoSource(start=165)
     source.watch("alice-web")
     snap = source.snapshot()
     assert (snap.raw.lead, snap.raw.state, snap.raw.age, snap.raw.note) == ("alice-web", "ok", 0.0, "")
     body = json.loads(snap.raw.text)
-    assert list(body) == ["proto", "group"] and body["proto"] == 4
+    assert list(body) == ["proto", "group"] and body["proto"] == 5
     group = body["group"]
     assert list(group) == GROUP_KEYS
     assert (group["name"], group["sending_grange"]) == ("default", "djp3")
@@ -569,7 +569,7 @@ def test_a_sweep_of_two_loops_holds_together():
         assert not any(e.peer in names for e in snap.strangers)
         assert snap.sidecar.state in SIDECAR_STATES
         assert snap.reachable == (snap.unreachable_for is None)
-        assert (snap.me.group, snap.me.groups, snap.me.proto) == ("default", ("default",), 4)
+        assert (snap.me.group, snap.me.groups, snap.me.proto) == ("default", ("default",), 5)
         assert set(snap.me.rejected) == REJECTED
         for p in snap.peers:
             assert p.tailnet is not None and p.gossip is not None and p.gossip.role in ROLES

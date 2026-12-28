@@ -1,7 +1,7 @@
 {
  "grange": "djp3",
  "address": "100.64.0.5:7789",
- "proto": 4,
+ "proto": 5,
  "group": "default",
  "groups": [
   "default"

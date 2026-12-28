@@ -18,7 +18,8 @@ import stack
 from demo import DemoSource
 from model import Agent, Change, Lead, Report, Snapshot
 from live import LiveSource
-from standins import WALL, Breaks, FakeClock, FakeGrange, Scripted, drive, healthy, lead, not_running, spoiled, today
+from standins import (WALL, Breaks, FakeClock, FakeGrange, Scripted, drive, healthy, lead, not_running, spoiled, today,
+                      turned_away)
 
 
 def text_of(app, wid: str) -> str:
@@ -360,7 +361,7 @@ async def test_the_raw_gossip_pane_shows_the_picked_lead_agents_message_and_asks
         app.tick()
         await pilot.pause()
         mine = text_of(app, "#raw")
-        assert mine.startswith(f"{first}  raw gossip data\n{{\n \"proto\": 4,\n \"group\": {{")
+        assert mine.startswith(f"{first}  raw gossip data\n{{\n \"proto\": 5,\n \"group\": {{")
         assert f'"sending_grange": "{app.shown.me.gid}"' in mine and '"granges": {' in mine
         assert f'"lead_agent": "{first}"' in mine and f'"lead_agent": "{second}"' not in mine, "one lead agent's"
 
@@ -862,3 +863,67 @@ async def test_nothing_another_machine_says_is_an_order_to_the_terminal():
                 assert not re.findall(r"[\x00-\x1f\x7f-\x9f]", drawn), column.name
     finally:
         grange.close()
+
+
+# ---- a grange that answers signed calls only (agent-grange 1.3.0) ---------------------------------------
+@drive
+async def test_a_grange_that_turns_the_viewer_away_is_said_at_the_top_in_the_grids_place_and_in_the_diagnosis():
+    app = main.GrangeViz(Scripted(turned_away()), live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        assert ("✗ the grange on 127.0.0.1:7788 turns the viewer's calls away · it answers signed calls only, and the "
+                "viewer has no key · settings: s") in text_of(app, "#head")
+        grid = text_of(app, "#grid")
+        assert "the grange on 127.0.0.1:7788 answers, and turns the viewer's calls away" in grid
+        assert "s opens the settings" in grid and "waiting for the grange" not in grid
+        diag = text_of(app, "#diag")
+        assert diag.startswith("diagnosis  the grange turns the viewer's calls away") and "signing as" in diag
+        assert "can't be reached" not in diag and not app.columns
+
+
+@drive
+async def test_a_grange_that_takes_the_key_away_leaves_the_last_picture_up_and_says_why():
+    source = Scripted(today([healthy("alice", bound=True)], has_mesh=True))
+    app = main.GrangeViz(source, live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        assert app.columns
+        gone = turned_away("key_removed", "ready", ever=True, since=7.0, key_serial_remembered=2)
+        source.snap = gone
+        app.tick()
+        await pilot.pause()
+        assert app.columns, "what the grange said before is still drawn, as when nothing answers"
+        assert "turns the viewer's calls away · mira-reader's key was removed (serial 2)" in text_of(app, "#head")
+        assert "make new-key ID=mira-reader READ_ONLY=1" in text_of(app, "#diag")
+
+
+def test_the_log_says_when_a_grange_turns_the_viewer_away_and_why_by_its_code(caplog):
+    caplog.set_level(logging.INFO)
+    reads = today([healthy("alice")])
+    main.GrangeViz.note_changes(reads, turned_away("no_key_entry", "ready", ever=True))
+    assert "the grange on 127.0.0.1:7788 turns the viewer's calls away (no_key_entry)" in caplog.text
+    assert "mira-reader" not in caplog.text, "whose key it is is not the log's to keep"
+    caplog.clear()
+    main.GrangeViz.note_changes(turned_away("no_key_entry", "ready"), turned_away("key_removed", "ready"))
+    assert "(key_removed)" in caplog.text
+    caplog.clear()
+    main.GrangeViz.note_changes(turned_away("key_removed", "ready"), reads)
+    assert "the grange on 127.0.0.1:7788 answers" in caplog.text
+
+
+def test_the_window_is_given_what_signs_its_calls_and_every_source_it_reads_with_signs_with_it(isolated):
+    import settings
+    kept = settings.Settings.load()
+    kept.grange_key_file = "~/keys/mira-reader-private.pem"
+    assert kept.save()
+    signer = main.the_signer()
+    assert (signer.key_file, signer.status.state) == ("~/keys/mira-reader-private.pem", "unopened"), "named, not opened"
+    source = main.make_source(main.parse([]), signer)
+    assert isinstance(source, LiveSource) and source.signer is signer and source.api.sign == signer.headers
+    other = main.live_source("10.0.0.5", 7799, signer)
+    assert other.signer is signer and (other.host, other.port) == ("10.0.0.5", 7799)
+    unsigned = main.live_source("10.0.0.5", 7788)
+    assert unsigned.signer is None and unsigned.api.sign is None
+    assert isinstance(main.make_source(main.parse(["--demo"]), signer), DemoSource)
+    assert main.GrangeViz(Scripted(today([])), live=False, signer=signer).signer is signer
+    assert main.SETTINGS_FIELDS == ["grange-host", "grange-port", "grange-key", "grange-passphrase"]

@@ -3,7 +3,10 @@
 """
 The live source: Snapshots of a real grange, read from its API and from nowhere else
 (grangeapi.py): on 127.0.0.1:<port>, or at the address it is given. The grange is one of
-agent-grange 1.3.0, which speaks `proto` 4; no older shape is read.
+agent-grange 1.3.0, which speaks `proto` 5; no older shape is read. Such a grange answers
+signed calls only, and every call here is signed with the key the viewer was given
+(signing.py); one that turns the calls away all the same is a state of its own, with the
+reason it gives (`Snapshot.refusal`).
 
   GET /v1/agents, /health, /version   the board, the summary, the build
   GET /v1/mesh                        what the grange knows itself of one group: each discovered
@@ -94,9 +97,9 @@ from typing import Callable, Optional
 
 from board import Watch
 from fmt import one_line
-from grangeapi import ApiError, GrangeApi, Unreachable
+from grangeapi import ApiError, GrangeApi, Refused, Unreachable
 from model import (DEFAULT_HOST, DEFAULT_PORT, EXPIRE_S, FORGET_S, GOSSIP_PORT, PROTO, RELEASE, ROLES, SIDECAR_STATES, Agent, Event, Gone,
-                   Gossip, Lead, Me, Peer, Raw, Report, Sidecar, Snapshot, Tailnet)
+                   Gossip, Lead, Me, Peer, Raw, Refusal, Report, Sidecar, Signing, Snapshot, Tailnet)
 
 EVENTS_S = 300.0                         # how long an event is kept
 BACK_S = 60.0                            # how long a return counts as "lately"
@@ -200,9 +203,11 @@ class LiveSource:
                  health_every: float = 2.0, probe_every: float = 60.0, tailnet_every: float = 2.0,
                  ping_every: float = 1.0, gossip_every: float = 1.0,
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
-                 api: Optional[GrangeApi] = None):
+                 api: Optional[GrangeApi] = None, signer=None):
         self.host, self.port = host, port
-        self.api = api or GrangeApi(port, host)
+        self.signer = signer                         # what signs the calls (signing.Signer); None: they go
+                                                     # unsigned, as a grange before 1.3.0 takes them
+        self.api = api or GrangeApi(port, host, sign=signer.headers if signer is not None else None)
         self.agents_wait, self.health_every, self.probe_every = agents_wait, health_every, probe_every
         self.tailnet_every, self.ping_every, self.gossip_every = tailnet_every, ping_every, gossip_every
         self._clock = clock
@@ -211,6 +216,9 @@ class LiveSource:
                                                      # (behind: below 0) as its /health answers are stamped
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._key_tried = threading.Event()          # the key was opened, or could not be: until then no
+                                                     # reader asks, so that no call goes unsigned for want of
+                                                     # a moment's patience
         self._threads: list = []
         now = clock()
         # the grange
@@ -229,6 +237,7 @@ class LiveSource:
         self._health_at = now
         self._health_due = now
         self._version: Optional[dict] = None
+        self._refusal: Optional[Refusal] = None      # it turns the viewer's calls away: why (R5.42)
         self._stale: Optional[dict] = None           # the 503 body while the image is out of date
         self._stale_at: Optional[float] = None       # since when, as far as this source saw
         self._mesh: Optional[dict] = None
@@ -276,7 +285,8 @@ class LiveSource:
         if self._threads:
             return
         self._stop.clear()
-        for name, fn in (("grange-api", self._api_loop), ("grange-tailnet", self._tailnet_loop),
+        for name, fn in (("grange-key", self._open_key), ("grange-api", self._api_loop),
+                         ("grange-tailnet", self._tailnet_loop),
                          ("grange-ping", self._ping_loop), ("grange-gossip", self._gossip_loop)):
             t = threading.Thread(target=fn, name=name, daemon=True)
             t.start()
@@ -326,23 +336,47 @@ class LiveSource:
         return self._mesh_asked if self._mesh_asked in self._carried() else self._target()
 
     # ------------------------------------------------------------------ the threads
+    def _open_key(self) -> None:
+        """Open the key the calls are signed with, once, before any is made. It reads files and
+        may wait on the system's store of secrets, so it has a thread of its own."""
+        try:
+            if self.signer is not None and self.signer.status.state == "unopened":
+                self.signer.open()
+        finally:
+            self._key_tried.set()
+
+    def _held(self) -> bool:
+        """Hold a reader until the key has been tried. True when the source was stopped first."""
+        while not self._key_tried.wait(0.1):
+            if self._stop.is_set():
+                return True
+        return self._stop.is_set()
+
     def _api_loop(self) -> None:
+        if self._held():
+            return
         while not self._stop.is_set():
             ok = self._guard(self.poll_api)
             if not ok:
                 self._stop.wait(1.0)                 # nothing answers, or 503: do not spin
 
     def _tailnet_loop(self) -> None:
+        if self._held():
+            return
         while not self._stop.is_set():
             self._guard(self.poll_tailnet)
             self._stop.wait(self.tailnet_every)
 
     def _ping_loop(self) -> None:
+        if self._held():
+            return
         while not self._stop.is_set():
             self._guard(self.poll_ping)
             self._stop.wait(self.ping_every)
 
     def _gossip_loop(self) -> None:
+        if self._held():
+            return
         while not self._stop.is_set():
             self._guard(self.poll_group)             # a group just chosen first: whose message, depends on it
             self._guard(self.poll_gossip)
@@ -366,6 +400,9 @@ class LiveSource:
             reply = self.api.agents(after=self._cursor, wait=self.agents_wait)
         except Unreachable:
             self._lost()
+            return False
+        except Refused as e:
+            self._turned_away(e)
             return False
         except ApiError as e:
             self._note(f"/v1/agents: {e}")
@@ -397,6 +434,9 @@ class LiveSource:
                 self._read_mesh(group)
         except Unreachable:
             self._lost()
+            return False
+        except Refused as e:
+            self._turned_away(e)
             return False
         except ApiError as e:
             self._note(str(e))
@@ -445,18 +485,39 @@ class LiveSource:
 
     def _lost(self) -> None:
         with self._lock:
-            now = self._clock()
-            if self._reachable or self._lost_at is None:
-                self._lost_at = now
-            self._reachable = False
-            self._was_lost = True
-            if self._frozen_at is None and self._picture is not None:
-                self._frozen_at = now
+            self._gone(None)
+
+    def _turned_away(self, refused: Refused) -> None:
+        """The grange answered, to turn the call away (R5.46, R5.47). Nothing is read of it while
+        it does, so the picture stops as it does when nothing answers, and why is kept to be
+        shown. Only the round of the grange asks again while it lasts, once a second: each call
+        that is turned away is one the grange counts."""
+        said = refused.said
+
+        def number(name: str) -> Optional[int]:
+            value = said.get(name)
+            return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+        with self._lock:
+            self._gone(Refusal(refused.status, refused.reason, refused.message, number("key_serial_remembered"),
+                               number("signed_at"), number("grange_clock")))
+            self._api_note = ""
+
+    def _gone(self, refusal: Optional[Refusal]) -> None:
+        """Nothing is read of the grange from now: nothing answers, or it turns the calls away."""
+        now = self._clock()
+        if self._reachable or self._lost_at is None:
+            self._lost_at = now
+        self._reachable = False
+        self._was_lost = True
+        self._refusal = refusal
+        if self._frozen_at is None and self._picture is not None:
+            self._frozen_at = now
 
     def _on_stale(self, body: dict) -> None:
         with self._lock:
             now = self._clock()
-            self._reachable, self._ever, self._lost_at = True, True, None
+            self._reachable, self._ever, self._lost_at, self._refusal = True, True, None, None
             if self._stale is None:
                 self._stale_at = now
                 self._event(now, "refused", self._gid(), False, 503,
@@ -508,7 +569,7 @@ class LiveSource:
         with self._lock:
             now, wall = self._clock(), self._there()
             first = self._picture is None
-            self._reachable, self._ever, self._lost_at = True, True, None
+            self._reachable, self._ever, self._lost_at, self._refusal = True, True, None, None
             if self._stale is not None:              # it runs again: ask what it serves now
                 self._mesh_due = self._tailnet_due = now
                 self._epoch += 1
@@ -652,12 +713,12 @@ class LiveSource:
         once a minute after a grange has said it does not have the route. False when nothing
         was read."""
         with self._lock:
-            if not (self._has_tailnet or self._clock() >= self._tailnet_due):
+            if self._refusal is not None or not (self._has_tailnet or self._clock() >= self._tailnet_due):
                 return False
             asked_in = self._epoch
         try:
             reply = self.api.tailnet()
-        except Unreachable:                          # the board's loop says so; what was read stays, and ages.
+        except (Unreachable, Refused):               # the board's loop says so; what was read stays, and ages.
             return False                             # It is no word on the route: asked again next round
         with self._lock:
             if self._epoch != asked_in:              # the board's thread has since seen the grange restart, go
@@ -728,7 +789,7 @@ class LiveSource:
             self._ping_turn += 1
         try:
             reply = self.api.ping(address)
-        except Unreachable:
+        except (Unreachable, Refused):
             return False
         if reply is None or reply.stale or not isinstance(reply.body, dict):
             return False
@@ -754,7 +815,7 @@ class LiveSource:
             return False
         try:
             reply = self.api.gossip(lead, group, removed)
-        except Unreachable:
+        except (Unreachable, Refused):
             return False
         except ApiError as e:
             return self._keep(lead, epoch, group, "refused", note=f"{e.status}: {e.message}"[:160])
@@ -790,6 +851,8 @@ class LiveSource:
             now = self._clock()
             snap = Snapshot(host=self.host, port=self.port)
             snap.reachable = self._reachable
+            snap.refusal = self._refusal
+            snap.signing = self.signer.status if self.signer is not None else Signing()
             snap.ever_reached = self._ever
             snap.unreachable_for = None if self._reachable or self._lost_at is None else now - self._lost_at
             stale = self._stale is not None           # 503 on every route: nothing it said is handed on

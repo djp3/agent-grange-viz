@@ -16,8 +16,10 @@ given another grange without the file being touched, in the environment:
     AGENT_GRANGE_VIZ_GRANGE=:17981                another port, the address as the file has it
     AGENT_GRANGE_VIZ_GRANGE=[fd7a::5]:7788        an IPv6 address is in brackets before a port
 
-Nothing secret belongs here, and the viewer has none: the grange's API asks for no token, and
-it is all the viewer reads.
+The key the viewer signs its calls with is named here too: the file of a read-only agent's
+private key, as agent-grange's make new-key writes one (signkey.py). Its name is all that is
+kept here. Nothing secret belongs in this file: the key's passphrase goes to the system's own
+store of secrets (signing.py), and is in no file of the viewer's.
 """
 from __future__ import annotations
 
@@ -43,9 +45,12 @@ GRANGE_ENV = "AGENT_GRANGE_VIZ_GRANGE"   # names the grange to read, for one run
 class Settings:
     grange_host: str = DEFAULT_HOST     # where the grange's API is: an IP address or a host's name
     grange_port: int = DEFAULT_PORT     # and its port there: GRANGE_PORT in its .env (1 to PORT_MOST)
+    grange_key_file: str = ""           # the file of the read-only agent's private key the calls are signed
+                                        # with; "": none, and they go unsigned
 
     PORT_DEFAULT: ClassVar[int] = DEFAULT_PORT
     PORT_MOST: ClassVar[int] = address.PORT_MOST
+    KEY_FILE_MOST: ClassVar[int] = 1024             # characters of a key file's name that are kept
 
     @classmethod
     def path(cls) -> Path:
@@ -75,12 +80,23 @@ class Settings:
         if host is None:                                     # what it holds is not written out: it may be anything
             log.warning("grange_host in %s is not %s; using %s", p, address.ADDRESS_WORDS, DEFAULT_HOST)
         s.grange_host = host or DEFAULT_HOST
+        s.grange_key_file = key_file_of(s.grange_key_file) or ""
         return s
 
     def save(self) -> bool:
         """Write them to the file. False when it could not be written: the log says why, and
         the file is as it was."""
         return write_json(self.path(), asdict(self))
+
+
+def key_file_of(text: str) -> Optional[str]:
+    """The name of a key file as it is kept: what was typed, without the space around it.
+    None for what is no name of a file: too long, or with a character that is not seen in
+    it. "" names none."""
+    name = text.strip()
+    if len(name) > Settings.KEY_FILE_MOST or any(ord(c) < 32 or ord(c) == 127 for c in name):
+        return None
+    return name
 
 
 def load() -> Settings:

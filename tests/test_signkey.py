@@ -11,6 +11,7 @@ file with the same code, and are held to the same refusals.
 """
 import base64
 import hashlib
+import json
 import os
 import random
 from pathlib import Path
@@ -471,3 +472,218 @@ def test_each_signature_is_new_and_each_checks():
     assert checks(key.public, first, text) and checks(key.public, second, text)
     assert not checks(key.public, first, text + b"x")
     assert not checks(signkey.Key(mldsa.MLDSA44PrivateKey.generate()).public, first, text)
+
+
+# ---- the entry file: what says whose key it is ------------------------------------------------------
+PUBLIC = signkey.read(PEM, PASSPHRASE).public
+SOME_SIG = base64.b64encode(bytes(signkey.SIG_BYTES)).decode()         # a super user's, which nothing here checks
+OTHER = signkey.Key(mldsa.MLDSA44PrivateKey.from_seed_bytes(bytes(range(32)))).public
+
+
+def an_entry(public=PUBLIC, kind="read_only_agent", agent="mira-reader", group="default", serial=1, signed=None,
+             **beside) -> bytes:
+    """An entry file as make new-key writes one (R4.11, R4.24). `signed` changes fields of what
+    is signed, and whatever else is named is a field beside it; a field given as ... is left
+    out, and `signed=...` leaves out the whole of what is signed."""
+    inner = {"format_version": 1, "group": group, kind: agent, "key_serial": serial, "public_key": public}
+    inner.update(signed if isinstance(signed, dict) else {})
+    said = {"signed": ... if signed is ... else {k: v for k, v in inner.items() if v is not ...}, "sig": SOME_SIG,
+            **beside}
+    return json.dumps({k: v for k, v in said.items() if v is not ...}).encode()
+
+
+def a_folder(tmp_path, *entries: bytes, key=PEM) -> Path:
+    """A key file as make new-key leaves one, with the entry files beside it."""
+    path = tmp_path / "mira-reader-private.pem"
+    path.write_bytes(key)
+    for n, data in enumerate(entries, 1):
+        (tmp_path / f"mira-reader-entry-{n}.json").write_bytes(data)
+    return path
+
+
+def test_an_entry_file_says_what_a_key_is():
+    e = signkey.entry(an_entry())
+    assert (e.group, e.kind, e.agent, e.key_serial, e.public_key) == ("default", "read_only_agent", "mira-reader", 1, PUBLIC)
+    assert PUBLIC not in repr(e) and "mira-reader" in repr(e)
+    lead = signkey.entry(an_entry(kind="lead_agent", agent="mira-web", group="staging", serial=2**53 - 1))
+    assert (lead.group, lead.kind, lead.agent, lead.key_serial) == ("staging", "lead_agent", "mira-web", 2**53 - 1)
+    old = signkey.entry(an_entry(kind="grange", agent="mira"))         # agent-grange 1.1.0: a lead agent's all the same
+    assert (old.kind, old.agent) == ("lead_agent", "mira")
+    assert signkey.entry(an_entry(extra="dropped", signed={"more": 1})) == e       # any other field is passed over
+
+
+NOT_ENTRIES = {
+    "nothing": b"", "not JSON": b"{", "not UTF-8": b"\xff\xfe", "a list": b"[]", "a number": b"1", "null": b"null",
+    "too deep": b"[" * 200_000,
+    "no signed": an_entry(signed=...), "signed is a list": json.dumps({"signed": [], "sig": SOME_SIG}).encode(),
+    "no sig": an_entry(sig=...), "a short sig": an_entry(sig=SOME_SIG[:-4]), "a sig that is no text": an_entry(sig=7),
+    "a sig spelled another way": an_entry(sig=SOME_SIG[:-2] + "B="),
+    "another format": an_entry(signed={"format_version": 2}), "format true": an_entry(signed={"format_version": True}),
+    "format in words": an_entry(signed={"format_version": "1"}), "no format": an_entry(signed={"format_version": ...}),
+    "a group in capitals": an_entry(group="Default"), "a group that starts with a hyphen": an_entry(group="-a"),
+    "no group": an_entry(signed={"group": ...}), "a group that is a number": an_entry(group=7),
+    "a group of 57": an_entry(group="a" * 57), "a group with a line after it": an_entry(group="default\n"),
+    "both kinds of agent": an_entry(signed={"lead_agent": "mira-web"}),
+    "neither kind of agent": an_entry(signed={"read_only_agent": ...}),
+    "an agent with a space": an_entry(agent="mira reader"), "an agent that is a list": an_entry(agent=["mira"]),
+    "serial 0": an_entry(serial=0), "a serial past the last": an_entry(serial=2**53), "serial true": an_entry(serial=True),
+    "a serial in words": an_entry(serial="1"), "a serial with a point": an_entry(serial=1.0),
+    "no serial": an_entry(signed={"key_serial": ...}),
+    "a removal": an_entry(public=None), "no key": an_entry(signed={"public_key": ...}),
+    "a key without its first word": an_entry(public=PUBLIC.removeprefix("ml-dsa-44:")),
+    "a key of another kind": an_entry(public="ed25519:" + PUBLIC.removeprefix("ml-dsa-44:")),
+    "a short key": an_entry(public=PUBLIC[:-4]), "a key spelled another way": an_entry(public=PUBLIC[:-1] + "\n"),
+}
+
+
+@pytest.mark.parametrize("which", NOT_ENTRIES)
+def test_what_is_not_a_well_formed_entry_of_a_key_is_no_entry_never_an_error(which):
+    assert signkey.entry(NOT_ENTRIES[which]) is None
+
+
+def test_the_entry_beside_a_key_file_that_names_the_key_comes_with_the_key(tmp_path):
+    """By the public half: an entry for another key is not this one's, whatever its name."""
+    path = a_folder(tmp_path, an_entry(public=OTHER, agent="someone-else"), an_entry(), b"not an entry")
+    key = signkey.load(path, PASSPHRASE)
+    assert key.entry == signkey.entry(an_entry()) and key.entry.agent == "mira-reader"
+    assert signkey.load(str(path), PASSPHRASE).entry == key.entry             # a path in words, as a setting holds one
+    assert signkey.read(PEM, PASSPHRASE).entry is None                         # bytes have no folder
+
+
+def test_of_several_entries_for_one_key_the_highest_serial_is_the_keys(tmp_path):
+    path = a_folder(tmp_path, an_entry(serial=3), an_entry(serial=7), an_entry(serial=5))
+    assert signkey.load(path, PASSPHRASE).entry.key_serial == 7
+
+
+def test_only_entry_files_are_read_and_only_so_many_and_so_much_of_each(tmp_path):
+    """<id>-entry-<serial>.json, as make new-key names one. A folder of downloads holds much else."""
+    path = a_folder(tmp_path)
+    for name in ("entry.json", "mira-reader-entry-1.json.bak", "mira-reader-entry-x.json", "mira-reader-private.json",
+                 "-entry-1.json", "notes.txt"):
+        (tmp_path / name).write_bytes(an_entry())
+    (tmp_path / "a-folder-entry-1.json").mkdir()
+    assert signkey.entries_beside(path) == [] and signkey.load(path, PASSPHRASE).entry is None
+    (tmp_path / "0-long-entry-1.json").write_bytes(an_entry() + b" " * signkey.ENTRY_MAX)
+    assert signkey.entries_beside(path) == []
+    for n in range(signkey.ENTRIES_MOST):
+        (tmp_path / f"a-entry-{n}.json").write_bytes(an_entry(public=OTHER))
+    (tmp_path / "z-entry-1.json").write_bytes(an_entry())                    # past the most that are read
+    assert len(signkey.entries_beside(path)) == signkey.ENTRIES_MOST - 1      # the long one is first of those read
+    assert signkey.load(path, PASSPHRASE).entry is None
+
+
+def test_a_folder_that_cannot_be_read_has_no_entries_and_is_no_error(tmp_path):
+    assert signkey.entries_beside(tmp_path / "no-such-folder" / "mira-reader-private.pem") == []
+    assert signkey.entries_beside(Path("barn\0") / "mira-reader-private.pem") == []
+
+
+# ---- the viewer signs with a read-only agent's key, and with no other ------------------------------
+def test_a_read_only_agents_key_is_one_the_viewer_signs_with(tmp_path):
+    key = signkey.load(a_folder(tmp_path, an_entry()), PASSPHRASE)
+    assert signkey.misfit(key) is None and signkey.misfit(key, "mira-reader") is None
+    other = signkey.misfit(key, "mira-frolic")
+    assert other.kind == "another's" and "mira-reader" in str(other) and "mira-frolic" in str(other)
+
+
+def test_a_lead_agents_key_is_turned_away_by_its_entry(tmp_path):
+    """It can put agents on a board, and the viewer only reads."""
+    for made in (an_entry(kind="lead_agent", agent="mira-web"), an_entry(kind="grange", agent="mira")):
+        folder = tmp_path / str(len(list(tmp_path.iterdir())))
+        folder.mkdir()
+        p = signkey.misfit(signkey.load(a_folder(folder, made), PASSPHRASE))
+        assert p.kind == "lead agent's" and "read-only agent's" in str(p) and "READ_ONLY=1" in str(p)
+
+
+def test_a_key_with_no_entry_beside_it_is_turned_away_as_a_super_users_is(tmp_path):
+    """A group's super user's key has no entry file (R8.16), and nothing else tells it from
+    another key. So the viewer signs with no key that no entry names: not one that lies
+    alone, not one beside another key's entry, and not one beside its own removal."""
+    alone = signkey.misfit(signkey.load(a_folder(tmp_path), PASSPHRASE))
+    assert alone.kind == "no entry" and "super user's" in str(alone)
+    (tmp_path / "b").mkdir()
+    beside = a_folder(tmp_path / "b", an_entry(public=OTHER), an_entry(public=None, serial=2))
+    assert signkey.misfit(signkey.load(beside, PASSPHRASE)).kind == "no entry"
+    assert signkey.misfit(signkey.read(PEM, PASSPHRASE)).kind == "no entry"
+    assert all(kind not in signkey.PROBLEMS for kind in signkey.MISFITS)
+
+
+def test_a_seed_that_opened_as_another_key_has_no_entry_and_is_turned_away(tmp_path):
+    """What the entry is for, beside saying whose key it is: a file that holds the seed alone
+    cannot be told from a damaged one, and the key a damaged one makes is named by no entry."""
+    seed = bytes(range(32))
+    changed = bytes([seed[0] ^ 1]) + seed[1:]
+    whole = pem_of(private_key_info(der(0x80, seed)))
+    path = a_folder(tmp_path, an_entry(public=OTHER), key=whole)
+    assert signkey.misfit(signkey.load(path)) is None
+    path.write_bytes(pem_of(private_key_info(der(0x80, changed))))
+    assert signkey.misfit(signkey.load(path)).kind == "no entry"
+
+
+# ---- a signed call -----------------------------------------------------------------------------
+NOTHING = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"     # the SHA-256 of no bytes
+
+
+def test_the_text_a_call_is_signed_over_is_the_one_the_requirements_give():
+    """R5.45, to the byte: the example there is Alice's frolic asking her grange for the board."""
+    frolic = signkey.Entry("default", "read_only_agent", "alice-frolic", 1, PUBLIC)
+    text = signkey.call_text(frolic, 1798362000000, "GET", "/v1/agents?after=9124&wait=30")
+    assert text == (b"agent-grange call v1\n" b"default\n" b"read_only_agent\n" b"alice-frolic\n" b"1\n"
+                    b"1798362000000\n" b"GET\n" b"/v1/agents?after=9124&wait=30\n" + NOTHING.encode() + b"\n")
+    assert len(text) == 173
+    assert signkey.call_text(frolic, 1798362000000, "get", "/v1/agents?after=9124&wait=30", b"") == text
+    ping = signkey.call_text(frolic, 1798362000000, "POST", "/v1/tailnet/ping", b'{"address":"100.64.0.7"}')
+    assert ping.endswith(b"POST\n/v1/tailnet/ping\n" + hashlib.sha256(b'{"address":"100.64.0.7"}').hexdigest().encode()
+                         + b"\n")
+
+
+def test_a_call_carries_the_six_headers_and_its_signature_checks(tmp_path):
+    key = signkey.load(a_folder(tmp_path, an_entry(group="staging", serial=4)), PASSPHRASE)
+    headers = signkey.call_headers(key, 1798362000000, "GET", "/v1/mesh")
+    assert list(headers) == ["Grange-Group", "Grange-Signer-Kind", "Grange-Signer-Id", "Grange-Key-Serial",
+                             "Grange-Signed-At", "Grange-Signature"]
+    assert {k: v for k, v in headers.items() if k != "Grange-Signature"} == {
+        "Grange-Group": "staging", "Grange-Signer-Kind": "read_only_agent", "Grange-Signer-Id": "mira-reader",
+        "Grange-Key-Serial": "4", "Grange-Signed-At": "1798362000000"}
+    sig = headers["Grange-Signature"]
+    assert len(sig) == 3228 and base64.b64encode(base64.b64decode(sig, validate=True)).decode() == sig
+    text = signkey.call_text(key.entry, 1798362000000, "GET", "/v1/mesh")
+    assert checks(key.public, base64.b64decode(sig), text)
+    assert not checks(key.public, base64.b64decode(sig), text.replace(b"/v1/mesh", b"/v1/agents"))
+    again = signkey.call_headers(key, 1798362000000, "GET", "/v1/mesh")
+    assert again["Grange-Signature"] != sig                                # each signature is new
+
+
+def test_no_call_is_signed_with_a_key_that_is_not_a_read_only_agents(tmp_path, monkeypatch):
+    """Not asked of whoever calls: the signing itself turns such a key away, before it signs."""
+    monkeypatch.setattr(signkey.Key, "sign", lambda self, text: pytest.fail("signed with it"))
+    for n, entries in enumerate(((), (an_entry(kind="lead_agent", agent="mira-web"),), (an_entry(public=OTHER),))):
+        (tmp_path / str(n)).mkdir()
+        key = signkey.load(a_folder(tmp_path / str(n), *entries), PASSPHRASE)
+        with pytest.raises(KeyProblem) as e:
+            signkey.call_headers(key, 1798362000000, "GET", "/v1/mesh")
+        assert e.value.kind in signkey.MISFITS
+
+
+def test_a_call_says_read_only_agent_whatever_its_entry_says(tmp_path):
+    """An entry is not checked here, having a super user's signature and no super user's key
+    to check it with. One made by hand to call a key something else changes no call."""
+    key = signkey.load(a_folder(tmp_path, an_entry()), PASSPHRASE)
+    key.entry = signkey.Entry("default", "superuser", "mira-reader", 1, PUBLIC)
+    with pytest.raises(KeyProblem):
+        signkey.call_headers(key, 1798362000000, "GET", "/v1/mesh")
+    assert b"\nread_only_agent\n" in signkey.call_text(key.entry, 1798362000000, "PUT", "/v1/key")
+
+
+@pytest.mark.parametrize("at, method, target", [
+    (0, "GET", "/v1/mesh"), (-1, "GET", "/v1/mesh"), (2**53, "GET", "/v1/mesh"), (True, "GET", "/v1/mesh"),
+    (1.5, "GET", "/v1/mesh"), ("1798362000000", "GET", "/v1/mesh"),
+    (1798362000000, "GET\nPUT", "/v1/mesh"), (1798362000000, "", "/v1/mesh"), (1798362000000, "GET ", "/v1/mesh"),
+    (1798362000000, "GET", "v1/mesh"), (1798362000000, "GET", "/v1/mesh\n/v1/key"), (1798362000000, "GET", "/v1/mesh "),
+    (1798362000000, "GET", "/v1/mesh?group=a b"), (1798362000000, "GET", "/v1/mesh\r"), (1798362000000, "GET", ""),
+    (1798362000000, "GET", "/v1/mésh")])
+def test_what_would_not_be_one_line_of_a_request_or_a_time_a_grange_takes_is_never_signed(tmp_path, monkeypatch, at,
+                                                                                         method, target):
+    key = signkey.load(a_folder(tmp_path, an_entry()), PASSPHRASE)
+    monkeypatch.setattr(signkey.Key, "sign", lambda self, text: pytest.fail("signed it"))
+    with pytest.raises(ValueError):
+        signkey.call_headers(key, at, method, target)

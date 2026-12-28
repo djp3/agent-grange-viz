@@ -27,11 +27,12 @@ with and signs with it (`signkey.py`), it uses only Python's standard library.
 | `rows.py` | the parts of the window, which draw again only the rows that changed |
 | `theme.py`, `fmt.py` | the colors, and how numbers are written |
 | `settings.py` | persisted settings; a new setting is a dataclass field with a default. Which grange is read is one: its address and port, which `AGENT_GRANGE_VIZ_GRANGE` names for one run |
-| `settingsscreen.py` | the settings, which `s` opens over the window: the address and the port are typed there, saved, and read at once |
+| `settingsscreen.py` | the settings, which `s` opens over the window: the address and the port are typed there, saved, and read at once; and the key file the calls are signed with, and its passphrase |
 | `address.py` | what is taken for the address and the port of a grange, wherever they come from, and how the two are written |
 | `apppaths.py` | where the log and the settings live: next to the code from a checkout, where the platform says in the packaged app |
 | `desktop.py`, `mac_desktop.py`, `linux_desktop.py` | what differs from one system to another, behind one interface ([Platforms](#platforms)) |
-| `signkey.py` | opens the file of the key the viewer signs with: an ML-DSA-44 private key in PEM, under a passphrase, as agent-grange's `make new-key` writes one. It is the half of agent-farm's `grange_key.py` that reads a key |
+| `signkey.py` | the key the viewer signs with: opens its file (an ML-DSA-44 private key in PEM, under a passphrase, as agent-grange's `make new-key` writes one), reads the entry file beside it, which says whose key it is, turns away a key that is not a read-only agent's, and makes the six headers that sign a call. It follows agent-farm's `grange_key.py` |
+| `signing.py` | what signs the viewer's calls while it runs: the key the settings name, opened with the passphrase the system's store keeps, and what became of opening it |
 | `docs/` | `openapi.yaml`, the specification of the grange's routes, the four the viewer reads the mesh and the tailnet from among them; `data-sources.md`, the survey that came before them; `screenshot.png`, for the README |
 | `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentGrangeViz`, `Info.plist`) |
 | `linux/` | Linux's window (`host.py`), its command and its menu entry |

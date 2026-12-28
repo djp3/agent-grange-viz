@@ -425,15 +425,45 @@ The log records what changed about reaching the grange and its sidecar, why anyt
 and any crash; never who is on the board, nor any agent's name. If the viewer inside the window ever stops, the
 window says so and **Restart Viewer** in the menu (⌘R, or Ctrl+Shift+R on Linux) starts it again.
 
-The settings file holds which grange is read, and no secret (the app has none):
+The settings file holds which grange is read and the name of the key file its calls are signed
+with, and no secret: the key's passphrase is kept in the system's own store (the Keychain on
+the Mac, the desktop's keyring on Linux) and in no file of the app's.
 
 | key | default | meaning |
 |-----|---------|---------|
 | `grange_host` | `127.0.0.1` | the address of the grange to read: an IP address or a host's name |
 | `grange_port` | `7788` | its port there (1 to 65535) |
+| `grange_key_file` | `` | the file of the read-only agent's private key the viewer signs its calls with; empty for none |
 
 A key the file gets wrong is ignored, and the default used. So is a key the app no longer
 has.
+
+### The key the viewer signs with
+
+A grange of agent-grange 1.3.0 answers no call that is not signed, the ones that only read
+included. The viewer signs as a **read-only agent**: a name your group's super user makes a
+key for, which a grange lets read and never write. Until it has that key, the window says
+that the grange turns its calls away, and why.
+
+1. The super user makes the key, in agent-grange: `make new-key ID=<name> READ_ONLY=1`. Two
+   files come of it, `<name>-private.pem` and `<name>-entry-<serial>.json`, and both are
+   handed to you with the key's passphrase. Keep the two files in one folder.
+2. `s` opens the settings. Type the key file's path, and Enter. The viewer finds the entry
+   file beside it, which says whose key it is, and asks for the passphrase.
+3. Type the passphrase, and Enter. The line under the two fields then says who the viewer
+   signs as: the agent's name, its group and the key's serial, all read from the entry file.
+
+The passphrase is typed once. It is kept in the Keychain, or the desktop's keyring, and read
+from there each time the viewer starts; it is never written to the settings file or the log.
+On Linux the keyring is reached through `secret-tool` (the `libsecret-tools` package, which
+the app's package recommends); without it the passphrase is asked for at each start.
+
+Only a read-only agent's key is taken. A lead agent's key, which can put agents on a board, is
+turned away by its entry file. So is any key with no entry file beside it, which is what a
+super user's key is: the viewer only reads, and is not where a key that can write should lie.
+
+A grange before 1.3.0 takes the viewer's calls signed or not, so a key that is set does no
+harm there.
 
 ### A grange somewhere else
 
@@ -455,9 +485,10 @@ two ways to tell it.
   from it: without the brackets, `::1:7788` is one address and no port. `--port N`, from a
   checkout, still names another port.
 
-A grange opens its port to its own computer only, because its API asks for no login: whoever
-can reach the port reads everything this window shows. So the port of a grange on another
-computer has to be brought to you, and SSH does that and asks who you are:
+A grange opens its port to its own computer only. From agent-grange 1.3.0 it answers signed
+calls alone, but its answers are not encrypted: whoever can see them on their way reads
+everything this window shows. So the port of a grange on another computer has to be brought
+to you, and SSH does that, asks who you are, and hides what passes:
 
     ssh -N -L 17788:127.0.0.1:7788 you@the-other-computer
 

@@ -7,11 +7,13 @@ from __future__ import annotations
 import re
 
 import panels
+import pytest
+
 import stack
 import theme
 from demo import DemoSource
 from model import Event, Gone, Gossip, Lead, Peer, Report, Sidecar, Snapshot, Tailnet
-from standins import healthy, not_running, today
+from standins import healthy, not_running, today, turned_away
 
 
 def demo_at(t: float) -> Snapshot:
@@ -1837,3 +1839,50 @@ def test_strangers_are_the_latest_refusal_per_source():
     snap.strangers = [Event(age=30, kind="refused", peer="100.64.0.40", ok=False, status=403, note="a"),
                       Event(age=5, kind="refused", peer="100.64.0.40", ok=False, status=403, note="b")]
     assert [e.note for e in stack.strangers(snap)] == ["b"]
+
+
+# ---- a grange that turns the viewer's calls away (agent-grange 1.3.0) -----------------------------------
+@pytest.mark.parametrize("reason, state, numbers, why, fix", [
+    ("call_not_signed", "none", {}, "it answers signed calls only, and the viewer has no key", "key file in the settings: s"),
+    ("call_not_signed", "locked", {}, "the viewer's key is not open", "its passphrase, in the settings: s"),
+    ("call_not_signed", "problem", {}, "the viewer's key file cannot be used", "another key file, in the settings: s"),
+    ("no_key_entry", "ready", {}, "it remembers no key for the read-only agent mira-reader in the group default",
+     "make new-key ID=mira-reader READ_ONLY=1"),
+    ("key_removed", "ready", {"key_serial_remembered": 4}, "mira-reader's key was removed (serial 4)",
+     "make new-key ID=mira-reader READ_ONLY=1"),
+    ("key_serial_mismatch", "ready", {"key_serial_remembered": 5},
+     "it remembers serial 5 for mira-reader, and this key is serial 3", "the newer key's file, in the settings: s"),
+    ("key_serial_mismatch", "ready", {"key_serial_remembered": 2},
+     "it remembers serial 2 for mira-reader, and this key is serial 3", "nothing, unless it lasts"),
+    ("signature_invalid", "ready", {}, "the signature does not check against the key it remembers for mira-reader",
+     "the key file that came with that entry"),
+    ("signed_too_long_ago", "ready", {"signed_at": 1798362000000, "grange_clock": 1798362300000},
+     "this computer's clock is 5m00 behind the grange's", "set this computer's clock"),
+    ("signed_too_far_ahead", "ready", {"signed_at": 1798362090000, "grange_clock": 1798362000000},
+     "this computer's clock is 1m30 ahead of the grange's", "set this computer's clock"),
+    ("signed_too_long_ago", "ready", {}, "this computer's clock is more than 60 s behind the grange's", "clock"),
+    ("group_not_carried", "ready", {}, "it does not carry the group default, which this key is for", "a grange of that group"),
+    ("group_without_superuser_key", "ready", {}, "it carries the group default with no super user key", "GRANGE_GROUPS"),
+    ("not_the_signers_group", "ready", {}, "another group than the group default", "g shows the key's own group"),
+    ("a_code_from_a_later_release", "ready", {}, "the grange's own words for it", "the settings: s"),
+])
+def test_each_way_a_grange_turns_the_viewer_away_is_said_with_what_puts_it_right(reason, state, numbers, why, fix):
+    snap = turned_away(reason, state, **numbers)
+    said, so, mend = stack.refusal_words(snap)
+    assert why in said and fix in mend and so
+    rows = stack.turned_away(snap, 200).plain.split("\n")
+    assert rows[0] == "diagnosis  the grange turns the viewer's calls away" and len(rows) == 6
+    assert rows[1].startswith(" ✗ 127.0.0.1:7788  answers 401 to every call for 12s · ") and why in rows[1]
+    assert [row[3:19].strip() for row in rows[2:]] == ["signing as", "so", "not shown", "fix"] and fix in rows[5]
+    assert all(len(row) <= 60 for row in stack.turned_away(snap, 60).plain.split("\n")), "cut, never wrapped"
+
+
+def test_the_diagnosis_says_who_the_viewer_signs_as_and_what_it_still_shows():
+    rows = stack.turned_away(turned_away("key_removed", "ready", ever=True, since=75.0), 200).plain.split("\n")
+    assert rows[2].endswith("mira-reader, a read-only agent of the group default · key serial 3")
+    assert rows[4].endswith("what it holds now · the window shows what it said 1m15 ago")
+    rows = stack.turned_away(turned_away(), 200).plain.split("\n")
+    assert rows[2].endswith("nobody: no key file is named") and rows[4].endswith("nothing was read of it")
+    assert stack.turned_away(turned_away(state="locked"), 200).plain.split("\n")[2].endswith("the key file is not open")
+    forbidden = turned_away("key_kind_not_allowed", "ready", status=403)
+    assert "answers 403 to every call" in stack.turned_away(forbidden, 200).plain

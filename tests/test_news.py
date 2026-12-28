@@ -11,7 +11,7 @@ from rich.cells import cell_len
 import news
 from demo import DemoSource
 from model import Agent, Change, Lead
-from standins import healthy, not_running, today
+from standins import healthy, not_running, today, turned_away
 from theme import GOOD, MUTED, WAITING, WARN
 
 
@@ -328,3 +328,8 @@ def test_the_tip_says_what_the_marks_mean():
     assert all(mark in tip for mark in "+−◐●○✕") and "made up" not in tip
     assert "signs again at about a third" in tip
     assert "made up" in news.tip(demo=True).plain
+
+
+def test_a_grange_that_only_ever_turned_the_viewer_away_is_not_one_that_never_answered():
+    assert news.unknown(turned_away()) == "not known: your grange turns the viewer's calls away"
+    assert news.unknown(turned_away(ever=True)) != news.TURNED_AWAY, "a board was read before: it is still shown"

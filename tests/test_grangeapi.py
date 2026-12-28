@@ -10,9 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from grangeapi import ApiError, GrangeApi, Unreachable, cleaned, stamped, without_removed
+import signing
+from grangeapi import ApiError, GrangeApi, Refused, Unreachable, cleaned, stamped, without_removed
 from standins import (HOSTILE, STALE_BODY, FakeGrange, closed_port, device, known, lead, mesh, mesh_peer, message,
                       no_pong, pong, spoiled, tailnet)
+
+from test_signing import Store
+from test_signkey import OTHER, PASSPHRASE, PUBLIC, a_folder, an_entry
 
 ANSWERS = Path(__file__).parent / "answers"
 
@@ -326,7 +330,7 @@ def test_the_gossip_message_comes_back_as_text_that_says_all_of_it_and_is_safe_t
     assert "\x1b" not in reply.body and "\u202e" not in reply.body
     assert '"agent_name": "fix \\u001b[2J tests\\u202e",' in reply.body
     rows = reply.body.splitlines()
-    assert rows[:6] == ["{", ' "proto": 4,', ' "group": {', '  "name": "default",',
+    assert rows[:6] == ["{", ' "proto": 5,', ' "group": {', '  "name": "default",',
                         '  "group_superuser_public_key_hash": null,', '  "sending_grange": "djp3",']
     assert '   "alice": [2000, 9, true]' in rows, "an entry of the list of granges is one row"
     assert '   "bob-docs": [2, 40],' in rows, "and so is one of the digest of lead agents"
@@ -408,3 +412,102 @@ def test_the_gossip_messages_of_the_requirements_come_back_whole(grange):
     bobs = json.loads(api.gossip("bob-docs").body)["group"]
     assert [k["signed"]["lead_agent"] for k in bobs["key_entries"]] == ["bob-docs"]
     assert bobs["lead_agent_statements"] == [], "his last statement has expired"
+
+
+# ---- signed calls: a grange of agent-grange 1.3.0 answers no other -------------------------------------
+def a_key(tmp_path, wall=time.time, **entry):
+    """A read-only agent's key, open: what the viewer signs with once it was given one."""
+    key = signing.Signer(str(a_folder(tmp_path, an_entry(**entry))), wall=wall, here=Store)
+    assert key.open(PASSPHRASE).state == "ready"
+    return key
+
+
+def test_every_call_goes_signed_and_a_grange_that_checks_answers_each(grange, tmp_path):
+    """The stand-in checks as a grange does (R5.46), over the request line as it arrived: the
+    path with its query, and the method."""
+    grange.signers = {"mira-reader": (1, PUBLIC)}
+    grange.mesh, grange.gossip = mesh("me"), {"alice-web": message("me")}
+    grange.tailnet = tailnet([device("grange-alice", "100.64.0.6")])
+    api = GrangeApi(grange.port, sign=a_key(tmp_path).headers)
+    assert api.health().status == api.version().status == api.agents().status == 200
+    assert api.agents(after=7, wait=0).status == 200
+    assert api.mesh().status == api.mesh("default").status == api.tailnet().status == 200
+    assert api.gossip("alice-web", "default").status == 200
+    assert api.ping("100.64.0.6:7789").body["ok"]
+    assert len(grange.signed) == len(grange.requests) == 9
+    assert {call["Grange-Signer-Kind"] for call in grange.signed} == {"read_only_agent"}
+    assert {call["Grange-Signer-Id"] for call in grange.signed} == {"mira-reader"}
+
+
+def test_a_grange_before_signed_calls_takes_no_notice_of_the_headers(grange, tmp_path):
+    api = GrangeApi(grange.port, sign=a_key(tmp_path).headers)
+    assert api.health().status == 200 and grange.signers is None
+
+
+def test_a_call_with_no_key_is_turned_away_whatever_it_asks_and_the_refusal_says_why(grange):
+    """401 for a route the grange does not have as for one it has (R5.46): it is no "404, not
+    known", and is not taken for one."""
+    grange.signers = {}
+    api = GrangeApi(grange.port)
+    for ask in (api.health, api.version, api.agents, api.mesh, api.tailnet, lambda: api.gossip("alice-web"),
+                lambda: api.ping("100.64.0.6:7789")):
+        with pytest.raises(Refused) as e:
+            ask()
+        assert (e.value.status, e.value.reason) == (401, "call_not_signed") and "not signed" in e.value.message
+    assert isinstance(e.value, ApiError) and grange.signed == []
+    unsigned = GrangeApi(grange.port, sign=signing.Signer("").headers)       # a signer with no key signs nothing
+    with pytest.raises(Refused):
+        unsigned.health()
+
+
+@pytest.mark.parametrize("why, arrange, beside", [
+    ("no_key_entry", lambda g: g.signers.clear(), {}),
+    ("key_serial_mismatch", lambda g: g.signers.update({"mira-reader": (2, PUBLIC)}), {"key_serial_remembered": 2}),
+    ("key_removed", lambda g: g.signers.update({"mira-reader": (2, None)}), {"key_serial_remembered": 2}),
+    ("signature_invalid", lambda g: g.signers.update({"mira-reader": (1, OTHER)}), {}),
+    ("group_not_carried", lambda g: setattr(g, "signs_for", "staging"), {}),
+])
+def test_a_refusal_comes_with_its_code_and_the_numbers_it_speaks_of(grange, tmp_path, why, arrange, beside):
+    grange.signers = {"mira-reader": (1, PUBLIC)}
+    api = GrangeApi(grange.port, sign=a_key(tmp_path).headers)
+    assert api.health().status == 200
+    arrange(grange)
+    with pytest.raises(Refused) as e:
+        api.health()
+    assert (e.value.status, e.value.reason) == (401, why)
+    assert {name: e.value.said.get(name) for name in beside} == beside
+
+
+@pytest.mark.parametrize("off, why", [(-300, "signed_too_long_ago"), (300, "signed_too_far_ahead")])
+def test_a_call_signed_by_a_clock_that_is_off_is_turned_away_with_both_clocks(grange, tmp_path, off, why):
+    grange.signers, grange.clock = {"mira-reader": (1, PUBLIC)}, lambda: 1798362000.0
+    api = GrangeApi(grange.port, sign=a_key(tmp_path, wall=lambda: 1798362000.0 + off).headers)
+    with pytest.raises(Refused) as e:
+        api.health()
+    assert e.value.reason == why
+    assert (e.value.said["signed_at"], e.value.said["grange_clock"]) == (1798362000000 + off * 1000, 1798362000000)
+    within = GrangeApi(grange.port, sign=a_key(tmp_path, wall=lambda: 1798362000.0 + off / 6).headers)
+    assert within.health().status == 200, "50 seconds apart is within the 60 a grange allows"
+
+
+def test_a_call_its_key_may_not_make_is_turned_away_with_403_and_its_code(grange, tmp_path):
+    grange.signers = {"mira-reader": (1, PUBLIC)}
+    grange.refuses = (403, {"error": "a read-only agent's key may not make this call",
+                            "refusal_reason": "key_kind_not_allowed", "signer_kind": "read_only_agent",
+                            "signer_kinds_allowed": ["lead_agent", "superuser"]})
+    with pytest.raises(Refused) as e:
+        GrangeApi(grange.port, sign=a_key(tmp_path).headers).health()
+    assert (e.value.status, e.value.reason) == (403, "key_kind_not_allowed")
+    assert e.value.said["signer_kinds_allowed"] == ["lead_agent", "superuser"]
+
+
+def test_a_401_that_gives_no_code_is_an_error_like_any_other_and_a_refusal_is_made_safe_to_draw(grange, tmp_path):
+    grange.error = 401
+    with pytest.raises(ApiError) as e:
+        GrangeApi(grange.port).health()
+    assert not isinstance(e.value, Refused) and e.value.status == 401
+    grange.error, grange.signers = None, {"mira-reader": (1, PUBLIC)}
+    grange.refuses = (403, {"error": "no\x1b[2J\nway", "refusal_reason": "made\x07up", "group": "de\x1bfault"})
+    with pytest.raises(Refused) as e:
+        GrangeApi(grange.port, sign=a_key(tmp_path).headers).health()
+    assert "\x1b" not in e.value.message + e.value.reason + e.value.said["group"] and "\n" not in e.value.message
