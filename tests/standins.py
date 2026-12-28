@@ -4,8 +4,9 @@
 A stand-in for the one thing the live source talks to, so its tests need no network beyond
 loopback:
 
-  FakeGrange   a grange's local API on 127.0.0.1 at a port of its own, as agent-grange 1.3.0
-               serves it: /health, /version, /v1/agents with the cursor and the long-poll
+  FakeGrange   a grange's local API on 127.0.0.1 at a port of its own, as agent-grange 1.5.0
+               serves it: over TLS 1.3 with a key of its own (tls_standins.py), and there
+               /health, /version, /v1/agents with the cursor and the long-poll
                (R5.7), the 503 "image out of date" body on every route, and the four routes
                of section 5.5: /v1/mesh and /v1/mesh/gossip, each about one group, /v1/tailnet
                and the ping, when given an answer for them. Without an answer it says 404.
@@ -32,10 +33,12 @@ import threading
 import time
 import urllib.parse
 from email.utils import formatdate
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Optional
 
 from cryptography.hazmat.primitives.asymmetric import mldsa
+
+from tls_standins import HELD, TLS, TlsKey, TlsServer
 
 STALE_BODY = {"error": "image out of date", "summary": "the tag moved past this image",
               "details": "ahead by 2", "built_commit": "bf6e87e21b0775d37e39f5892a95d358f84f73d1",
@@ -157,8 +160,47 @@ SIGNED_WITH = ("Grange-Group", "Grange-Signer-Kind", "Grange-Signer-Id", "Grange
                "Grange-Signature")      # the six headers of a signed call (R5.44)
 
 
+class Signs:
+    """What signs the calls to a stand-in in a test that is not about signing: a key that is
+    open, and six headers a stand-in that checks none takes. `state` is how far the viewer has
+    got with its key: with any other than "ready" it signs nothing, as a signer does."""
+
+    def __init__(self, state: str = "ready"):
+        from model import Signing
+        ready = state == "ready"
+        self.status = Signing(state=state, key_file="" if state == "none" else "~/keys/mira-reader-private.pem",
+                              agent="mira-reader" if ready else "", group="default" if ready else "",
+                              key_serial=3 if ready else 0)
+
+    def headers(self, method: str, target: str, body=None) -> dict:
+        if self.status.state != "ready":
+            return {}
+        return dict(zip(SIGNED_WITH, ("default", "read_only_agent", "mira-reader", "3", "1798034400000", "c2lnbmVk")))
+
+    def open(self, passphrase: str = ""):
+        return self.status
+
+
+def an_api(port: int, host: str = "127.0.0.1", **kw):
+    """The viewer's reader of a stand-in grange: held to the stand-ins' key, and signing as
+    Signs does, unless the test says otherwise."""
+    from grangeapi import GrangeApi
+    kw.setdefault("sign", Signs().headers)
+    kw.setdefault("held", HELD)
+    return GrangeApi(port, host, **kw)
+
+
+def a_source(port: int, **kw):
+    """The live source on a stand-in grange: held to the stand-ins' key, and signing as Signs
+    does, unless the test says otherwise."""
+    from live import LiveSource
+    kw.setdefault("signer", Signs())
+    kw.setdefault("held", HELD)
+    return LiveSource(port=port, **kw)
+
+
 class FakeGrange:
-    def __init__(self, gid: str = "me"):
+    def __init__(self, gid: str = "me", key: TlsKey = TLS):
         self.gid = gid
         self.health = {"status": "ok", "grange": gid, "cursor": 1, "incarnation": 1000,
                        "freshness": {"last_polled": None, "last_summary": "current", "recheck_seconds": 30.0,
@@ -185,7 +227,7 @@ class FakeGrange:
         self.signers = None                  # a dict, read-only agent id -> (key serial, the public key as a
                                              # grange writes one, or None after a removal): every call's
                                              # signature is then checked (turned_away). None: no call is
-                                             # checked, as a grange before 1.3.0 checks none
+                                             # checked, for a test that is not about signing
         self.signs_for = "default"           # the one group it carries, and checks calls for
         self.refuses = None                  # (status, body): what every call that checks is still turned
                                              # away with: 403, for what its key may not ask
@@ -290,8 +332,7 @@ class FakeGrange:
                 answer = fake.pongs.get(address, pong(address))
                 return self._send(answer, {"error": "not now"}) if isinstance(answer, int) else self._send(200, answer)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.server.daemon_threads = True
+        self.server = TlsServer(("127.0.0.1", 0), Handler, key)      # `server.key` may be changed as it runs
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
 
@@ -527,6 +568,23 @@ def turned_away(reason: str = "call_not_signed", state: str = "none", status: in
                   agent="mira-reader" if ready else "", group="default" if ready else "", key_serial=3 if ready else 0)
     return Snapshot(reachable=False, ever_reached=ever, unreachable_for=since,
                     refusal=Refusal(status, reason, "the grange's own words for it", **numbers), signing=key)
+
+
+PRINT, OTHER_PRINT = "sha256:" + "5be1" * 16, "sha256:" + "9c07" * 16       # two fingerprints, of nobody's keys
+
+
+def sent_nothing(kind: str = "unconfirmed", state: str = "ready", ever: bool = False, since: float = 12.0, **kw):
+    """A Snapshot of a grange the viewer sends nothing to (agent-grange 1.5.0). By its kind:
+    it shows PRINT, which nobody has confirmed; it shows OTHER_PRINT where PRINT was confirmed;
+    it does not speak TLS, or speaks it as no grange does; or it showed PRINT, which was
+    confirmed, and the viewer has no key open (`state`, as turned_away has it)."""
+    from model import Snapshot, Unsent
+    shown, confirmed, words = {"unconfirmed": (PRINT, "", ""), "changed": (OTHER_PRINT, PRINT, ""),
+                               "unsigned": ("", PRINT, ""),
+                               "unfit": ("", "", "the encrypted connection failed: bad signature")}.get(kind, ("", "", ""))
+    return Snapshot(reachable=False, ever_reached=ever, unreachable_for=since, held=confirmed,
+                    unsent=Unsent(kind, shown, confirmed, words),
+                    signing=turned_away(state="none" if kind == "unsigned" and state == "ready" else state).signing, **kw)
 
 
 def not_running(peers=(), **kw):

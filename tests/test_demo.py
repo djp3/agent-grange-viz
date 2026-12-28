@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The demo source: the simulation's scripted moments as model.Snapshots of a grange of
-agent-grange 1.3.0, its controls, and that it passes on only what a grange and its sidecar
+agent-grange 1.5.0, its controls, and that it passes on only what a grange and its sidecar
 could know."""
 from __future__ import annotations
 

@@ -58,3 +58,13 @@ def no_network(monkeypatch):
         return real(address, *args, **kwargs)
 
     monkeypatch.setattr(socket, "create_connection", local_only)
+
+    # A grange is connected to address by address (grangeapi.py), and each of those is looked up first
+    looked_up = socket.getaddrinfo
+
+    def local_names_only(host, *args, **kwargs):
+        if host not in LOOPBACK + (None, ""):
+            raise AssertionError(f"a test tried to reach {host}")
+        return looked_up(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", local_names_only)

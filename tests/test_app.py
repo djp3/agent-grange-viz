@@ -18,8 +18,8 @@ import stack
 from demo import DemoSource
 from model import Agent, Change, Lead, Report, Snapshot
 from live import LiveSource
-from standins import (WALL, Breaks, FakeClock, FakeGrange, Scripted, drive, healthy, lead, not_running, spoiled, today,
-                      turned_away)
+from standins import (HELD, OTHER_PRINT, PRINT, WALL, Breaks, FakeClock, FakeGrange, Scripted, a_source, drive, healthy, lead,
+                      not_running, sent_nothing, spoiled, today, turned_away)
 
 
 def text_of(app, wid: str) -> str:
@@ -531,7 +531,7 @@ async def test_no_control_character_from_an_agents_name_reaches_the_terminal():
     grange = FakeGrange("djp3")
     try:
         grange.set_leads([lead("alice-web", [("ok", "busy")])])
-        source = LiveSource(port=grange.port, agents_wait=0, wall=FakeClock(WALL))
+        source = a_source(grange.port, agents_wait=0, wall=FakeClock(WALL))
         source.poll_api()
         grange.set_leads([lead("alice-web", [("ok", "busy"), ("line one\nline two", "busy"),
                                              ("red\x1b]0;owned\x07 name", "id\x1b[31mle")], statement_serial=2)])
@@ -847,7 +847,7 @@ async def test_nothing_another_machine_says_is_an_order_to_the_terminal():
         grange.health = spoiled(grange.health)
         grange.set_leads([spoiled(lead("alice-web", [("pr-7 docs", "busy")])), spoiled(lead("bob-docs", 2))])
         grange.gossip = {}
-        source = LiveSource(grange.port, wall=FakeClock(WALL))
+        source = a_source(grange.port, wall=FakeClock(WALL))
         source.poll_api(), source.poll_tailnet()
         app = main.GrangeViz(source, live=False)
         async with app.run_test(size=(200, 60)) as pilot:
@@ -899,7 +899,7 @@ async def test_a_grange_that_takes_the_key_away_leaves_the_last_picture_up_and_s
 
 @drive
 async def test_a_grange_that_was_not_running_and_now_turns_the_viewer_away_is_not_drawn_as_stopped():
-    """Updated to agent-grange 1.3.0 under an open viewer: 503, then 401. The last picture is the
+    """Updated under an open viewer: 503, then 401 until its key is known there again. The last picture is the
     one that says it is not running, and that is over: it is drawn as it is when the viewer
     starts and is turned away, and nothing says make update any more."""
     source = Scripted(today([healthy("alice", bound=True)], has_mesh=True))
@@ -978,8 +978,109 @@ def test_the_window_is_given_what_signs_its_calls_and_every_source_it_reads_with
     assert isinstance(source, LiveSource) and source.signer is signer and source.api.sign == signer.headers
     other = main.live_source("10.0.0.5", 7799, signer)
     assert other.signer is signer and (other.host, other.port) == ("10.0.0.5", 7799)
-    unsigned = main.live_source("10.0.0.5", 7788)
-    assert unsigned.signer is None and unsigned.api.sign is None
+    keyless = main.live_source("10.0.0.5", 7788)
+    assert keyless.signer is None and keyless.api.sign is None, "which makes no call: there is nothing to sign with"
     assert isinstance(main.make_source(main.parse(["--demo"]), signer), DemoSource)
     assert main.GrangeViz(Scripted(today([])), live=False, signer=signer).signer is signer
     assert main.SETTINGS_FIELDS == ["grange-host", "grange-port", "grange-key", "grange-passphrase"]
+
+
+# ---- a grange the viewer sends nothing to (agent-grange 1.5.0) ------------------------------------------
+@drive
+async def test_a_grange_that_is_sent_nothing_is_said_at_the_top_in_the_grids_place_and_in_the_diagnosis():
+    app = main.GrangeViz(Scripted(sent_nothing()), live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        assert ("✗ nothing is sent to the grange on 127.0.0.1:7788 · it shows a fingerprint that nobody has confirmed "
+                "here · settings: s") in text_of(app, "#head")
+        grid = text_of(app, "#grid")
+        assert "something answers on 127.0.0.1:7788, and the viewer sends it nothing" in grid
+        assert "s opens the settings" in grid and "waiting for the grange" not in grid
+        diag = text_of(app, "#diag")
+        assert diag.startswith("diagnosis  nothing is sent to the grange") and PRINT in diag
+        assert "can't be reached" not in diag and "turns the viewer's calls away" not in diag and not app.columns
+        assert "not known: the viewer sends your grange nothing" not in text_of(app, "#news"), "nothing is drawn there yet"
+
+
+@pytest.mark.parametrize("kind, what", [
+    ("changed", "it shows another fingerprint than the one confirmed here"),
+    ("plain", "what answers there does not speak TLS"),
+    ("unfit", "what answers there makes no encrypted connection as a grange does"),
+    ("unsigned", "the viewer has no key to sign its calls with"),
+])
+@drive
+async def test_each_way_a_grange_is_sent_nothing_is_said_in_a_few_words_at_the_top(kind, what):
+    app = main.GrangeViz(Scripted(sent_nothing(kind)), live=False)
+    async with app.run_test(size=(190, 46)) as pilot:
+        await pilot.pause()
+        assert f"✗ nothing is sent to the grange on 127.0.0.1:7788 · {what}" in text_of(app, "#head")
+        assert what in text_of(app, "#grid") and what in text_of(app, "#diag")
+
+
+@drive
+async def test_a_grange_that_shows_another_fingerprint_leaves_the_last_picture_up_with_both_in_the_diagnosis():
+    source = Scripted(today([healthy("alice", bound=True)], has_mesh=True))
+    app = main.GrangeViz(source, live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        assert app.columns
+        source.snap = sent_nothing("changed", ever=True, since=7.0)
+        app.tick()
+        await pilot.pause()
+        assert app.columns, "what the grange said before is still drawn, as when nothing answers"
+        diag = text_of(app, "#diag")
+        assert PRINT in diag and OTHER_PRINT in diag
+        assert "nothing is sent to it for 7s · the window shows what it said before" in diag
+        assert main.bound_nodes(source.snap) == 0, "and nobody is counted as reached"
+        app.show_detail = True
+        app.query_one("#detail").display = True
+        app.redraw()
+        await pilot.pause()
+        assert "The viewer sends your grange nothing, so no gossip is read from it." in text_of(app, "#raw").replace("\n", " ")
+
+
+def test_the_log_says_when_a_grange_is_sent_nothing_and_what_it_showed(caplog):
+    read, unconfirmed, changed = today(), sent_nothing(), sent_nothing("changed", ever=True)
+    with caplog.at_level(logging.INFO, logger="agent_grange_viz"):
+        main.GrangeViz.note_changes(read, unconfirmed)
+        main.GrangeViz.note_changes(unconfirmed, unconfirmed)
+        main.GrangeViz.note_changes(unconfirmed, changed)
+        main.GrangeViz.note_changes(changed, sent_nothing("plain"))
+        main.GrangeViz.note_changes(sent_nothing("plain"), read)
+    said = [record.getMessage() for record in caplog.records if record.getMessage().startswith("the grange on")]
+    assert said == [f"the grange on 127.0.0.1:7788 is sent nothing (unconfirmed: it shows {PRINT})",
+                    f"the grange on 127.0.0.1:7788 is sent nothing (changed: it shows {OTHER_PRINT})",
+                    "the grange on 127.0.0.1:7788 is sent nothing (plain)",
+                    "the grange on 127.0.0.1:7788 answers"]
+
+
+def test_a_grange_is_held_to_the_fingerprint_the_settings_keep_for_its_address(isolated):
+    """By address and port, as the viewer was given them: another port of the same computer is
+    another grange, and is held to nothing until somebody has confirmed its own."""
+    import settings
+    kept = settings.Settings(grange_tls_keys={"127.0.0.1:7788": PRINT, "[fd7a::5]:17981": OTHER_PRINT})
+    assert kept.save()
+    assert main.live_source("127.0.0.1", 7788).api.held == PRINT
+    assert main.live_source("fd7a::5", 17981).api.held == OTHER_PRINT
+    assert main.live_source("127.0.0.1", 7789).api.held == main.live_source("10.0.0.5", 7788).api.held == ""
+
+
+@drive
+async def test_a_fingerprint_confirmed_in_the_settings_is_what_the_source_holds_the_grange_to_at_once():
+    grange = FakeGrange("djp3")
+    try:
+        source = a_source(grange.port, agents_wait=0, wall=FakeClock(WALL), held="")
+        app = main.GrangeViz(source, live=False, connect=lambda host, port: source)
+        async with app.run_test(size=(150, 46)) as pilot:
+            assert not source.poll_api()
+            app.tick()
+            await pilot.pause()
+            assert app.snap.unsent.kind == "unconfirmed" and app.snap.unsent.shown == HELD
+            app.hold_grange(HELD)
+            assert source.poll_api()
+            app.tick()
+            await pilot.pause()
+            assert app.snap.reachable and app.snap.unsent is None and app.snap.held == HELD
+            main.GrangeViz(Scripted(today()), live=False).hold_grange(HELD)      # a source that reads no grange
+    finally:
+        grange.close()

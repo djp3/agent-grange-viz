@@ -6,8 +6,9 @@ calls with, and that key's passphrase, which is kept in the system's store and n
 from __future__ import annotations
 
 import json
+import time
 
-from textual.widgets import Input, Label
+from textual.widgets import Button, Input, Label
 
 import main
 import settings
@@ -16,7 +17,7 @@ import signing
 from demo import DemoSource
 from model import Signing, Snapshot
 from settingsscreen import SettingsScreen
-from standins import Scripted, drive, healthy, not_running, today, turned_away
+from standins import OTHER_PRINT, PRINT, Scripted, drive, healthy, not_running, sent_nothing, today, turned_away
 from test_signing import Store
 from test_signkey import OTHER, PASSPHRASE, a_folder, an_entry
 
@@ -75,7 +76,7 @@ async def test_an_address_typed_is_saved_and_the_viewer_reads_that_grange_at_onc
         await pilot.pause()
         await pilot.press(*"192.168.1.20", "enter")      # the field's text is selected when it gets the keys
         await pilot.pause()
-        assert saved(isolated) == {"grange_host": "192.168.1.20", "grange_port": 7788, "grange_key_file": ""}
+        assert saved(isolated) == {"grange_host": "192.168.1.20", "grange_port": 7788, "grange_tls_keys": {}, "grange_key_file": ""}
         (there,) = made
         assert app.source is there and (there.snap.host, there.snap.port) == ("192.168.1.20", 7788)
         assert first.stopped and there.started, "the one that read the last grange is stopped"
@@ -98,7 +99,7 @@ async def test_the_port_is_typed_in_digits_and_saved_the_same_way(isolated):
         await pilot.press(*"1x7-9 8.1", "enter")
         await pilot.pause()
         assert field(app, "port").value == "17981", "a port has digits and nothing else"
-        assert saved(isolated) == {"grange_host": "127.0.0.1", "grange_port": 17981, "grange_key_file": ""}
+        assert saved(isolated) == {"grange_host": "127.0.0.1", "grange_port": 17981, "grange_tls_keys": {}, "grange_key_file": ""}
         assert [(s.snap.host, s.snap.port) for s in made] == [("127.0.0.1", 17981)]
 
 
@@ -124,7 +125,34 @@ async def test_what_is_no_address_or_no_port_is_not_saved_and_the_screen_says_wh
         await pilot.pause()
         assert says(app) == ("“0” is not a port: a number from 1 to 65535 is one. Nothing was changed, and the port "
                              "is still 7788.")
-        assert saved(isolated) == {"grange_host": "192.168.1.20", "grange_port": 7788, "grange_key_file": ""} and len(made) == 1
+        assert saved(isolated) == {"grange_host": "192.168.1.20", "grange_port": 7788, "grange_tls_keys": {}, "grange_key_file": ""} and len(made) == 1
+
+
+@drive
+async def test_an_address_may_be_typed_with_https_in_front_and_not_with_http(isolated):
+    """As AGENT_GRANGE_VIZ_GRANGE takes it: a grange is asked over an encrypted connection alone."""
+    app, made = window()
+    async with app.run_test(size=(150, 60)) as pilot:
+        await opened(pilot, app)
+
+        async def typed(text: str) -> None:
+            field(app, "host").value = text
+            await pilot.press("enter")
+            await pilot.pause()
+
+        await typed("http://grange.local")
+        assert says(app) == ("“http://grange.local” is not taken: http:// is not encrypted, and no grange is asked "
+                             "without that: give it as https://. Nothing was changed, and the address is still "
+                             "127.0.0.1.")
+        await typed("https://:17981")
+        assert "is not an address" in says(app)
+        assert not made and not (isolated / "settings.json").exists()
+        await typed("https://Grange.Local/")
+        assert (field(app, "host").value, field(app, "port").value) == ("grange.local", "7788"), "as it is kept"
+        await typed("https://[fd7a::5]:17981")
+        assert (field(app, "host").value, field(app, "port").value) == ("fd7a::5", "17981"), "its port goes with it"
+        assert (saved(isolated)["grange_host"], saved(isolated)["grange_port"]) == ("fd7a::5", 17981)
+        assert [(s.snap.host, s.snap.port) for s in made] == [("grange.local", 7788), ("fd7a::5", 17981)]
 
 
 @drive
@@ -156,7 +184,7 @@ async def test_an_emptied_field_is_the_usual_one_again(isolated):
         assert field(app, "host").value == "127.0.0.1"
         await pilot.press("tab", "delete", "enter")
         await pilot.pause()
-        assert field(app, "port").value == "7788" and saved(isolated) == {"grange_host": "127.0.0.1", "grange_port": 7788, "grange_key_file": ""}
+        assert field(app, "port").value == "7788" and saved(isolated) == {"grange_host": "127.0.0.1", "grange_port": 7788, "grange_tls_keys": {}, "grange_key_file": ""}
 
 
 @drive
@@ -171,7 +199,7 @@ async def test_a_field_left_for_the_other_is_done_and_one_left_by_closing_is_not
         assert saved(isolated)["grange_host"] == "grange.local" and [s.snap.host for s in made] == ["grange.local"]
         await pilot.press(*"17981", "escape")            # half a port, perhaps: esc is not Enter
         await pilot.pause()
-        assert not app.over and saved(isolated) == {"grange_host": "grange.local", "grange_port": 7788, "grange_key_file": ""}
+        assert not app.over and saved(isolated) == {"grange_host": "grange.local", "grange_port": 7788, "grange_tls_keys": {}, "grange_key_file": ""}
         assert len(made) == 1
 
 
@@ -259,7 +287,7 @@ async def test_a_settings_file_that_cannot_be_written_is_said_and_enter_tries_ag
         (isolated / "in-the-way").unlink()
         await pilot.press("enter")
         await pilot.pause()
-        assert saved(isolated / "in-the-way") == {"grange_host": "192.168.1.20", "grange_port": 7788, "grange_key_file": ""}
+        assert saved(isolated / "in-the-way") == {"grange_host": "192.168.1.20", "grange_port": 7788, "grange_tls_keys": {}, "grange_key_file": ""}
         assert says(app) == "✗ Reading 192.168.1.20:7788: nothing has answered there yet." and len(made) == 1
 
 
@@ -283,7 +311,7 @@ async def test_a_field_left_as_it_was_changes_nothing(isolated, monkeypatch):
         await pilot.press(*"17981", "shift+tab")
         await pilot.pause()
         assert [(s.snap.host, s.snap.port) for s in made] == [("127.0.0.1", 17981)]
-        assert saved(isolated) == {"grange_host": "127.0.0.1", "grange_port": 17981, "grange_key_file": ""}
+        assert saved(isolated) == {"grange_host": "127.0.0.1", "grange_port": 17981, "grange_tls_keys": {}, "grange_key_file": ""}
 
 
 @drive
@@ -408,8 +436,8 @@ async def test_the_settings_ask_for_a_key_file_and_its_passphrase_and_say_when_n
         await pilot.pause()
         assert [box.id for box in app.screen.query(Input)] == main.SETTINGS_FIELDS
         assert field(app, "key").value == "" and field(app, "passphrase").password
-        assert key_says(app) == ("No key file is named, so the viewer's calls go unsigned. A grange of agent-grange "
-                                 "1.3.0 answers signed calls only.")
+        assert key_says(app) == ("No key file is named, so the viewer asks nothing: a grange answers signed calls "
+                                 "only, and the viewer makes no other.")
         labels = [str(label.render()) for label in app.screen.query(Label)]
         assert labels[2:] == ["Its file: a read-only agent's private key  (Enter opens it)",
                               "Its passphrase: kept in the stand-in once it opens the key  (Enter tries it)"]
@@ -455,7 +483,7 @@ async def test_a_key_whose_passphrase_is_kept_opens_as_soon_as_its_file_is_named
 @drive
 async def test_enter_on_the_name_of_a_key_that_is_open_leaves_it_open(isolated, tmp_path):
     """Where no store keeps the passphrase, a key that was let go could only be opened again by
-    typing it again, and the calls would go unsigned until then."""
+    typing it again, and no call would be made until then."""
     path, store = keys(tmp_path, "keys", an_entry()), Store(takes=False)
     key = signing.Signer("", here=lambda: store)
     app, _ = window(signer=key)
@@ -530,7 +558,7 @@ async def test_a_key_that_is_not_a_read_only_agents_is_turned_away_in_the_settin
 
 
 @drive
-async def test_an_emptied_key_field_names_no_key_and_the_calls_go_unsigned_again(isolated, tmp_path):
+async def test_an_emptied_key_field_names_no_key_and_nothing_is_signed_from_then_on(isolated, tmp_path):
     path = keys(tmp_path, "keys", an_entry())
     store = Store({signing.secret_name(path): PASSPHRASE})
     key = signing.Signer("", here=lambda: store)
@@ -624,3 +652,244 @@ def test_the_line_on_the_reading_says_when_the_grange_turns_the_viewer_away():
         "has no key.")
     assert "Mira-reader's key was removed (serial 4)" in settingsscreen.reading(
         turned_away("key_removed", "ready", key_serial_remembered=4)).plain
+
+
+# ---- the grange's fingerprint: compared, confirmed, forgotten -------------------------------------------
+class Holds(Scripted):
+    """A source that keeps what it was told to hold its grange to."""
+
+    def __init__(self, snap):
+        super().__init__(snap)
+        self.holds: list = []
+
+    def hold(self, held: str) -> None:
+        self.holds.append(held)
+
+
+def print_says(app) -> str:
+    return str(app.screen.query_one("#fingerprint").render())
+
+
+def button(app) -> Button:
+    return app.screen.query_one("#fingerprint-do", Button)
+
+
+async def opened(pilot, app) -> None:
+    await pilot.pause()
+    await pilot.press("s")
+    await pilot.pause()
+    assert isinstance(app.screen, SettingsScreen)
+
+
+async def a_moment_later(pilot, app) -> None:
+    """The time in which the fingerprint's button does nothing is over, and so is the moment a
+    button of Textual's takes no click after one (while it is drawn as pressed)."""
+    await pilot.pause(0.4)
+    app.screen._seen_at -= settingsscreen.SETTLE_S
+
+
+@drive
+async def test_the_settings_show_the_fingerprint_a_grange_shows_and_a_button_confirms_it(isolated):
+    source = Holds(sent_nothing())
+    app, _ = window(source)
+    async with app.run_test(size=(150, 60)) as pilot:
+        await opened(pilot, app)
+        assert says(app) == ("✗ Reading 127.0.0.1:7788: nothing is sent to it. It shows a fingerprint that nobody has "
+                             "confirmed here.")
+        said = print_says(app).split("\n")
+        assert said[0].startswith("? It shows this fingerprint, which nobody has confirmed here.")
+        assert said[1].strip() == PRINT, "on a line of its own: it is what is compared, digit by digit"
+        assert "the TLS key that make up prints in agent-grange on this computer" in said[2]
+        assert button(app).display and str(button(app).label) == "Confirm this fingerprint"
+        assert "grange_tls_keys" not in (saved(isolated) if (isolated / "settings.json").exists() else {})
+        await pilot.click("#fingerprint-do")
+        await pilot.pause()
+        assert saved(isolated)["grange_tls_keys"] == {"127.0.0.1:7788": PRINT} and source.holds == [PRINT]
+        assert print_says(app).endswith("Confirmed. The grange is being looked at again.")
+
+
+def test_what_was_seen_before_a_fingerprint_was_confirmed_or_forgotten_is_not_said_of_it_after():
+    """The grange is asked again at once, and until it has been the last thing seen of it is old."""
+    snap = sent_nothing()
+    snap.held = PRINT
+    said, does = settingsscreen.fingerprint(snap)
+    assert said.plain == f"● This fingerprint is confirmed, and the grange is being looked at again:\n  {PRINT}"
+    assert does == "Forget it", "and the button is not the one that was just pressed"
+    assert settingsscreen.reading(snap).plain == ("✗ Reading 127.0.0.1:7788: nothing is sent to it. Its fingerprint "
+                                                  "was confirmed just now.")
+    snap = sent_nothing("changed")
+    snap.held = ""
+    said, does = settingsscreen.fingerprint(snap)
+    assert said.plain.startswith("The one confirmed is forgotten") and does == "Forget the old one"
+    assert "was forgotten just now" in settingsscreen.reading(snap).plain
+    for kind in ("unconfirmed", "changed"):          # and once it has been asked, what it shows is what counts
+        assert "just now" not in settingsscreen.reading(sent_nothing(kind)).plain
+
+
+@drive
+async def test_the_button_is_reached_by_tab_and_pressed_by_enter(isolated):
+    source = Holds(sent_nothing())
+    app, made = window(source)
+    async with app.run_test(size=(150, 60)) as pilot:
+        await opened(pilot, app)
+        await pilot.press("tab", "tab")
+        assert app.screen.focused is button(app) and made == [], "past the address and the port, which were left as they were"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert saved(isolated)["grange_tls_keys"] == {"127.0.0.1:7788": PRINT} and source.holds == [PRINT]
+
+
+@drive
+async def test_a_second_click_lands_on_nothing_once_the_button_has_come_to_say_another_thing(isolated):
+    """Confirmed, the button is the one that forgets, in the same place: the second click of a
+    double click, or Enter held down, must not undo what the first did."""
+    source = Holds(sent_nothing())
+    app, _ = window(source)
+    async with app.run_test(size=(150, 60)) as pilot:
+        await opened(pilot, app)
+        await pilot.click("#fingerprint-do")
+        await pilot.click("#fingerprint-do")
+        await pilot.pause()
+        assert source.holds == [PRINT], "at once after the first: nothing"
+        source.snap = today(held=PRINT)              # the grange is read, and the button says Forget it
+        app.tick()
+        app.screen._show()
+        await pilot.pause()
+        assert str(button(app).label) == "Forget it" and print_says(app).startswith("● Held to the fingerprint")
+        assert "Confirmed." not in print_says(app), "what the button did is over once its part says another thing"
+        await pilot.click("#fingerprint-do")
+        await pilot.pause()
+        assert saved(isolated)["grange_tls_keys"] == {"127.0.0.1:7788": PRINT} and source.holds == [PRINT]
+        await a_moment_later(pilot, app)
+        await pilot.click("#fingerprint-do")
+        await pilot.pause()
+        assert saved(isolated)["grange_tls_keys"] == {} and source.holds == [PRINT, ""], "a moment later it forgets"
+
+
+@drive
+async def test_an_enter_held_down_on_forget_never_goes_on_to_confirm_what_is_shown_next(isolated, monkeypatch):
+    """The old fingerprint forgotten, the same button confirms the new one, which nobody has
+    compared yet: a key that is still held is no word that somebody has."""
+    monkeypatch.setattr(settingsscreen, "SETTLE_S", 0.5)
+    assert settings.Settings(grange_tls_keys={"127.0.0.1:7788": PRINT}).save()
+    source = Holds(sent_nothing("changed", ever=True))
+    app, _ = window(source)
+    async with app.run_test(size=(150, 60)) as pilot:
+        await opened(pilot, app)
+        await pilot.press("tab", "tab", "enter")
+        await pilot.pause()
+        assert source.holds == [""]
+        source.snap = sent_nothing()
+        source.snap.unsent.shown = OTHER_PRINT
+        app.tick()
+        app.screen._show()
+        until = time.monotonic() + 3 * settingsscreen.SETTLE_S
+        while time.monotonic() < until:
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+        assert str(button(app).label) == "Confirm this fingerprint" and source.holds == [""], "held on: nothing"
+        assert saved(isolated)["grange_tls_keys"] == {}
+        await a_moment_later(pilot, app)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert source.holds == ["", OTHER_PRINT], "let go, and pressed again: it is confirmed"
+
+
+@drive
+async def test_a_grange_that_shows_another_fingerprint_is_shown_with_both_and_the_old_one_can_be_forgotten(isolated):
+    assert settings.Settings(grange_tls_keys={"127.0.0.1:7788": PRINT, "barn.example:7788": OTHER_PRINT}).save()
+    source = Holds(sent_nothing("changed", ever=True))
+    app, _ = window(source)
+    async with app.run_test(size=(150, 60)) as pilot:
+        await opened(pilot, app)
+        said = print_says(app)
+        assert said.startswith("✗ It shows another fingerprint than the one confirmed here, and nothing is sent to it.")
+        assert f"confirmed   {PRINT}" in said and f"shown now   {OTHER_PRINT}" in said
+        assert "Forget the old one only if you know that its key is new (after make new-tls-key" in said.replace("\n", " ")
+        assert str(button(app).label) == "Forget the old one"
+        await pilot.click("#fingerprint-do")
+        await pilot.pause()
+        assert saved(isolated)["grange_tls_keys"] == {"barn.example:7788": OTHER_PRINT}, "that grange's, and no other's"
+        assert source.holds == [""] and print_says(app).endswith("Forgotten. The grange is being looked at again.")
+        source.snap = sent_nothing()                 # it is asked about as the first was
+        source.snap.unsent.shown = OTHER_PRINT
+        app.tick()
+        app.screen._show()
+        await pilot.pause()
+        assert str(button(app).label) == "Confirm this fingerprint" and OTHER_PRINT in print_says(app)
+        await a_moment_later(pilot, app)
+        await pilot.click("#fingerprint-do")
+        await pilot.pause()
+        assert saved(isolated)["grange_tls_keys"] == {"barn.example:7788": OTHER_PRINT, "127.0.0.1:7788": OTHER_PRINT}
+        assert source.holds == ["", OTHER_PRINT]
+
+
+@drive
+async def test_the_button_answers_for_what_was_on_the_screen_and_for_nothing_newer(isolated):
+    """The confirmed grange is back before the screen has drawn that: the one that is right is
+    not forgotten."""
+    assert settings.Settings(grange_tls_keys={"127.0.0.1:7788": PRINT}).save()
+    source = Holds(sent_nothing("changed", ever=True))
+    app, _ = window(source)
+    async with app.run_test(size=(150, 60)) as pilot:
+        await opened(pilot, app)
+        source.snap = today(held=PRINT)
+        app.tick()
+        await pilot.click("#fingerprint-do")
+        await pilot.pause()
+        assert saved(isolated)["grange_tls_keys"] == {"127.0.0.1:7788": PRINT} and source.holds == []
+        assert str(button(app).label) == "Forget it", "and the screen says what the grange shows now"
+
+
+@drive
+async def test_a_fingerprint_that_cannot_be_saved_holds_for_the_run_and_the_screen_says_so(isolated, monkeypatch):
+    (isolated / "in-the-way").write_text("a file where the settings' folder would be")
+    monkeypatch.setenv("AGENT_GRANGE_VIZ_SETTINGS", str(isolated / "in-the-way" / "settings.json"))
+    source = Holds(sent_nothing())
+    app, _ = window(source)
+    async with app.run_test(size=(150, 60)) as pilot:
+        await opened(pilot, app)
+        await pilot.click("#fingerprint-do")
+        await pilot.pause()
+        assert source.holds == [PRINT], "the grange is read all the same"
+        told = "Confirmed. It holds for this run alone: settings.json could not be written, and the log says why."
+        assert print_says(app).replace("\n", " ").endswith(told)
+        source.snap = today(held=PRINT)
+        app.tick()
+        app.screen._show()
+        await pilot.pause()
+        assert print_says(app).replace("\n", " ").endswith(told), "it stays, where a word that it was saved would go"
+        source.snap = sent_nothing(host="10.0.0.5")
+        app.tick()
+        app.screen._show()
+        await pilot.pause()
+        assert print_says(app).startswith("? It shows this fingerprint, which nobody has confirmed here.")
+        assert "Confirmed." not in print_says(app), "and is not said of another grange"
+
+
+@drive
+async def test_there_is_no_button_where_there_is_nothing_to_confirm_or_forget(isolated):
+    for source, words in ((Holds(Snapshot(reachable=False, ever_reached=False)), "None is confirmed for 127.0.0.1:7788."),
+                          (Holds(sent_nothing("plain")), "None is confirmed for 127.0.0.1:7788."),
+                          (DemoSource(start=165.0), "The demo reads no grange, and holds none to a fingerprint.")):
+        app, _ = window(source)
+        async with app.run_test(size=(150, 60)) as pilot:
+            await opened(pilot, app)
+            assert print_says(app).startswith(words) and not button(app).display
+            await pilot.press("tab", "tab")
+            assert app.screen.focused is field(app, "key"), "and Tab passes it by"
+
+
+@drive
+async def test_a_window_that_cannot_hold_a_grange_to_anything_changes_nothing(isolated):
+    """A source with no way to hold its grange to a fingerprint: nothing is saved that would
+    not be gone by."""
+    app = main.GrangeViz(Scripted(sent_nothing()), live=False)
+    app.hold_grange = None
+    async with app.run_test(size=(150, 60)) as pilot:
+        await pilot.pause()
+        app.push_screen(SettingsScreen(settings.load(), lambda: app.snap, app.read_grange))
+        await pilot.pause()
+        await pilot.click("#fingerprint-do")
+        await pilot.pause()
+        assert not (isolated / "settings.json").exists()

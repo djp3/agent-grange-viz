@@ -48,7 +48,7 @@ checks nothing either: with a byte of the seed changed it opens as another key, 
 as any. What tells is the public half: the entry names the key by it, so a key that opened
 as another has no entry here, and is turned away as any key with none.
 
-Every call to a grange of 1.3.0 is signed, the ones that only read included (call_text() and
+Every call to a grange is signed, the ones that only read included (call_text() and
 call_headers()). That is section 5.7 of agent-grange's requirements; every name it gives is
 in the constants below, so a change there is one here. agent-farm signs its calls the same
 way with a lead agent's key (its grange_key.py).

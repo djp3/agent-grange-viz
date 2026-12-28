@@ -13,7 +13,7 @@ import stack
 import theme
 from demo import DemoSource
 from model import Event, Gone, Gossip, Lead, Peer, Report, Sidecar, Snapshot, Tailnet
-from standins import healthy, not_running, today, turned_away
+from standins import OTHER_PRINT, PRINT, healthy, not_running, sent_nothing, today, turned_away
 
 
 def demo_at(t: float) -> Snapshot:
@@ -1894,3 +1894,75 @@ def test_the_diagnosis_does_not_say_the_window_shows_what_it_no_longer_does():
     rows = stack.turned_away(was_read, 200, False).plain.split("\n")
     assert rows[4].endswith("anything it holds: nothing was read of it since its image was out of date")
     assert stack.turned_away(turned_away(), 200, False).plain.split("\n")[4].endswith("nothing was read of it")
+
+
+# ---- a grange the viewer sends nothing to (agent-grange 1.5.0) ------------------------------------------
+def rows_of(snap, width: int = 220, shows: bool = True) -> list:
+    return stack.sent_nothing(snap, width, shows).plain.split("\n")
+
+
+def test_a_fingerprint_nobody_has_confirmed_is_shown_whole_with_what_to_compare_it_with():
+    rows = rows_of(sent_nothing())
+    assert rows[0] == "diagnosis  nothing is sent to the grange" and len(rows) == 6, "the fix is in view"
+    assert rows[1] == (" ✗ 127.0.0.1:7788  it shows a fingerprint that nobody has confirmed here · nothing is sent to "
+                       "it for 12s")
+    assert rows[2].split() == ["it", "shows", PRINT]
+    assert "the TLS key that make up prints in agent-grange on this computer" in rows[3]
+    assert "(R5.52)" in rows[4] and rows[5].endswith("confirm it if they are the same, in the settings: s")
+    elsewhere = rows_of(sent_nothing(host="192.168.1.20"))
+    assert elsewhere[3].split(None, 2)[2] == "the one its user sent you, by a way nobody on the network can change"
+
+
+def test_another_fingerprint_than_the_one_confirmed_is_shown_beside_it():
+    rows = rows_of(sent_nothing("changed", ever=True, since=42.0))
+    assert rows[1].endswith("it shows another fingerprint than the one confirmed here · nothing is sent to it for 42s "
+                            "· the window shows what it said before")
+    assert not rows_of(sent_nothing("changed", ever=True), shows=False)[1].endswith("said before")
+    assert rows[2].split() == ["confirmed", PRINT] and rows[3].split() == ["it", "shows", "now", OTHER_PRINT]
+    assert "the viewer cannot tell which (R5.52)" in rows[4] and "looks again by itself" in rows[4]
+    assert rows[5].endswith("forget the old one in the settings, s, only if the grange's user says its key is new")
+
+
+def test_what_does_not_speak_tls_or_not_as_a_grange_does_says_so_and_what_to_do():
+    plain = rows_of(sent_nothing("plain"))
+    assert plain[1].endswith("what answers there does not speak TLS · nothing is sent to it for 12s")
+    assert plain[2].endswith("anything it holds: nothing was read of it")
+    assert "a grange of agent-grange 1.5.0 answers over an encrypted connection alone" in plain[3]
+    assert plain[4].endswith("cd docker && make update, in agent-grange · another address: s")
+    assert rows_of(sent_nothing("plain", host="10.0.0.5"))[4].endswith("in agent-grange, on its computer · another address: s")
+    unfit = rows_of(sent_nothing("unfit"))
+    assert ("makes no encrypted connection as a grange does (the encrypted connection failed: bad signature) · "
+            "nothing is sent to it") in unfit[1]
+    assert "X25519MLKEM768" in unfit[3] and unfit[4].endswith("the address and the port of a grange, in the settings: s")
+    was_read = rows_of(sent_nothing("plain", ever=True, since=75.0))
+    assert was_read[2].endswith("what it holds now · the window shows what it said 1m15 ago")
+    assert rows_of(sent_nothing("plain", ever=True, since=75.0), shows=False)[2].endswith("nothing was read of it")
+
+
+@pytest.mark.parametrize("state, what, fix", [
+    ("none", "the viewer has no key to sign its calls with", "name a read-only agent's key file in the settings: s · "
+     "the group's super user makes one: make new-key ID=<id> READ_ONLY=1"),
+    ("locked", "the viewer's key is not open", "its passphrase, in the settings: s"),
+    ("problem", "the viewer's key file cannot be used", "another key file, in the settings: s"),
+])
+def test_a_viewer_with_no_key_open_says_it_asks_nothing_and_that_the_grange_is_the_one_confirmed(state, what, fix):
+    rows = rows_of(sent_nothing("unsigned", state))
+    assert rows[1].endswith(f"{what} · nothing is sent to it for 12s") and rows[5].endswith(fix)
+    assert rows[3].split(None, 2) == ["its", "fingerprint", "the one that was confirmed here"]
+    assert stack.unsent_words(sent_nothing("unsigned", state))[0] == what
+
+
+def test_a_fingerprint_is_shown_to_its_last_digit_in_a_window_of_80_columns():
+    """It is there to be compared, and two may differ in no more than their ends."""
+    for width in (78, 88, 89, 90, 120):          # 78 is what such a window has for the diagnosis
+        assert rows_of(sent_nothing(), width)[2].endswith(PRINT), width
+        changed = rows_of(sent_nothing("changed"), width)
+        assert changed[2].endswith(PRINT) and changed[3].endswith(OTHER_PRINT), width
+    assert [row.split()[0] for row in rows_of(sent_nothing("changed"), 78)[2:4]] == ["was", "now"]
+
+
+def test_a_row_of_the_diagnosis_is_cut_and_never_wrapped_however_narrow_the_window():
+    for kind in ("unconfirmed", "changed", "plain", "unfit", "unsigned"):
+        for width in (60, 100):
+            rows = rows_of(sent_nothing(kind), width)
+            assert len(rows) <= 6 and all(len(row) <= width for row in rows), (kind, width)

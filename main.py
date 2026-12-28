@@ -23,11 +23,12 @@ One window, read top to bottom:
 - The raw gossip pane (raw.py), which enter opens beside the diagnosis: what your grange holds
   of the lead agent picked, as the gossip message it would send, in JSON.
 
-It reads the grange's API and nothing else, as a grange of agent-grange 1.3.0 serves it, on
+It reads the grange's API and nothing else, as a grange of agent-grange 1.5.0 serves it, on
 127.0.0.1 or at the address the settings give (settingsscreen.py, which s opens): GET /health, /v1/agents and /version, GET /v1/mesh and GET /v1/tailnet, and GET
 /v1/mesh/gossip while the raw gossip pane is open. The sidecar is known through the grange
 alone; nothing is asked of Docker. It never writes: its one POST asks the grange for a ping.
-Every call is signed, as such a grange asks, with the read-only agent's key the settings name
+Every call goes over an encrypted connection, to the grange whose fingerprint a person confirmed
+in the settings (grange_tls.py), and is signed, as such a grange asks, with the read-only agent's key the settings name
 (signing.py), and with no key that can write; a grange that turns the calls away is said so,
 with its reason.
 It shows no pull request: those are agent-frolic's. Agents appear in two places, by name and
@@ -309,9 +310,15 @@ class GrangeViz(App):
         if now.demo:
             return
         said, says = (snap.refusal.reason if snap.refusal is not None else None for snap in (before, now))
-        if before.reachable != now.reachable or before.ever_reached != now.ever_reached or said != says:
+        kept, keeps = ((snap.unsent.kind, snap.unsent.shown) if snap.unsent is not None else None
+                       for snap in (before, now))
+        if (before.reachable != now.reachable or before.ever_reached != now.ever_reached or said != says
+                or kept != keeps):
+            # A fingerprint is no secret (agent-grange R5.51), and the log is where to find when it changed
             log.info("the grange on %s %s", now.where, "answers" if now.reachable else
-                     f"turns the viewer's calls away ({says})" if says else "does not answer")
+                     f"turns the viewer's calls away ({says})" if says else
+                     f"is sent nothing ({keeps[0]}{': it shows ' + keeps[1] if keeps[1] else ''})" if keeps else
+                     "does not answer")
         if before.sidecar.state != now.sidecar.state:
             log.info("sidecar: %s (was %s)%s", now.sidecar.state, before.sidecar.state,
                      f": {', '.join(now.sidecar.health)}" if now.sidecar.health else "")
@@ -363,8 +370,16 @@ class GrangeViz(App):
         import settings as settings_module
         from settingsscreen import SettingsScreen
         self.push_screen(SettingsScreen(settings_module.load(), lambda: self.snap, self.read_grange,
-                                        reads=self.reads, signer=self.signer),
+                                        reads=self.reads, signer=self.signer, hold=self.hold_grange),
                          callback=lambda _: self.redraw())
+
+    def hold_grange(self, held: str) -> None:
+        """Hold the grange that is read to another fingerprint from now on: the one a person has
+        just confirmed in the settings, or none once the one confirmed was forgotten there. A
+        source that reads no grange has nothing to hold."""
+        hold = getattr(self.source, "hold", None)
+        if hold is not None:
+            hold(held)
 
     @property
     def reads(self) -> bool:
@@ -509,7 +524,9 @@ class GrangeViz(App):
             self.query_one("#grid", Rows).update(stack.grid(self.columns, width, lines, gap, self.view))
         else:
             self.query_one("#grid", Rows).update(self.waiting())
-        self.query_one("#diag", Rows).update(stack.turned_away(snap, diag_width, bool(self.columns))
+        self.query_one("#diag", Rows).update(stack.sent_nothing(snap, diag_width, bool(self.columns))
+                                               if snap.unsent is not None else
+                                               stack.turned_away(snap, diag_width, bool(self.columns))
                                                if snap.refusal is not None else
                                                stack.unreachable(snap, diag_width) if down else
                                                stack.not_running(snap, diag_width) if snap.refusing else
@@ -543,7 +560,11 @@ class GrangeViz(App):
             t.append("demo", style=f"bold {INK2}")
             t.append("   ", style=MUTED)
         right = Text()
-        if snap.refusal is not None:                  # it answers, to turn the viewer's calls away
+        if snap.unsent is not None:                   # something answers there, and is sent nothing
+            t.append("✗ ", style=CRIT)
+            t.append(f"nothing is sent to the grange on {snap.where}", style=f"bold {INK}")
+            t.append(f" · {stack.unsent_words(snap)[0]} · settings: s", style=INK2)
+        elif snap.refusal is not None:                # it answers, to turn the viewer's calls away
             t.append("✗ ", style=CRIT)
             t.append(f"the grange on {snap.where} turns the viewer's calls away", style=f"bold {INK}")
             t.append(f" · {stack.refusal_words(snap)[0]} · settings: s", style=INK2)
@@ -612,6 +633,13 @@ class GrangeViz(App):
     def waiting(self) -> Text:
         """The grid's place before the grange has ever answered."""
         t = Text("\n")
+        if self.snap.unsent is not None:              # something answers there: the diagnosis says what was seen
+            t.append(f"   something answers on {self.snap.where}, and the viewer sends it nothing\n",
+                     style=f"bold {INK2}")
+            t.append(f"   {stack.unsent_words(self.snap)[0]}\n", style=MUTED)
+            t.append("   its fingerprint, and the key the viewer signs with: s opens the settings · "
+                     "a made-up team: --demo\n", style=MUTED)
+            return t
         if self.snap.refusal is not None:             # it is up, and answers: the diagnosis says why not this
             t.append(f"   the grange on {self.snap.where} answers, and turns the viewer's calls away\n",
                      style=f"bold {INK2}")
@@ -636,11 +664,12 @@ def make_source(args, signer=None):
 
 
 def live_source(host: str, port: int, signer=None):
-    """The real grange at an address and a port. `signer` signs every call to it
-    (signing.Signer); with none they go unsigned, as a grange before agent-grange 1.3.0 takes
-    them."""
+    """The real grange at an address and a port, held to the fingerprint the settings keep
+    for that address: what a person confirmed there, and with none nothing is sent to it.
+    `signer` signs every call (signing.Signer); with none no call is made."""
+    import settings as settings_module
     from live import LiveSource
-    return LiveSource(port=port, host=host, signer=signer)
+    return LiveSource(port=port, host=host, signer=signer, held=settings_module.held(settings_module.load(), host, port))
 
 
 def the_signer():
@@ -716,12 +745,14 @@ def selfcheck() -> int:
     """For the build (scripts/build_app.sh): prove this copy of the app is whole, and say so.
 
     It loads every part a packaged copy could be missing, the live readers included, signs
-    once with the library the viewer signs with, and draws the demo without a screen, then
-    the settings over it: they are loaded only when s is pressed, so nothing else here would
-    miss them. It reads no grange. Returns 0 when a signature made here checked, the Stack
-    drew with its rows and a verdict for every column, and the settings with their fields."""
+    once with the library the viewer signs with, makes one encrypted connection as to a grange,
+    to itself, and draws the demo without a screen, then the settings over it: they are loaded
+    only when s is pressed, so nothing else here would miss them. It reads no grange. Returns 0
+    when a signature made here checked, the connection was made, the Stack drew with its rows
+    and a verdict for every column, and the settings with their fields."""
     import grangeapi  # noqa: F401  only that they load
     import live       # noqa: F401
+    import grange_tls  # and with it pyOpenSSL, over an OpenSSL that must have a grange's key exchange and its kind of key
     import signkey    # and with it the cryptography library, which a build must not leave out or have without ML-DSA-44
     from demo import DemoSource
     from settingsscreen import SettingsScreen
@@ -743,7 +774,7 @@ def selfcheck() -> int:
             fields = [box.id for box in app.screen.query("Input")] if isinstance(app.screen, SettingsScreen) else None
             return "" if fields == SETTINGS_FIELDS else "the settings did not open with their fields"
 
-    trouble = signkey.cannot_sign() or asyncio.run(look())
+    trouble = signkey.cannot_sign() or grange_tls.cannot_connect() or asyncio.run(look())
     print(f"{APP_NAME} {app_version() or '(no version)'}: "
           + (f"self-check FAILED: {trouble}" if trouble else "self-check passed"))
     return 1 if trouble else 0
