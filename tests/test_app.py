@@ -897,6 +897,62 @@ async def test_a_grange_that_takes_the_key_away_leaves_the_last_picture_up_and_s
         assert "make new-key ID=mira-reader READ_ONLY=1" in text_of(app, "#diag")
 
 
+@drive
+async def test_a_grange_that_was_not_running_and_now_turns_the_viewer_away_is_not_drawn_as_stopped():
+    """Updated to agent-grange 1.3.0 under an open viewer: 503, then 401. The last picture is the
+    one that says it is not running, and that is over: it is drawn as it is when the viewer
+    starts and is turned away, and nothing says make update any more."""
+    source = Scripted(today([healthy("alice", bound=True)], has_mesh=True))
+    app = main.GrangeViz(source, live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        source.snap = not_running()
+        app.tick()
+        await pilot.pause()
+        assert "not running" in text_of(app, "#liveness") and "stopped" in text_of(app, "#grid")
+        source.snap = turned_away(ever=True, since=5.0)
+        app.tick()
+        await pilot.pause()
+        assert not app.columns and not app.answered
+        drawn = "\n".join(screen_of(app))
+        assert "not running" not in drawn and "503" not in drawn and "make update" not in drawn
+        assert "stopped" not in drawn
+        assert "turns the viewer's calls away · it answers signed calls only" in text_of(app, "#head")
+        assert "answers, and turns the viewer's calls away" in text_of(app, "#grid")
+        diag = text_of(app, "#diag")
+        assert "nothing was read of it since its image was out of date" in diag
+        assert "the window shows what it said" not in diag
+        source.snap = today([healthy("alice", bound=True)], has_mesh=True)      # its key, in the settings
+        app.tick()
+        await pilot.pause()
+        assert app.columns and "ctr 535" in text_of(app, "#grid")
+
+
+@drive
+async def test_the_top_line_says_it_shows_what_the_grange_said_only_while_it_does():
+    """503, then 401, and then nothing answers: the window let the 503 picture go, and shows
+    nothing. One that still has its last picture up says so, as before."""
+    source = Scripted(not_running())
+    app = main.GrangeViz(source, live=False)
+    async with app.run_test(size=(170, 46)) as pilot:
+        await pilot.pause()
+        source.snap = turned_away(ever=True, since=5.0)
+        app.tick()
+        source.snap = Snapshot(reachable=False, ever_reached=True, unreachable_for=9.0)
+        app.tick()
+        await pilot.pause()
+        head = text_of(app, "#head")
+        assert "nothing answers on 127.0.0.1:7788 for 9s · connection refused" in head
+        assert "showing what the grange said" not in head and not app.columns
+        assert "waiting for the grange on 127.0.0.1:7788" in text_of(app, "#grid")
+        source.snap = today([healthy("alice")])
+        app.tick()
+        source.snap = today([healthy("alice")], reachable=False, unreachable_for=4.0)
+        app.tick()
+        await pilot.pause()
+        assert "connection refused · showing what the grange said 4s ago" in text_of(app, "#head")
+
+
 def test_the_log_says_when_a_grange_turns_the_viewer_away_and_why_by_its_code(caplog):
     caplog.set_level(logging.INFO)
     reads = today([healthy("alice")])

@@ -272,7 +272,9 @@ class Refusal:
     words: str = ""                      # and its own words, which are shown for a code not known here
     key_serial_remembered: Optional[int] = None    # the serial it remembers for the signer, where it says one
     signed_at: Optional[int] = None      # when the call was signed, and what the grange's clock said as it
-    grange_clock: Optional[int] = None   # refused it, both in milliseconds: how far apart the two clocks are
+    grange_clock: Optional[int] = None   # refused it, both in milliseconds: how far apart the two clocks are.
+                                         # The source hands on words of a bounded length, and numbers from 1
+                                         # to 2**53 - 1 (grangeapi.Refused): they are drawn, and reckoned with
 
 
 @dataclass

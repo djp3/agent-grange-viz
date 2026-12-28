@@ -62,6 +62,11 @@ NOT_NOW = (404, 429, 502)                # a ping there is nothing to learn from
                                          # another ping still running, the daemon out of reach
 IDS = ("grange", "id", "lead_agent", "group", "groups", "name")     # the fields that name a grange, a lead
                                                                     # agent or a group (`name`: a board's group)
+WORDS_MOST = 400                         # characters kept of what an answer that is no 200 says of itself: a
+                                         # grange's own words run to two lines
+REASON_MOST = 64                         # and of a refusal's code; the longest a grange has is 27
+WHOLE_MOST = (1 << 53) - 1               # a serial, or a time in milliseconds, is a whole number from 1 to
+                                         # this, which every JSON reader keeps exact
 
 
 def cleaned(value: Any, field: str = "") -> Any:
@@ -76,6 +81,11 @@ def cleaned(value: Any, field: str = "") -> Any:
     if isinstance(value, list):
         return [cleaned(v, field) for v in value]
     return value
+
+
+def cut(words: str, most: int) -> str:
+    """Words no longer than `most` characters: longer ones end in … where they were cut."""
+    return words if len(words) <= most else words[:most - 1] + "…"
 
 
 def _query(**named) -> str:
@@ -106,6 +116,13 @@ class Refused(ApiError):
         super().__init__(status, message)
         self.reason = reason
         self.said = said
+
+    def number(self, name: str) -> Optional[int]:
+        """A serial or a time it gave beside its reason, or None when it gave none there. One that
+        no grange could mean is none: it is what answers on the port that says it, and a number
+        of hundreds of digits is one no sum can be done with, and no row can hold."""
+        value = self.said.get(name)
+        return value if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= WHOLE_MOST else None
 
 
 @dataclass
@@ -262,7 +279,8 @@ class GrangeApi:
             return Reply(status, body, stale=True, date=date)
         message = body.get("error", "") if isinstance(body, dict) else ""
         message = message if isinstance(message, str) and message else one_line(raw[:120].decode("utf-8", "replace"))
+        message = cut(message, WORDS_MOST)             # they are drawn, and logged: of any length they are neither
         reason = body.get("refusal_reason") if isinstance(body, dict) else None
         if status in (401, 403) and isinstance(reason, str) and reason:
-            raise Refused(status, message, reason, body)
+            raise Refused(status, message, cut(reason, REASON_MOST), body)
         raise ApiError(status, message)

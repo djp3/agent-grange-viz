@@ -1886,3 +1886,11 @@ def test_the_diagnosis_says_who_the_viewer_signs_as_and_what_it_still_shows():
     assert stack.turned_away(turned_away(state="locked"), 200).plain.split("\n")[2].endswith("the key file is not open")
     forbidden = turned_away("key_kind_not_allowed", "ready", status=403)
     assert "answers 403 to every call" in stack.turned_away(forbidden, 200).plain
+
+
+def test_the_diagnosis_does_not_say_the_window_shows_what_it_no_longer_does():
+    """The last the grange said was that its image was out of date: the window let that go."""
+    was_read = turned_away("call_not_signed", ever=True, since=75.0)
+    rows = stack.turned_away(was_read, 200, False).plain.split("\n")
+    assert rows[4].endswith("anything it holds: nothing was read of it since its image was out of date")
+    assert stack.turned_away(turned_away(), 200, False).plain.split("\n")[4].endswith("nothing was read of it")

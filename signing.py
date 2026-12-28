@@ -67,6 +67,8 @@ class Signer:
         self._lock = threading.Lock()
         self._key: Optional[signkey.Key] = None
         self._status = Signing(state="unopened" if self.key_file else "none", key_file=self.key_file)
+        self._tries = 0                 # how many times the key file was tried (open), each with its number,
+        self._heard = 0                 # and the newest of them that has said what came of it
 
     @property
     def status(self) -> Signing:
@@ -88,15 +90,23 @@ class Signer:
             self._status = Signing(state="unopened" if self.key_file else "none", key_file=self.key_file)
             return self._status
 
-    def _is(self, state: str, words: str = "", key: Optional[signkey.Key] = None, kept: str = "",
-            of: Optional[str] = None) -> Signing:
+    def _is(self, state: str, words: str, key: Optional[signkey.Key], kept: str, of: str, nth: int) -> Signing:
+        """What came of the `nth` try at the file `of`, taken unless it is out of date. The tries
+        are not in a row: one waits on the store, which may be asking the user, while another has
+        the passphrase that was just typed. A key that opened is the file's key whenever it comes.
+        Anything else is the word of that moment only, and is not taken once a later try has
+        said what came of it: the store's "I keep none" does not close a key the passphrase
+        opened while it was being asked."""
         entry = key.entry if key is not None else None
-        status = Signing(state=state, words=words, key_file=self.key_file, kept=kept,
-                         agent=entry.agent if entry else "", group=entry.group if entry else "",
-                         key_serial=entry.key_serial if entry else 0)
         with self._lock:
-            if of is not None and of != self.key_file:      # another file was named while this one was being
+            if of != self.key_file:                         # another file was named while this one was being
                 return self._status                         # opened: what came of this one is no longer asked
+            if state != "ready" and nth < self._heard:
+                return self._status
+            self._heard = max(self._heard, nth)
+            status = Signing(state=state, words=words, key_file=of, kept=kept,
+                             agent=entry.agent if entry else "", group=entry.group if entry else "",
+                             key_serial=entry.key_serial if entry else 0)
             self._key, self._status = (key if state == "ready" else None), status
         log.info("the key the viewer signs with: %s", state)        # and no more: a problem's words may name an agent
         return status
@@ -106,18 +116,26 @@ class Signer:
         typed: when it opens the key it is kept in the system's store. With none, the key is
         tried as it is, and if it wants a passphrase the store is asked for the one it keeps.
         A key that opens is still turned away when it is not a read-only agent's
-        (signkey.misfit). Never raises, and never on the thread that draws."""
+        (signkey.misfit). Never raises, and never on the thread that draws. It may be called
+        while another call of it waits on the store: _is says whose word is taken, and what is
+        returned is the key's status as it then is."""
         with self._lock:
             named = self.key_file
+            self._tries += 1
+            nth = self._tries
+
+        def came(state: str, words: str = "", key: Optional[signkey.Key] = None, kept: str = "") -> Signing:
+            return self._is(state, words, key, kept, named, nth)
+
         if not named:
-            return self._is("none", of=named)
+            return came("none")
         path, store = key_path(named), self._here()
         typed, kept, key = bool(passphrase), "", None
         try:
             key = signkey.load(path, passphrase)
         except signkey.KeyProblem as problem:
             if typed or problem.kind != "locked":
-                return self._is("locked" if problem.kind in ASKING else "problem", str(problem), of=named)
+                return came("locked" if problem.kind in ASKING else "problem", str(problem))
         if key is None:                         # it wants a passphrase, and none was typed: the one that is kept
             forms, why_not = store.read_secret(secret_name(path))
             for form in forms:
@@ -125,26 +143,26 @@ class Signer:
                     key = signkey.load(path, form)
                 except signkey.KeyProblem as problem:
                     if problem.kind not in ASKING:
-                        return self._is("problem", str(problem), of=named)
+                        return came("problem", str(problem))
                     continue
                 kept = store.secret_store
                 break
             else:
                 if forms:
-                    return self._is("locked", f"the passphrase kept in {store.secret_store or 'the store'} is not "
-                                              "this file's: it needs its own", of=named)
-                return self._is("locked", "it needs its passphrase", of=named)
+                    return came("locked", f"the passphrase kept in {store.secret_store or 'the store'} is not "
+                                          "this file's: it needs its own")
+                return came("locked", "it needs its passphrase")
         problem = signkey.misfit(key)
         if problem is not None:
-            return self._is("problem", str(problem), of=named)
+            return came("problem", str(problem))
         if typed:
             why_not = store.keep_secret(secret_name(path), passphrase)
             kept = "" if why_not else store.secret_store
             if why_not:                         # the key is open all the same: it is asked for again next time
                 log.info("the passphrase was not kept: %s", why_not)
-                return self._is("ready", f"its passphrase was not kept ({why_not}), and is asked for when the "
-                                         "viewer next starts", key, of=named)
-        return self._is("ready", "", key, kept, of=named)
+                return came("ready", f"its passphrase was not kept ({why_not}), and is asked for when the "
+                                     "viewer next starts", key)
+        return came("ready", "", key, kept)
 
     def headers(self, method: str, target: str, body: Optional[bytes] = None) -> dict:
         """The headers that sign one call (signkey.call_headers), by this computer's clock;

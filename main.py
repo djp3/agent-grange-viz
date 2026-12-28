@@ -476,6 +476,10 @@ class GrangeViz(App):
         down = not snap.reachable
         if not down:
             self.shown, self.answered = snap, True
+        elif snap.refusal is not None and self.answered and self.shown.refusing:
+            # The last it said was 503, and it turns a call away only once its image is current: it
+            # is not stopped any more, and what it said before the 503 went when that came
+            self.shown, self.answered, self.columns = snap, False, []
         if not self.in_sight or self.over:            # the Dock and the window lists still show the title; and
             return                                    # what the grange says is kept, should it be gone by then
         dim = 0.35 if down and (self.columns or snap.peers) else 1.0
@@ -505,7 +509,8 @@ class GrangeViz(App):
             self.query_one("#grid", Rows).update(stack.grid(self.columns, width, lines, gap, self.view))
         else:
             self.query_one("#grid", Rows).update(self.waiting())
-        self.query_one("#diag", Rows).update(stack.turned_away(snap, diag_width) if snap.refusal is not None else
+        self.query_one("#diag", Rows).update(stack.turned_away(snap, diag_width, bool(self.columns))
+                                               if snap.refusal is not None else
                                                stack.unreachable(snap, diag_width) if down else
                                                stack.not_running(snap, diag_width) if snap.refusing else
                                                stack.diagnosis(self.columns, snap, diag_width))
@@ -547,8 +552,10 @@ class GrangeViz(App):
             t.append("✗ ", style=CRIT)
             if snap.ever_reached:
                 t.append(f"nothing answers on {snap.where} for {gone}", style=f"bold {INK}")
+                # Nothing is shown of one whose last picture the window let go (redraw): it was read
+                # once, and what it said then was that its image was out of date
                 t.append((" · connection refused" if is_here(snap.host) else "") +
-                         f" · showing what the grange said {gone} ago", style=INK2)
+                         (f" · showing what the grange said {gone} ago" if self.columns else ""), style=INK2)
             else:
                 t.append(f"nothing answers on {snap.where}", style=f"bold {INK}")
                 t.append(" · is the grange running?", style=INK2)
