@@ -71,6 +71,9 @@ from model import DEFAULT_HOST, DEFAULT_PORT
 
 MAX_BODY = 32 << 20                      # a board gives each lead agent's key entry, about 5 KB, with its
                                          # agents, and a group has at most 1000 lead agents (R5.17)
+BODY_RATE = 64 << 10                     # bytes a second: an answer's body that comes at least this fast is
+                                         # waited for, however long it is
+BODY_PIECE = 64 << 10                    # bytes read of it at a time, at most
 SIDECAR_WAIT = 2.0                       # how long a grange may wait on its sidecar's daemon before it
                                          # answers /v1/tailnet, and for a pong (R5.26, R5.27)
 NOT_NOW = (404, 429, 502)                # a ping there is nothing to learn from: no such route or address,
@@ -342,9 +345,11 @@ class GrangeApi:
         """`clean=False` hands a 200's body on as it was parsed, for the one caller that writes it
         out again as text that is safe. Every other body, and every error's words, is cleaned.
 
-        All of a call is done within `timeout` seconds of its connection being made, the
-        viewer's own unless another is given: a grange that answers a byte at a time gets no
-        longer than one that does not answer."""
+        A call has `timeout` seconds from its connection being made, the viewer's own unless
+        another is given, and its answer's body one more for every BODY_RATE bytes of it that
+        have come, but never more than `timeout` without a byte: a whole board over a slow link
+        is read, and a grange that answers a byte at a time gets no longer than one that does
+        not answer."""
         over, sock = self._connect(path)
         try:
             headers = {"Accept": "application/json", "Connection": "close"}
@@ -356,13 +361,20 @@ class GrangeApi:
             if not signed:
                 raise NotSent("unsigned", held=self.held)
             headers.update(signed)
-            over.until = time.monotonic() + (timeout or self.timeout)
+            most = timeout or self.timeout
+            began = time.monotonic()
+            over.until = began + most
             conn = http.client.HTTPConnection(self.host, self.port)
             conn.default_port = http.client.HTTPS_PORT     # which its Host header goes by
             conn.sock = over                               # connected already: http.client makes none itself
             conn.request(method, path, headers=headers)
             resp = conn.getresponse()
-            raw = resp.read(MAX_BODY + 1)
+            pieces, got = [], 0
+            while got <= MAX_BODY and (piece := resp.read1(BODY_PIECE)):
+                pieces.append(piece)
+                got += len(piece)
+                over.until = most + min(began + got / BODY_RATE, time.monotonic())
+            raw = b"".join(pieces)
             status, date = resp.status, stamped(resp.getheader("Date"))
         except (OSError, http.client.HTTPException, grange_tls.Stopped) as e:
             raise Unreachable(f"{written(self.host, self.port)}{path}: {type(e).__name__}: {e}") from None

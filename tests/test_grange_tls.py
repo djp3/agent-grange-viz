@@ -372,6 +372,37 @@ def test_a_grange_that_answers_a_byte_at_a_time_gets_no_longer_than_one_that_doe
     assert time.monotonic() - began < 1.5
 
 
+def in_pieces(pieces: int, size: int, every: float, whole: int = 0):
+    """A grange that sends a JSON string of `pieces` pieces, one `every` so many seconds, and says
+    that `whole` bytes are to come: as many, unless another number is given."""
+    def serving(sock, got):
+        over = encrypted(sock)
+        over.makefile().readline()
+        over.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % (whole or pieces * size + 2))
+        over.sendall(b'"')
+        for _ in range(pieces):
+            over.sendall(b"x" * size)
+            time.sleep(every)
+        over.sendall(b'"')
+        time.sleep(2.0 if whole else 0.2)
+    return serving
+
+
+def test_a_long_answer_over_a_slow_link_is_read_to_its_end(server):
+    """A board of a thousand lead agents is some megabytes: it comes for longer than a call may
+    go without an answer, and it does come."""
+    began = time.monotonic()
+    reply = an_api(server(in_pieces(12, 50_000, 0.1))[0], timeout=0.5).health()
+    assert reply.body == "x" * 600_000 and time.monotonic() - began > 1.0
+
+
+def test_an_answer_that_stops_coming_is_waited_for_no_longer_than_one_that_never_came(server):
+    began = time.monotonic()
+    with pytest.raises(Unreachable, match="TimeoutError"):       # what came of it earned it seconds more
+        an_api(server(in_pieces(1, 1_000_000, 0.0, whole=2_000_000))[0], timeout=0.5).health()
+    assert time.monotonic() - began < 1.5
+
+
 # ---- the live source: nothing is sent, and what it says of that ------------------------------
 
 def test_the_source_says_what_a_grange_showed_that_nobody_has_confirmed_and_reads_it_once_somebody_has(grange):
