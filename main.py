@@ -27,6 +27,9 @@ It reads the grange's API and nothing else, as a grange of agent-grange 1.3.0 se
 127.0.0.1 or at the address the settings give (settingsscreen.py, which s opens): GET /health, /v1/agents and /version, GET /v1/mesh and GET /v1/tailnet, and GET
 /v1/mesh/gossip while the raw gossip pane is open. The sidecar is known through the grange
 alone; nothing is asked of Docker. It never writes: its one POST asks the grange for a ping.
+Every call is signed, as such a grange asks, with the read-only agent's key the settings name
+(signing.py), and with no key that can write; a grange that turns the calls away is said so,
+with its reason.
 It shows no pull request: those are agent-frolic's. Agents appear in two places, by name and
 state: under the lead agents, as GET /v1/agents serves them, and in the statement in the raw
 gossip pane. The strip under the Stack counts them and names none. The log never names one.
@@ -213,10 +216,12 @@ class GrangeViz(App):
     # What those keys do, leaving apart: none of it is done while the settings lie over the window.
     ITS_OWN = frozenset(action.partition("(")[0] for _key, action, _does in BINDINGS) - {"quit"}
 
-    def __init__(self, source, live: bool = True, connect: Optional[Callable] = None):
+    def __init__(self, source, live: bool = True, connect: Optional[Callable] = None, signer=None):
         super().__init__()
         self.source = source
         self.live = live                              # False: one frame, nothing moves (headless shots, tests)
+        self.signer = signer                          # what signs the calls of every source this window
+                                                      # reads with (signing.Signer); None: nothing does
         self.connect = connect                        # (address, port) -> a source that reads the grange there;
                                                       # None: this window reads the source it was given, and no other
         self.snap: Snapshot = source.snapshot()
@@ -303,8 +308,10 @@ class GrangeViz(App):
         the board, nor any agent or lead agent."""
         if now.demo:
             return
-        if before.reachable != now.reachable or before.ever_reached != now.ever_reached:
-            log.info("the grange on %s %s", now.where, "answers" if now.reachable else "does not answer")
+        said, says = (snap.refusal.reason if snap.refusal is not None else None for snap in (before, now))
+        if before.reachable != now.reachable or before.ever_reached != now.ever_reached or said != says:
+            log.info("the grange on %s %s", now.where, "answers" if now.reachable else
+                     f"turns the viewer's calls away ({says})" if says else "does not answer")
         if before.sidecar.state != now.sidecar.state:
             log.info("sidecar: %s (was %s)%s", now.sidecar.state, before.sidecar.state,
                      f": {', '.join(now.sidecar.health)}" if now.sidecar.health else "")
@@ -356,7 +363,7 @@ class GrangeViz(App):
         import settings as settings_module
         from settingsscreen import SettingsScreen
         self.push_screen(SettingsScreen(settings_module.load(), lambda: self.snap, self.read_grange,
-                                        reads=self.reads),
+                                        reads=self.reads, signer=self.signer),
                          callback=lambda _: self.redraw())
 
     @property
@@ -469,6 +476,10 @@ class GrangeViz(App):
         down = not snap.reachable
         if not down:
             self.shown, self.answered = snap, True
+        elif snap.refusal is not None and self.answered and self.shown.refusing:
+            # The last it said was 503, and it turns a call away only once its image is current: it
+            # is not stopped any more, and what it said before the 503 went when that came
+            self.shown, self.answered, self.columns = snap, False, []
         if not self.in_sight or self.over:            # the Dock and the window lists still show the title; and
             return                                    # what the grange says is kept, should it be gone by then
         dim = 0.35 if down and (self.columns or snap.peers) else 1.0
@@ -498,7 +509,9 @@ class GrangeViz(App):
             self.query_one("#grid", Rows).update(stack.grid(self.columns, width, lines, gap, self.view))
         else:
             self.query_one("#grid", Rows).update(self.waiting())
-        self.query_one("#diag", Rows).update(stack.unreachable(snap, diag_width) if down else
+        self.query_one("#diag", Rows).update(stack.turned_away(snap, diag_width, bool(self.columns))
+                                               if snap.refusal is not None else
+                                               stack.unreachable(snap, diag_width) if down else
                                                stack.not_running(snap, diag_width) if snap.refusing else
                                                stack.diagnosis(self.columns, snap, diag_width))
         sel = next((c for c in self.columns if c.key == self.view.sel_key), None)
@@ -530,13 +543,19 @@ class GrangeViz(App):
             t.append("demo", style=f"bold {INK2}")
             t.append("   ", style=MUTED)
         right = Text()
-        if not snap.reachable:
+        if snap.refusal is not None:                  # it answers, to turn the viewer's calls away
+            t.append("✗ ", style=CRIT)
+            t.append(f"the grange on {snap.where} turns the viewer's calls away", style=f"bold {INK}")
+            t.append(f" · {stack.refusal_words(snap)[0]} · settings: s", style=INK2)
+        elif not snap.reachable:
             gone = age(snap.unreachable_for) if snap.unreachable_for is not None else "a while"
             t.append("✗ ", style=CRIT)
             if snap.ever_reached:
                 t.append(f"nothing answers on {snap.where} for {gone}", style=f"bold {INK}")
+                # Nothing is shown of one whose last picture the window let go (redraw): it was read
+                # once, and what it said then was that its image was out of date
                 t.append((" · connection refused" if is_here(snap.host) else "") +
-                         f" · showing what the grange said {gone} ago", style=INK2)
+                         (f" · showing what the grange said {gone} ago" if self.columns else ""), style=INK2)
             else:
                 t.append(f"nothing answers on {snap.where}", style=f"bold {INK}")
                 t.append(" · is the grange running?", style=INK2)
@@ -593,6 +612,12 @@ class GrangeViz(App):
     def waiting(self) -> Text:
         """The grid's place before the grange has ever answered."""
         t = Text("\n")
+        if self.snap.refusal is not None:             # it is up, and answers: the diagnosis says why not this
+            t.append(f"   the grange on {self.snap.where} answers, and turns the viewer's calls away\n",
+                     style=f"bold {INK2}")
+            t.append("   it is read once the viewer signs its calls with a read-only agent's key\n", style=MUTED)
+            t.append("   the key file and its passphrase: s opens the settings · a made-up team: --demo\n", style=MUTED)
+            return t
         t.append(f"   waiting for the grange on {self.snap.where}\n", style=f"bold {INK2}")
         t.append("   it answers GET /health there once it is up: cd docker && make up, in agent-grange\n", style=MUTED)
         t.append("   another address or port: s opens the settings · a made-up team: --demo\n", style=MUTED)
@@ -600,20 +625,31 @@ class GrangeViz(App):
 
 
 # ---- starting ------------------------------------------------------------------------------------------
-def make_source(args):
-    """The demo's simulation, or the real grange."""
+def make_source(args, signer=None):
+    """The demo's simulation, or the real grange, its calls signed by `signer`."""
     if args.demo:
         from demo import DemoSource
         return DemoSource(start=args.at if args.at is not None else 100.0)
     import settings as settings_module
     host, port = settings_module.grange(settings_module.load())
-    return live_source(host, args.port or port)
+    return live_source(host, args.port or port, signer)
 
 
-def live_source(host: str, port: int):
-    """The real grange at an address and a port."""
+def live_source(host: str, port: int, signer=None):
+    """The real grange at an address and a port. `signer` signs every call to it
+    (signing.Signer); with none they go unsigned, as a grange before agent-grange 1.3.0 takes
+    them."""
     from live import LiveSource
-    return LiveSource(port=port, host=host)
+    return LiveSource(port=port, host=host, signer=signer)
+
+
+def the_signer():
+    """What signs this viewer's calls, for as long as it runs: the key in the file the
+    settings name, which is not opened here. The source that reads the grange opens it before
+    its first call, and the settings screen when another file is named."""
+    import settings as settings_module
+    import signing
+    return signing.Signer(settings_module.load().grange_key_file)
 
 
 def a_port(given: str) -> int:
@@ -657,6 +693,8 @@ def shoot(source, path: str, size: str, settle: float) -> None:
     print(path)
 
 
+SETTINGS_FIELDS = ["grange-host", "grange-port", "grange-key", "grange-passphrase"]     # what the settings
+                                         # screen asks, in its order: the self-check holds a build to them
 LOG_BYTES = 2_000_000                    # the log starts afresh past this size,
 LOG_KEPT = 3                             # and this many before it are kept beside it
 
@@ -703,7 +741,7 @@ def selfcheck() -> int:
             await pilot.press("s")
             await pilot.pause()
             fields = [box.id for box in app.screen.query("Input")] if isinstance(app.screen, SettingsScreen) else None
-            return "" if fields == ["grange-host", "grange-port"] else "the settings did not open with their fields"
+            return "" if fields == SETTINGS_FIELDS else "the settings did not open with their fields"
 
     trouble = signkey.cannot_sign() or asyncio.run(look())
     print(f"{APP_NAME} {app_version() or '(no version)'}: "
@@ -721,12 +759,13 @@ def main(argv=None) -> int:
         return 0
     if args.selfcheck:
         return selfcheck()
-    source = make_source(args)
+    signer = the_signer()
+    source = make_source(args, signer)
     if args.shot:
         shoot(source, args.shot, args.size, settle=0.0 if args.demo else 4.0)
         return 0
     start_log(log_dir())
-    app = GrangeViz(source, connect=live_source)
+    app = GrangeViz(source, connect=lambda host, port: live_source(host, port, signer), signer=signer)
     try:
         app.run()
         return app.return_code or 0

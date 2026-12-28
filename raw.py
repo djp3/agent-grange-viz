@@ -142,6 +142,9 @@ def draw(snap: Snapshot, lead: Optional[str], grange: Optional[str], width: int)
 
     if snap.refusing:
         return says("Your grange is not running, so it has no gossip to show.")
+    if snap.refusal is not None:                     # it answers, and not this viewer: no message is asked for
+        return says("Your grange turns the viewer's calls away, so no gossip is read from it. The settings (s) "
+                    "say why.")
     if not snap.ever_reached:                        # nothing was read yet: not "no lead agent", as the pane of
         return says("Your grange has not answered yet, so there is no gossip to show.")     # lead agents has it
     if name is None:

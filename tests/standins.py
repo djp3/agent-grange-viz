@@ -9,6 +9,9 @@ loopback:
                (R5.7), the 503 "image out of date" body on every route, and the four routes
                of section 5.5: /v1/mesh and /v1/mesh/gossip, each about one group, /v1/tailnet
                and the ping, when given an answer for them. Without an answer it says 404.
+               Given `signers`, it checks every call's signature as such a grange does, in
+               the order R5.46 gives, and turns away what does not check with the code and
+               the fields of R5.42.
 
 It records what was asked of it, so a test can say the viewer never wrote anything. `device`,
 `tailnet`, `pong` and `no_pong` make the answers of those routes in the shape the spec gives,
@@ -21,12 +24,18 @@ a source that hands out whatever snapshot it was last given; and `Breaks`, one t
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import re
 import threading
+import time
 import urllib.parse
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Optional
+
+from cryptography.hazmat.primitives.asymmetric import mldsa
 
 STALE_BODY = {"error": "image out of date", "summary": "the tag moved past this image",
               "details": "ahead by 2", "built_commit": "bf6e87e21b0775d37e39f5892a95d358f84f73d1",
@@ -84,7 +93,7 @@ def mesh_peer(address: str, gid=None, *, seen=None, counter: int = 7, incarnatio
 
 def mesh(gid: str = "me", peers=(), lead_agents=(), *, group: str = "default", groups=None, **more) -> dict:
     """GET /v1/mesh: what a grange knows itself of one group (R5.20)."""
-    return {"grange": gid, "address": "100.64.0.5:7789", "proto": 4, "group": group,
+    return {"grange": gid, "address": "100.64.0.5:7789", "proto": 5, "group": group,
             "groups": list(groups or [group]), "group_superuser_public_key_hash": None,
             "incarnation": 1000, "counter": 418, "cursor": 1, "uptime_s": 4063.5,
             "local_api": {"long_polls": 1, "statements_put": 12, "last_put_age_s": 7.0},
@@ -139,9 +148,13 @@ def message(sender: str, name: str = "", agents=None, *, group: str = "default",
                                           "agents": [{"github_account": name.split("-")[0], "agent_name": agent,
                                                       "state": state} for agent, state in agents]},
                                "sig": "C" * 40})
-    return {"proto": 4, "group": {"name": group, "group_superuser_public_key_hash": None, "sending_grange": sender,
+    return {"proto": 5, "group": {"name": group, "group_superuser_public_key_hash": None, "sending_grange": sender,
                                   "granges": granges, "lead_agent_digest": digest, "key_entries": keys,
                                   "lead_agent_statements": statements}}
+
+
+SIGNED_WITH = ("Grange-Group", "Grange-Signer-Kind", "Grange-Signer-Id", "Grange-Key-Serial", "Grange-Signed-At",
+               "Grange-Signature")      # the six headers of a signed call (R5.44)
 
 
 class FakeGrange:
@@ -169,6 +182,14 @@ class FakeGrange:
         self.clock = None                    # what gives the time of day by this grange's clock: every answer
                                              # is stamped with it, to the second, as a grange's is. None: no
                                              # answer is stamped
+        self.signers = None                  # a dict, read-only agent id -> (key serial, the public key as a
+                                             # grange writes one, or None after a removal): every call's
+                                             # signature is then checked (turned_away). None: no call is
+                                             # checked, as a grange before 1.3.0 checks none
+        self.signs_for = "default"           # the one group it carries, and checks calls for
+        self.refuses = None                  # (status, body): what every call that checks is still turned
+                                             # away with: 403, for what its key may not ask
+        self.signed: list = []               # the six headers of each call that came with them, in order
         self.requests: list = []             # (method, path with query)
         self._cond = threading.Condition()
         fake = self
@@ -182,6 +203,8 @@ class FakeGrange:
             def _send(self, code: int, body) -> None:
                 raw = b"" if body is None else json.dumps(body).encode()
                 self.send_response_only(code)            # and no Date of the day the test is run on
+                if code == 401:
+                    self.send_header("WWW-Authenticate", "Grange-Signature")
                 if fake.clock is not None:
                     self.send_header("Date", formatdate(fake.clock(), usegmt=True))
                 self.send_header("Content-Type", "application/json")
@@ -198,6 +221,9 @@ class FakeGrange:
                     return self._send(fake.error, None)
                 if fake.stale is not None:
                     return self._send(503, fake.stale)
+                no = fake.turned_away("GET", self.path, self.headers)
+                if no is not None:
+                    return self._send(*no)
                 if url.path == "/health":
                     return self._send(200, fake.health)
                 if url.path == "/version":
@@ -249,6 +275,9 @@ class FakeGrange:
                     return self._send(fake.error, None)
                 if fake.stale is not None:
                     return self._send(503, fake.stale)
+                no = fake.turned_away("POST", self.path, self.headers)
+                if no is not None:
+                    return self._send(*no)
                 if url.path != PING or fake.tailnet is None:
                     return self._send(404, {"error": f"no route {url.path}"})
                 peer = (urllib.parse.parse_qs(url.query).get("peer") or [""])[0]
@@ -265,6 +294,48 @@ class FakeGrange:
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+
+    def turned_away(self, method: str, target: str, headers, body: bytes = b"") -> Optional[tuple]:
+        """What a grange of 1.3.0 turns this call away with, as (status, body), or None when it
+        checks: the headers, the group, the entry remembered and its serial, the signature
+        over the text of R5.45, and the time of signing, in that order (R5.46). The text is
+        written out here from the rule, and not taken from the viewer's own."""
+        if self.signers is None:
+            return None
+
+        def no(reason: str, words: str, **beside) -> tuple:
+            return 401, {"error": words, "refusal_reason": reason, **beside}
+
+        got = [headers.get_all(name) or [] for name in SIGNED_WITH]
+        if any(len(values) != 1 for values in got):
+            return no("call_not_signed", "the call is not signed: it has no Grange-Group header")
+        group, kind, agent, serial, signed_at, sig = (values[0].strip(" \t") for values in got)
+        self.signed.append(dict(zip(SIGNED_WITH, (group, kind, agent, serial, signed_at, sig))))
+        if group != self.signs_for:
+            return no("group_not_carried", f"this grange does not carry the group {group!r}")
+        if kind != "read_only_agent" or agent not in self.signers:
+            return no("no_key_entry", f"this grange remembers no key entry for the read-only agent {agent!r}")
+        remembered, public = self.signers[agent]
+        if public is None:
+            return no("key_removed", f"the key of {agent!r} was removed", key_serial_remembered=remembered)
+        if serial != str(remembered):
+            return no("key_serial_mismatch", f"this grange remembers serial {remembered} for {agent!r}",
+                      key_serial_remembered=remembered)
+        text = "".join(row + "\n" for row in ("agent-grange call v1", group, kind, agent, serial, signed_at, method,
+                                              target, hashlib.sha256(body).hexdigest())).encode("utf-8")
+        try:
+            key = mldsa.MLDSA44PublicKey.from_public_bytes(base64.b64decode(public.removeprefix("ml-dsa-44:")))
+            key.verify(base64.b64decode(sig, validate=True), text)
+        except Exception:
+            return no("signature_invalid", "the call's signature does not check")
+        now = int((self.clock() if self.clock is not None else time.time()) * 1000)
+        if int(signed_at) < now - 60_000:
+            return no("signed_too_long_ago", "the call was signed more than 60 seconds before this grange's clock",
+                      signed_at=int(signed_at), grange_clock=now)
+        if int(signed_at) > now + 60_000:
+            return no("signed_too_far_ahead", "the call was signed more than 60 seconds ahead of this grange's clock",
+                      signed_at=int(signed_at), grange_clock=now)
+        return self.refuses
 
     def of_group(self, query: dict) -> tuple:
         """(status, body) of GET /v1/mesh for the `group` a query names, as R5.19 has it: the one
@@ -442,6 +513,20 @@ def today(peers=(), **kw):
     kw.setdefault("has_mesh", False)
     kw.setdefault("has_tailnet", True)
     return Snapshot(me=me, sidecar=Sidecar(state="ok", home_derp="headscale"), peers=list(peers), **kw)
+
+
+def turned_away(reason: str = "call_not_signed", state: str = "none", status: int = 401, ever: bool = False,
+                since: float = 12.0, **numbers):
+    """A Snapshot of a grange that answers and turns the viewer's calls away (agent-grange 1.3.0),
+    with the key the viewer has: none, one it has not opened, or mira-reader's, serial 3 of the
+    group default."""
+    from model import Refusal, Signing, Snapshot
+    ready = state == "ready"
+    key = Signing(state=state, words={"locked": "it needs its passphrase", "problem": "there is no such file"}.get(state, ""),
+                  key_file="" if state == "none" else "~/keys/mira-reader-private.pem",
+                  agent="mira-reader" if ready else "", group="default" if ready else "", key_serial=3 if ready else 0)
+    return Snapshot(reachable=False, ever_reached=ever, unreachable_for=since,
+                    refusal=Refusal(status, reason, "the grange's own words for it", **numbers), signing=key)
 
 
 def not_running(peers=(), **kw):

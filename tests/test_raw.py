@@ -11,7 +11,7 @@ import theme
 from demo import DemoSource
 from fmt import json_text
 from model import Lead, Raw
-from standins import healthy, message, not_running, today
+from standins import healthy, message, not_running, today, turned_away
 
 GRANGES = {"djp3": [1000, 5, False], "alice": [2000, 9, False], "bob": [3000, 7, True]}
 
@@ -238,7 +238,7 @@ def test_the_demo_makes_up_a_message_from_what_the_rest_of_the_window_draws():
     snap = source.snapshot()
     body = json.loads(snap.raw.text)
     assert (snap.raw.lead, snap.raw.state) == (held.name, "ok")
-    assert list(body) == ["proto", "group"] and body["proto"] == 4
+    assert list(body) == ["proto", "group"] and body["proto"] == 5
     group = body["group"]
     assert list(group) == ["name", "group_superuser_public_key_hash", "sending_grange", "granges", "lead_agent_digest",
                            "key_entries", "lead_agent_statements"]
@@ -250,3 +250,9 @@ def test_the_demo_makes_up_a_message_from_what_the_rest_of_the_window_draws():
     assert group["lead_agent_digest"][held.name] == [statement["key_serial"], statement["statement_serial"]]
     pane = raw.draw(snap, held.name, snap.me.gid, 54)
     assert pane.plain.splitlines()[0] == f"{held.name}  raw gossip data"
+
+
+def test_a_grange_that_turns_the_viewer_away_has_no_gossip_read_from_it():
+    for snap in (turned_away(), turned_away("key_removed", "ready", ever=True)):
+        said = raw.draw(snap, "alice-web", None, 60).plain
+        assert "turns the viewer's calls away" in said and "settings (s)" in said and "has not answered" not in said

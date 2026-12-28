@@ -1,9 +1,10 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The key the viewer signs with: how its file is opened.
+The key the viewer signs with: how its file is opened, what says whose key it is, and how a
+call is signed with it.
 
-From agent-grange 1.4.0 a grange answers no call that is not signed, and the viewer signs its
+From agent-grange 1.3.0 a grange answers no call that is not signed, and the viewer signs its
 calls as a read-only agent: a name the group's super user makes a key for, as one is made for
 a lead agent, which a grange lets read and never write. The key is the same ML-DSA-44 key a
 lead agent has, whose file `make new-key` writes in agent-grange (R8.16). This module opens
@@ -23,16 +24,34 @@ Signatures are ML-DSA-44 as FIPS 204 gives it: over the text itself, with an emp
 string. Two signatures of one text differ, so a test checks one rather than comparing it.
 
 A key file says nothing of whose key it holds: a lead agent's, a read-only agent's and a
-super user's are the same kind of file. What this module opens is a key, and no more is known
-of it here than its public half.
+super user's are the same kind of file. What says it is the key's entry file, which make
+new-key writes beside the key file as <id>-entry-<serial>.json and which goes to the key's
+user with the key (R8.16, R9.21): the entry the group's super user signed for the key. It is
+no secret, and it gives the group, the kind of agent the key is for, that agent's id, the
+key serial and the public key. load() finds the one that names the key it has just opened,
+by the public half, and hands it on as Key.entry. misfit() then says when the key is not one
+the viewer signs with, and call_headers() signs with no other: the viewer only reads, so it
+signs with a read-only agent's key and never with one that can write. A lead agent's key is
+turned away by its entry. A group's super user's has no entry file at all, and a key with
+none beside it is turned away for that.
+
+The viewer holds no super user key, so it cannot check an entry's signature and does not
+try. An entry file made by hand could therefore call any key a read-only agent's. It gains
+nothing by it: every call the viewer signs says read_only_agent in the text that is signed,
+whatever the entry says, and a grange checks such a call against the read-only agent's key
+it remembers under that id, which is no key but that agent's own.
 
 Nor does every key file say whether it is whole. The form openssl writes holds the seed and
 the key made from it, and a seed that does not make that key is refused as damage. A file
 that holds the seed alone has nothing to hold the seed to, and the passphrase's wrapper
 checks nothing either: with a byte of the seed changed it opens as another key, as good a key
-as any. What tells is the public half. Whoever is to sign with a Key first compares `public`
-or `public_hash` with the one the group lists for the agent, which is also what says whose
-key it is; nothing here can do it, for nothing here knows the group.
+as any. What tells is the public half: the entry names the key by it, so a key that opened
+as another has no entry here, and is turned away as any key with none.
+
+Every call to a grange of 1.3.0 is signed, the ones that only read included (call_text() and
+call_headers()). That is section 5.7 of agent-grange's requirements; every name it gives is
+in the constants below, so a change there is one here. agent-farm signs its calls the same
+way with a lead agent's key (its grange_key.py).
 
 Nothing here logs, and nothing here keeps the passphrase: read() uses it and lets it go. A
 Key shows nothing of itself in repr().
@@ -42,7 +61,10 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import json
+import os
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
@@ -56,9 +78,28 @@ SIG_BYTES = 2420                # and a signature
 SEED_BYTES = 32                 # what a private key is made from
 EXPANDED_BYTES = 2560           # the private key made from it
 KEY_FILE_MAX = 64 * 1024        # bytes of a key file read; one is under 4 KB
+# An agent's id, and a group's name: 1 to 56 lowercase letters, digits and hyphens, with no
+# hyphen first or last (agent-grange's rule for GRANGE_ID, section 7).
+ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,54}[a-z0-9])?")
+FORMAT_VERSION = 1              # which form of signed text an entry is (R4.11)
+SERIAL_MAX = (1 << 53) - 1      # a serial or a time is at most this, so every JSON reader keeps it exact
+ENTRY_MAX = 16 * 1024           # bytes of an entry file read; one is under 6 KB
+ENTRIES_MOST = 64               # entry files read beside one key file; a key has one for each serial it had
+ENTRY_FILE = re.compile(r".+-entry-[0-9]+\.json")   # as make new-key names one: <id>-entry-<serial>.json
+READ_ONLY_KIND = "read_only_agent"  # the kind of key the viewer signs with (R4.24), and the only one
+LEAD_KIND = "lead_agent"            # the other kind a super user signs: one that puts agents on a board
+OLD_LEAD_NAME = "grange"            # what an entry file of agent-grange 1.1.0 calls its lead agent (R8.16)
+CALL_FIRST_LINE = "agent-grange call v1"    # of the text a call's signature covers (R5.45)
+# The six headers a signed call carries (R5.44), in the order they are written.
+CALL_GROUP, CALL_KIND, CALL_ID = "Grange-Group", "Grange-Signer-Kind", "Grange-Signer-Id"
+CALL_SERIAL, CALL_AT, CALL_SIG = "Grange-Key-Serial", "Grange-Signed-At", "Grange-Signature"
+_METHOD = re.compile(r"[A-Z]+")
+_TARGET = re.compile(r"/[!-~]*")    # a request target as a request line has one: no space, nothing unseen
 ROUNDS_MAX = 10_000_000         # PBKDF2 rounds a file may ask for; openssl writes 2048
 
 PROBLEMS = ("missing", "unreadable", "locked", "wrong passphrase", "not a key", "unsupported")  # KeyProblem.kind
+# KeyProblem.kind when the key opens and is not one the viewer signs with (misfit()).
+MISFITS = ("no entry", "lead agent's", "another's")
 NO_ML_DSA = "the cryptography library in this copy of the viewer has no ML-DSA-44"
 
 _PBES2 = bytes.fromhex("2a864886f70d01050d")
@@ -73,25 +114,40 @@ _PEM = re.compile(rb"-----BEGIN ((?:ENCRYPTED )?PRIVATE KEY)-----(.*?)-----END \
 
 
 class KeyProblem(Exception):
-    """Why a key file can't be used. `kind` is one of PROBLEMS; str() says it in a few words,
-    and never holds anything from inside the file."""
+    """Why a key file can't be used. `kind` is one of PROBLEMS or of MISFITS; str() says it in
+    a few words, and never holds anything from inside the key file. A misfit's words may name
+    the agent its entry file gives, so they are shown and never logged."""
 
     def __init__(self, kind: str, words: str) -> None:
         super().__init__(words)
         self.kind = kind
 
 
+@dataclass(frozen=True)
+class Entry:
+    """What an entry file says of a key (R4.11): the group, the kind of agent the key is for
+    (READ_ONLY_KIND, or LEAD_KIND), that agent's id, the key serial, and the public key as a
+    grange writes one. Its signature is the super user's, which nothing here can check."""
+    group: str
+    kind: str
+    agent: str
+    key_serial: int
+    public_key: str = field(repr=False)
+
+
 class Key:
     """A private key, held while the viewer runs. `public` is its other half as a grange
     writes one: ml-dsa-44: and the key's 1312 bytes in base64. `public_hash` is what a grange
     lists a key by where it does not give the key itself (`public_key_hash` in GET /v1/mesh):
-    sha256: and the SHA-256 of those bytes, in hexadecimal."""
+    sha256: and the SHA-256 of those bytes, in hexadecimal. `entry` is the entry file's word
+    on it, when one lay beside the file it was opened from (load())."""
 
     def __init__(self, private: mldsa.MLDSA44PrivateKey) -> None:
         self._private = private
         raw = private.public_key().public_bytes_raw()
         self.public = KEY_PREFIX + base64.b64encode(raw).decode("ascii")
         self.public_hash = HASH_PREFIX + hashlib.sha256(raw).hexdigest()
+        self.entry: Entry | None = None
 
     def sign(self, text: bytes) -> bytes:
         return self._private.sign(text)
@@ -101,7 +157,8 @@ class Key:
 
 
 def load(path: Path, passphrase: str = "") -> Key:
-    """The key in a file, or KeyProblem."""
+    """The key in a file, or KeyProblem. With it, as Key.entry, what the entry file beside
+    the key file says of it, when there is one that names this key."""
     try:
         with open(path, "rb") as f:
             pem = f.read(KEY_FILE_MAX + 1)
@@ -113,7 +170,9 @@ def load(path: Path, passphrase: str = "") -> Key:
         raise KeyProblem("unreadable", "that is not a name a file can have") from None      # the system is not asked
     if len(pem) > KEY_FILE_MAX:
         raise KeyProblem("not a key", "it is too long to be a key file")
-    return read(pem, passphrase)
+    key = read(pem, passphrase)
+    key.entry = entry_for(key.public, entries_beside(Path(path)))
+    return key
 
 
 def read(pem: bytes, passphrase: str = "") -> Key:
@@ -269,6 +328,139 @@ def _seed(private: bytes) -> tuple[bytes, bytes | None]:
     if len(seed) != SEED_BYTES:
         raise ValueError("der")
     return seed, expanded
+
+
+# ---- the entry file ----------------------------------------------------------------
+
+def _base64_of(text: object, size: int) -> bool:
+    """Whether `text` is `size` bytes in base64, in the one spelling that decoding and encoding
+    again gives back (R4.11)."""
+    if not isinstance(text, str) or len(text) != 4 * ((size + 2) // 3):
+        return False
+    try:
+        raw = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return len(raw) == size and base64.b64encode(raw).decode("ascii") == text
+
+
+def entry(data: bytes) -> Entry | None:
+    """The entry in an entry file's bytes, or None for anything that is not a well-formed
+    entry of a key (R4.11): JSON with `signed` and `sig`, format_version 1, a group, exactly
+    one of lead_agent and read_only_agent, a key serial and a public key. A removal, which
+    has null where the key would be, is no key's entry. An entry file made with agent-grange
+    1.1.0 names its lead agent as `grange`; it is a lead agent's all the same, and is read as
+    one. Never raises."""
+    try:
+        said = json.loads(data)
+    except Exception:                       # not JSON, not UTF-8, too deep
+        return None
+    signed = said.get("signed") if isinstance(said, dict) else None
+    if not isinstance(signed, dict) or not _base64_of(said.get("sig"), SIG_BYTES):
+        return None
+    version, group, serial, public = (signed.get(k) for k in ("format_version", "group", "key_serial", "public_key"))
+    names = [(kind, signed[kind]) for kind in (LEAD_KIND, READ_ONLY_KIND) if kind in signed]
+    if not names and OLD_LEAD_NAME in signed:
+        names = [(LEAD_KIND, signed[OLD_LEAD_NAME])]
+    if len(names) != 1:
+        return None
+    kind, agent = names[0]
+    if isinstance(version, bool) or version != FORMAT_VERSION \
+            or not isinstance(group, str) or not ID.fullmatch(group) \
+            or not isinstance(agent, str) or not ID.fullmatch(agent) \
+            or isinstance(serial, bool) or not isinstance(serial, int) or not 1 <= serial <= SERIAL_MAX \
+            or not isinstance(public, str) or not public.startswith(KEY_PREFIX) \
+            or not _base64_of(public[len(KEY_PREFIX):], KEY_BYTES):
+        return None
+    return Entry(group, kind, agent, serial, public)
+
+
+def entries_beside(path: Path) -> list[Entry]:
+    """The entries in the entry files that lie in a key file's folder, as make new-key names
+    them, <id>-entry-<serial>.json: at most ENTRIES_MOST files, each read to ENTRY_MAX bytes.
+    Whatever is not an entry is passed over, and so is a folder that cannot be read. Never
+    raises. It reads files, so never on the thread that draws."""
+    found: list[Entry] = []
+    try:
+        with os.scandir(path.parent) as folder:
+            files = sorted((f.name, f.path) for f in folder if ENTRY_FILE.fullmatch(f.name) and f.is_file())
+    except (OSError, ValueError):
+        return found
+    for _name, where in files[:ENTRIES_MOST]:
+        try:
+            with open(where, "rb") as f:
+                data = f.read(ENTRY_MAX + 1)
+        except (OSError, ValueError):
+            continue
+        one = entry(data) if len(data) <= ENTRY_MAX else None
+        if one is not None:
+            found.append(one)
+    return found
+
+
+def entry_for(public: str, entries: list[Entry]) -> Entry | None:
+    """The entry that names a key, by its public half: the one with the highest serial when
+    several do (an entry made again for a key keeps its serial, so that is rare). None when
+    none does: a key whose entry file was not kept with it, a group's super user's key, which
+    has none, and a key that opened as another than the one its file held."""
+    mine = [e for e in entries if e.public_key == public]
+    return max(mine, key=lambda e: e.key_serial) if mine else None
+
+
+def misfit(key: Key, agent: str = "") -> KeyProblem | None:
+    """Why an open key is not one the viewer signs its calls with, or None. The viewer only
+    reads. A grange lets a read-only agent's key read and never write (R5.47), so that is the
+    key it signs with, and a key that can write is not left lying where only reading is done:
+    a lead agent's is turned away, by its entry, and so is any key that no entry file beside
+    it names, which is what a group's super user's key is. `agent`, when given, is the
+    read-only agent the key is to be: another's is turned away too."""
+    e = key.entry
+    if e is None:
+        return KeyProblem("no entry", "no entry file beside it is this key's, so nothing says it is a read-only "
+                                      "agent's. make new-key writes one, <id>-entry-<serial>.json, and it is handed "
+                                      "over with the key; a super user's key has none, and the viewer signs with none")
+    if e.kind != READ_ONLY_KIND:
+        return KeyProblem("lead agent's", "the entry file beside it says it is a lead agent's key, which can put "
+                                          "agents on a board. The viewer only reads, and signs with a read-only "
+                                          "agent's (make new-key READ_ONLY=1)")
+    if agent and e.agent != agent:
+        return KeyProblem("another's", f"the entry file beside it says it is {e.agent}'s key, not {agent}'s")
+    return None
+
+
+# ---- what is signed ---------------------------------------------------------------
+
+def call_text(entry: Entry, signed_at: int, method: str, target: str, body: bytes | None = None) -> bytes:
+    """The text a call's signature covers (R5.45): nine lines, each ended by a line feed. The
+    first is the call's own, so the signature of a call is that of nothing else; then the
+    group, the kind of key, the read-only agent's id and its key serial, the time of signing
+    in milliseconds, the method in capitals, the request target exactly as the request line
+    has it (the path, and the query when there is one), and the SHA-256 of the body as it is
+    sent, which for a call with none is the SHA-256 of nothing. So a signature made for one
+    call serves no other. The kind is written here and not taken from the entry: whatever an
+    entry says, a call of the viewer's is a read-only agent's."""
+    rows = [CALL_FIRST_LINE, entry.group, READ_ONLY_KIND, entry.agent, f"{entry.key_serial:d}", f"{signed_at:d}",
+            method.upper(), target, hashlib.sha256(body or b"").hexdigest()]
+    return ("\n".join(rows) + "\n").encode("utf-8")
+
+
+def call_headers(key: Key, signed_at: int, method: str, target: str, body: bytes | None = None) -> dict[str, str]:
+    """The six headers that sign one call to a grange (R5.44): which key signed it, when, and
+    the signature over call_text() in base64. KeyProblem for a key that is not one the viewer
+    signs with (misfit()), so no call is ever signed with a key that can write. ValueError
+    for a time a grange would refuse, and for a method or a target that is not one line of a
+    request: a line break in either would be another line of the text that is signed."""
+    problem = misfit(key)
+    if problem is not None:
+        raise problem
+    if isinstance(signed_at, bool) or not isinstance(signed_at, int) or not 1 <= signed_at <= SERIAL_MAX:
+        raise ValueError("a time out of range")
+    if not _METHOD.fullmatch(method.upper()) or not _TARGET.fullmatch(target):
+        raise ValueError("not a method and a target of a request")
+    e = key.entry
+    sig = key.sign(call_text(e, signed_at, method, target, body))
+    return {CALL_GROUP: e.group, CALL_KIND: READ_ONLY_KIND, CALL_ID: e.agent, CALL_SERIAL: f"{e.key_serial:d}",
+            CALL_AT: f"{signed_at:d}", CALL_SIG: base64.b64encode(sig).decode("ascii")}
 
 
 def cannot_sign() -> str:

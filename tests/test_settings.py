@@ -8,6 +8,8 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
+import pytest
+
 from settings import Settings
 
 
@@ -30,7 +32,8 @@ def test_a_grange_named_in_the_shell_is_not_one_the_tests_read():
 
 def test_defaults_when_there_is_no_file():
     s = Settings.load()
-    assert asdict(s) == {"grange_host": "127.0.0.1", "grange_port": 7788}, "which grange is all there is to set"
+    assert asdict(s) == {"grange_host": "127.0.0.1", "grange_port": 7788, "grange_key_file": ""}, \
+        "which grange, and the key its calls are signed with, are all there is to set"
 
 
 def test_saved_settings_come_back(tmp_path):
@@ -60,9 +63,10 @@ def test_a_file_from_when_the_viewer_asked_docker_still_loads(tmp_path):
     (tmp_path / "settings.json").write_text(json.dumps(
         {"grange_port": 17983, "use_docker": False, "docker_socket": "/var/run/docker.sock"}))
     s = Settings.load()
-    assert asdict(s) == {"grange_host": "127.0.0.1", "grange_port": 17983}
+    assert asdict(s) == {"grange_host": "127.0.0.1", "grange_port": 17983, "grange_key_file": ""}
     s.save()
-    assert json.loads((tmp_path / "settings.json").read_text()) == {"grange_host": "127.0.0.1", "grange_port": 17983}
+    assert json.loads((tmp_path / "settings.json").read_text()) == {
+        "grange_host": "127.0.0.1", "grange_port": 17983, "grange_key_file": ""}
 
 
 def test_true_is_not_a_port(tmp_path):
@@ -87,14 +91,15 @@ def test_a_port_out_of_range_is_logged(tmp_path, caplog):
 # ---- which grange --------------------------------------------------------------------------------
 def test_the_address_of_the_grange_is_kept_beside_its_port(tmp_path):
     Settings(grange_host="192.168.1.20", grange_port=17981).save()
-    assert json.loads((tmp_path / "settings.json").read_text()) == {"grange_host": "192.168.1.20", "grange_port": 17981}
+    assert json.loads((tmp_path / "settings.json").read_text()) == {
+        "grange_host": "192.168.1.20", "grange_port": 17981, "grange_key_file": ""}
     s = Settings.load()
     assert (s.grange_host, s.grange_port) == ("192.168.1.20", 17981)
 
 
 def test_a_file_from_before_there_was_an_address_reads_this_computers_grange(tmp_path):
     (tmp_path / "settings.json").write_text(json.dumps({"grange_port": 17981}))
-    assert asdict(Settings.load()) == {"grange_host": "127.0.0.1", "grange_port": 17981}
+    assert asdict(Settings.load()) == {"grange_host": "127.0.0.1", "grange_port": 17981, "grange_key_file": ""}
 
 
 def test_the_address_is_kept_as_an_address_is_written(tmp_path):
@@ -221,3 +226,23 @@ def test_a_save_that_cannot_finish_keeps_the_last_file_whole_and_leaves_nothing_
     assert files(tmp_path) == before                            # the same file, as it was
     assert caplog.text.count("could not write") == 1
     assert settings.grange_port == 7800                         # the app goes on with it
+
+
+def test_the_name_of_the_key_file_is_kept_and_nothing_of_the_key(tmp_path):
+    """Its name alone: the passphrase goes to the system's store, and the key stays in its file."""
+    s = Settings.load()
+    s.grange_key_file = "~/agent-grange-keys/default/mira-reader/mira-reader-private.pem"
+    assert s.save()
+    kept = json.loads((tmp_path / "settings.json").read_text())
+    assert kept == {"grange_host": "127.0.0.1", "grange_port": 7788,
+                    "grange_key_file": "~/agent-grange-keys/default/mira-reader/mira-reader-private.pem"}
+    assert Settings.load().grange_key_file == s.grange_key_file
+
+
+@pytest.mark.parametrize("held, kept", [
+    ("  ~/keys/mira-reader-private.pem \n", "~/keys/mira-reader-private.pem"), ("", ""), ("   ", ""),
+    ("/keys/with spaces/mira-reader-private.pem", "/keys/with spaces/mira-reader-private.pem"),
+    ("/keys/a\x1b[2Jb.pem", ""), ("/keys/a\nb.pem", ""), ("k" * 1025, ""), (7, ""), (None, ""), (["a"], "")])
+def test_a_key_files_name_in_the_file_is_one_or_is_passed_over(tmp_path, held, kept):
+    (tmp_path / "settings.json").write_text(json.dumps({"grange_key_file": held}))
+    assert Settings.load().grange_key_file == kept

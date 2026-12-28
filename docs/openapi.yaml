@@ -17,18 +17,45 @@ info:
     they disagree, they are right and this document is to be corrected.
 
     What release 1.3.0 adds is the removal (R4.23): a key entry with `null` for `public_key`,
-    the `public_key_hash` of a lead agent in `/v1/mesh`, and `proto` 4. That part was written
-    here on 2026-12-26 from what the requirements' author said the answers would be, while
-    that revision of the requirements was still being written and before any of it was
-    built. It covers what the three `GET` routes that show lead agents answer; what `PUT
-    /v1/key` says of a removal put to it is in the requirements and not yet here.
+    and the `public_key_hash` of a lead agent in `/v1/mesh`. It adds signed calls as well
+    (section 5.7 of the requirements), and read-only agents' keys (R4.24), and its `proto` is
+    5. The removal was written here on 2026-12-26 from what the requirements' author said the
+    answers would be, before any of it was built. It covers what the three `GET` routes that
+    show lead agents answer; what `PUT /v1/key` says of a removal put to it is in the
+    requirements and not yet here.
+
+    ## Not yet in this document: signed calls
+
+    A grange of release 1.3.0 answers no call that is not signed (R5.44 to R5.47), and the
+    operations below do not say so yet. Until they do, the requirements are where it is
+    written, and this is the short of it:
+
+    - Every call carries six headers: `Grange-Group`, `Grange-Signer-Kind`,
+      `Grange-Signer-Id`, `Grange-Key-Serial`, `Grange-Signed-At` and `Grange-Signature`.
+      The signature is ML-DSA-44 over nine lines of text: `agent-grange call v1`, the group,
+      the kind of key, the signer's id, its key serial, the time of signing in milliseconds,
+      the method, the request target as the request line has it, and the SHA-256 of the body
+      in hexadecimal.
+    - A call that does not check is answered 401, whatever route it names, with
+      `refusal_reason` one of `call_not_signed`, `group_not_carried`,
+      `group_without_superuser_key`, `no_key_entry`, `key_removed`, `key_serial_mismatch`,
+      `signature_invalid`, `signed_too_long_ago` and `signed_too_far_ahead`, and beside it
+      the numbers it speaks of: `key_serial_remembered`, or `signed_at` and `grange_clock`. A
+      call its key may not make is answered 403, with `key_kind_not_allowed` or
+      `not_the_signers_group`.
+    - agent-grange-viz signs as a read-only agent, whose key may make every call it makes:
+      the six `GET` routes and the ping.
+    - `/v1/mesh` has `read_only_agents`, as it has `lead_agents`, and
+      `local_api.signature_refusals`; its `groups` holds the call's own group and no other.
+      `/v1/mesh/gossip` takes `read_only_agent=<id>` in place of `lead_agent=<id>`, and its
+      answer has a `read_only_agent_digest`.
 
     Every operation carries `x-status`. All nine have the same value today:
 
-    - **`agreed`**: in the requirements and being built. Release 1.2.0 is out, and its granges
-      answer as this document says apart from what release 1.3.0 adds: their `proto` is 3, a
-      lead agent in `/v1/mesh` has no `public_key_hash`, and no key entry is a removal. No
-      grange serves release 1.3.0 yet, so nothing here about a removal was read from one.
+    - **`agreed`**: in the requirements and built. Release 1.3.0 is out, and its granges
+      answer as this document says, and ask for a signature as the section above says. A
+      grange of release 1.2.0 asks for none: its `proto` is 3, a lead agent in `/v1/mesh`
+      has no `public_key_hash`, and no key entry is a removal.
 
     ## What a grange holds
 
@@ -108,7 +135,7 @@ info:
       each of which has a fixed alphabet.
     - **The views change nothing of gossip.** No field crosses the tailnet because of the
       four views, `proto` is what it would be without them, and no timer of gossip runs
-      differently (R5.19). In release 1.3.0 `proto` is 4.
+      differently (R5.19). In release 1.3.0 `proto` is 5.
     - **Nothing unasked.** A grange whose four views are never called does nothing it would
       not do without them, apart from keeping a few counts in memory: it reads its sidecar no
       more often, and it sends no pings (R5.19).
@@ -1530,7 +1557,7 @@ components:
           description: Its own address for topology (R6.19).
         proto:
           type: integer
-          description: 'The protocol version: 4 in release 1.3.0.'
+          description: 'The protocol version: 5 in release 1.3.0.'
         group:
           $ref: '#/components/schemas/Id'
           description: The group this answer is about (R5.19).
@@ -2183,7 +2210,7 @@ components:
         entry and the statement are those of `KeyEntryAliceWeb` and `StatementTwoAgents`,
         their long strings cut short in the same way.
       value:
-        proto: 4
+        proto: 5
         group:
           name: default
           group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
@@ -2224,7 +2251,7 @@ components:
         key entry is made up for this example, and its long strings are cut short as in
         `KeyEntryAliceWeb`.
       value:
-        proto: 4
+        proto: 5
         group:
           name: default
           group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
@@ -2250,7 +2277,7 @@ components:
       summary: The same grange asked for `carol-api`, for which it remembers no key entry
       description: Both lists are empty, and the list of granges and the digest are whole all the same.
       value:
-        proto: 4
+        proto: 5
         group:
           name: default
           group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
@@ -2272,7 +2299,7 @@ components:
         no statement (R4.23). The digest lists him as the removal's serial and 0. The
         signature is made up for this example and cut short as in `KeyEntryAliceWeb`.
       value:
-        proto: 4
+        proto: 5
         group:
           name: default
           group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
@@ -2312,7 +2339,7 @@ components:
       value:
         grange: djp3
         address: '100.64.0.5:7789'
-        proto: 4
+        proto: 5
         group: default
         groups: [default]
         group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'
@@ -2436,7 +2463,7 @@ components:
       value:
         grange: djp3
         address: '100.64.0.5:7789'
-        proto: 4
+        proto: 5
         group: default
         groups: [default]
         group_superuser_public_key_hash: 'sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478'

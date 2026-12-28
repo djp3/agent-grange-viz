@@ -7,13 +7,22 @@ GET /health, /version and /v1/agents, and the four routes the viewer reads the m
 tailnet from: GET /v1/mesh, GET /v1/mesh/gossip, GET /v1/tailnet and POST /v1/tailnet/ping.
 It is all the viewer reads. The sidecar is reached through the grange and no other way.
 
-Three things are told apart, because the viewer draws each differently:
+Every call is signed when the viewer has a key to sign with (signing.py): a grange of 1.3.0
+answers no other, and one before it takes no notice of the six headers. What signs is handed
+in as `sign`, which gives the headers for a method and a request target; the target goes to
+the grange exactly as it was signed, since a grange checks the signature against the request
+line as it arrived.
+
+Four things are told apart, because the viewer draws each differently:
 
   • nothing answers (refused, reset, timed out): Unreachable is raised. The port is published
     by the sidecar container, so this is what a stopped sidecar looks like;
   • the image is out of date: every route answers 503 with one JSON body naming the built
     commit, the tag's commit and the fix (R5.16). That body comes back as a Reply with
     stale=True; it is a state to show, not an error;
+  • the grange turns the call away, for its signature (401) or for what the key that signed
+    it may ask (403), and says which in a code (R5.42): Refused is raised, with the code and
+    the numbers the refusal gives beside it;
   • anything else that is not a 200 raises ApiError.
 
 A 404 from one of the four is told apart too: the method answers None, which the viewer
@@ -39,7 +48,7 @@ import urllib.parse
 from dataclasses import dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from fmt import json_text, one_id, one_line
 from address import written
@@ -53,6 +62,11 @@ NOT_NOW = (404, 429, 502)                # a ping there is nothing to learn from
                                          # another ping still running, the daemon out of reach
 IDS = ("grange", "id", "lead_agent", "group", "groups", "name")     # the fields that name a grange, a lead
                                                                     # agent or a group (`name`: a board's group)
+WORDS_MOST = 400                         # characters kept of what an answer that is no 200 says of itself: a
+                                         # grange's own words run to two lines
+REASON_MOST = 64                         # and of a refusal's code; the longest a grange has is 27
+WHOLE_MOST = (1 << 53) - 1               # a serial, or a time in milliseconds, is a whole number from 1 to
+                                         # this, which every JSON reader keeps exact
 
 
 def cleaned(value: Any, field: str = "") -> Any:
@@ -67,6 +81,11 @@ def cleaned(value: Any, field: str = "") -> Any:
     if isinstance(value, list):
         return [cleaned(v, field) for v in value]
     return value
+
+
+def cut(words: str, most: int) -> str:
+    """Words no longer than `most` characters: longer ones end in … where they were cut."""
+    return words if len(words) <= most else words[:most - 1] + "…"
 
 
 def _query(**named) -> str:
@@ -86,6 +105,24 @@ class ApiError(Exception):
         super().__init__(f"HTTP {status}: {message}")
         self.status = status
         self.message = message
+
+
+class Refused(ApiError):
+    """The grange turned the call away: for its signature (401), or for what the key that
+    signed it may ask (403). `reason` is its code for why (R5.42), and `said` the whole of
+    its answer, made safe to draw: the numbers it speaks of are fields there."""
+
+    def __init__(self, status: int, message: str, reason: str, said: dict):
+        super().__init__(status, message)
+        self.reason = reason
+        self.said = said
+
+    def number(self, name: str) -> Optional[int]:
+        """A serial or a time it gave beside its reason, or None when it gave none there. One that
+        no grange could mean is none: it is what answers on the port that says it, and a number
+        of hundreds of digits is one no sum can be done with, and no row can hold."""
+        value = self.said.get(name)
+        return value if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= WHOLE_MOST else None
 
 
 @dataclass
@@ -128,10 +165,13 @@ def without_removed(message: Any, removed: dict) -> int:
 
 
 class GrangeApi:
-    def __init__(self, port: int = DEFAULT_PORT, host: str = DEFAULT_HOST, timeout: float = 3.0):
+    def __init__(self, port: int = DEFAULT_PORT, host: str = DEFAULT_HOST, timeout: float = 3.0,
+                 sign: Optional[Callable[[str, str, Optional[bytes]], dict]] = None):
         self.host = host
         self.port = port
         self.timeout = timeout
+        self.sign = sign                 # (method, request target, body) -> the headers that sign that call;
+                                         # None, or no headers: the call goes as it is
 
     # ------------------------------------------------------------------ routes
     def health(self) -> Reply:
@@ -215,6 +255,8 @@ class GrangeApi:
         headers = {"Accept": "application/json", "Connection": "close"}
         if method != "GET":
             headers["Content-Length"] = "0"            # the ping has no body
+        if self.sign is not None:
+            headers.update(self.sign(method, path, None))      # over the target as it is sent, and no body
         try:
             conn.request(method, path, headers=headers)
             resp = conn.getresponse()
@@ -236,4 +278,9 @@ class GrangeApi:
         if status == 503 and isinstance(body, dict) and "built_commit" in body:
             return Reply(status, body, stale=True, date=date)
         message = body.get("error", "") if isinstance(body, dict) else ""
-        raise ApiError(status, message or one_line(raw[:120].decode("utf-8", "replace")))
+        message = message if isinstance(message, str) and message else one_line(raw[:120].decode("utf-8", "replace"))
+        message = cut(message, WORDS_MOST)             # they are drawn, and logged: of any length they are neither
+        reason = body.get("refusal_reason") if isinstance(body, dict) else None
+        if status in (401, 403) and isinstance(reason, str) and reason:
+            raise Refused(status, message, cut(reason, REASON_MOST), body)
+        raise ApiError(status, message)

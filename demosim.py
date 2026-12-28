@@ -5,7 +5,7 @@ The demo's simulation: a made-up team, and the communication plane as ONE grange
 djp3) sees it. `python main.py --demo` runs the app on it (demo.py maps it onto model.Snapshot),
 so that every row can be seen without a team to watch.
 
-It is a simulation of agent-grange 1.3.0, which speaks `proto` 4. A grange says of itself only
+It is a simulation of agent-grange 1.3.0, which speaks `proto` 5. A grange says of itself only
 that it is there: its entry in the group's list of granges, [incarnation, counter, leaving]
 (4.2). Who the agents are is said by lead agents. A lead agent is a program on a teammate's Mac
 that holds a private key: it signs the list of its agents as a statement, with the time it
@@ -102,7 +102,7 @@ from typing import Callable, Optional
 # ---- the grange's constants (config.py defaults) -------------------------------------------
 ME = "djp3"
 GROUP = "default"                # the group this Mac's grange carries, and the only one it does (R5.39)
-PROTO = 4                        # the protocol version agent-grange 1.3.0 speaks
+PROTO = 5                        # the protocol version agent-grange 1.3.0 speaks
 GOSSIP_PORT = 7789
 FANOUT, HEARTBEAT, REPAIR_S, DISCOVERY_S = 5, 10.0, 3.0, 30.0
 EXPIRE_S, FORGET_S, CONNECT_TIMEOUT = 60.0, 600.0, 1.0

@@ -1,5 +1,5 @@
 {
- "proto": 4,
+ "proto": 5,
  "group": {
   "name": "default",
   "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",

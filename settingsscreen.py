@@ -1,10 +1,10 @@
 # Copyright (C) 2026 Don Patterson
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-The settings: which grange the viewer reads.
+The settings: which grange the viewer reads, and the key it signs its calls with.
 
-s opens them over the window, as agent-farm's s opens its settings, and esc returns. There
-are two: the address of the grange, and its port. Each is saved to the settings file when
+s opens them over the window, as agent-farm's s opens its settings, and esc returns. The
+first two are the address of the grange, and its port. Each is saved to the settings file when
 Enter says it is done, or when its field is left for the other with something else in it,
 and the viewer goes over to that grange at once, with no restart. A field left as it was is
 no word at all: looking through the settings changes nothing. What is typed that is no
@@ -18,6 +18,17 @@ viewer started with it says so on this screen, since what the fields hold is the
 it read as it started. What is typed here is read from then on all the same: it is the
 newest word, and the file keeps it. So is Enter on a field as it stands: it asks for the
 grange the fields name.
+
+The other two are the key: the file of a read-only agent's private key, as agent-grange's
+make new-key writes one, and its passphrase. A grange of agent-grange 1.3.0 answers signed
+calls only. The file's name is saved like the address; the key is then opened, with the
+passphrase the system's store keeps for it if it keeps one, and the line under the two fields
+says what came of it: whose key it is, by the entry file beside it, or why it cannot be used.
+Nothing but a read-only agent's key is signed with (signkey.misfit). The passphrase is typed
+once: when it opens the key it goes to the system's store (the Keychain, the desktop's
+keyring) and its field is emptied. It is never saved to the settings file, never drawn, and
+never logged. Opening a key reads files and may wait on that store, so it is done off the
+thread that draws.
 
 Nothing here is drawn as it was typed unless it is an address or a port: what was refused is
 shown through fmt.one_line, cut short.
@@ -37,11 +48,15 @@ from textual.widgets import Input, Label, Static
 import address
 import hints
 import settings as settings_module
+import signing as signing_module
+import stack
 from fmt import age, one_line
-from model import DEFAULT_HOST, DEFAULT_PORT, Snapshot
-from theme import CRIT, DIVIDER, GOOD, INK, INK2, MUTED, PLANE, RAISED, SURFACE
+from model import DEFAULT_HOST, DEFAULT_PORT, Signing, Snapshot
+from theme import CRIT, DIVIDER, GOOD, INK, INK2, MUTED, PLANE, RAISED, SURFACE, WARN
 
 SHOWN_MOST = 40                          # how much of what was refused is shown back
+PASSPHRASE_MOST = 1024                   # characters of a passphrase that are taken: a secret's bytes are
+                                         # bounded by what each system's store takes of one
 
 
 def reading(snap: Snapshot, reads: bool = True) -> Text:
@@ -50,7 +65,11 @@ def reading(snap: Snapshot, reads: bool = True) -> Text:
         return Text("The demo is showing, which reads no grange. What is set here is read when the viewer "
                     "next starts without it.", style=MUTED)
     line = Text()
-    if not snap.reachable:
+    if snap.refusal is not None:
+        line.append("✗ ", style=CRIT)
+        line.append(f"Reading {snap.where}: ", style=INK)
+        line.append(f"it turns the viewer's calls away. {stack.refusal_words(snap)[0].capitalize()}.", style=INK2)
+    elif not snap.reachable:
         line.append("✗ ", style=CRIT)
         line.append(f"Reading {snap.where}: ", style=INK)
         if snap.ever_reached:
@@ -71,6 +90,34 @@ def reading(snap: Snapshot, reads: bool = True) -> Text:
     return line
 
 
+def signing(status: Signing) -> Text:
+    """What became of the key the viewer signs with, in a line or two: whose it is, or why it
+    cannot be used. A key file's name is shown without its folder, and cut short."""
+    name = one_line(signing_module.key_path(status.key_file).name)[:SHOWN_MOST] if status.key_file else ""
+    if status.state == "none":
+        return Text("No key file is named, so the viewer's calls go unsigned. A grange of agent-grange 1.3.0 "
+                    "answers signed calls only.", style=MUTED)
+    if status.state == "unopened":
+        return Text(f"Opening {name}…", style=INK2)
+    line = Text()
+    words = one_line(status.words)
+    if status.state == "ready":
+        line.append("● ", style=GOOD)
+        line.append(f"Signing as {status.agent}", style=INK)
+        line.append(f", a read-only agent of the group {status.group} (key serial {status.key_serial}).", style=INK2)
+        if status.kept:
+            line.append(f" Its passphrase is kept in {status.kept}.", style=INK2)
+        if words:
+            line.append(f" {words[:1].upper()}{words[1:]}.", style=WARN)
+        return line
+    line.append("✗ ", style=CRIT)
+    line.append(f"{name}: ", style=INK)
+    line.append(f"{words}.", style=INK2)
+    if status.state == "locked":
+        line.append(" Type it below, and Enter.", style=MUTED)
+    return line
+
+
 class Page(VerticalScroll, can_focus=False):
     """What the settings are laid out in. It scrolls in a window too short for them, by the
     wheel; it never has the keys, which go to the fields."""
@@ -80,7 +127,9 @@ class SettingsScreen(Screen):
     """The settings, over the window. `reading()` gives the Snapshot the window has now, and
     `read(address, port)` has the viewer read another grange. With `reads` False the window
     cannot go over to another (the demo, which reads none): what is typed is saved, and read
-    when the viewer next starts."""
+    when the viewer next starts. `signer` is what signs the window's calls: a key file that is
+    named here is opened by it, so the calls are signed with that key from then on. A window
+    that was given none signs nothing, and its settings open no key."""
 
     BINDINGS = [Binding("escape", "close", "Back"), Binding("s", "close", "Back"), Binding("q", "close", "Back")]
     DEFAULT_CSS = f"""
@@ -89,25 +138,34 @@ class SettingsScreen(Screen):
     #settings {{ width: 96; max-width: 100%; height: auto; margin: 1 2; padding: 1 2; border: round {DIVIDER}; }}
     #settings .title {{ text-style: bold; margin-bottom: 1; }}
     #settings .section {{ text-style: bold; color: {INK2}; }}
+    #settings .second {{ margin-top: 1; }}
     #settings .row {{ height: 3; }}
     #settings .row Label {{ width: 1fr; padding: 1 1 0 0; color: {INK2}; }}
     #settings Input {{ background: {SURFACE}; color: {INK}; border: tall {DIVIDER}; }}
     #settings #grange-host {{ width: 40; }}
     #settings #grange-port {{ width: 12; }}
+    #settings #grange-key {{ width: 58; }}
+    #settings #grange-passphrase {{ width: 40; }}
     #settings #status {{ height: auto; margin-top: 1; }}
+    #settings #signing {{ height: auto; margin-top: 1; }}
     #settings .hint {{ color: {MUTED}; margin-top: 1; }}
     #settings-foot {{ dock: bottom; height: 1; padding: 0 1; background: {RAISED}; }}
     """
     KEYS = [("enter", "Save"), ("tab", "Next field"), ("esc", "Back")]
     AUTO_FOCUS = "#grange-host"                      # typing goes to the address as the settings open
 
+    KEY_FIELDS = ("grange-key", "grange-passphrase")
+
     def __init__(self, settings: settings_module.Settings, reading: Callable[[], Snapshot],
-                 read: Callable[[str, int], None], reads: bool = True) -> None:
+                 read: Callable[[str, int], None], reads: bool = True,
+                 signer: Optional[signing_module.Signer] = None) -> None:
         super().__init__()
         self.settings = settings
         self.reading = reading
         self.read = read
         self.reads = reads
+        self.signer = signer if signer is not None else signing_module.Signer("")
+        self._key_note: Optional[Text] = None        # why what was typed of the key was not taken, until more is
         self._named = settings_module.named(quiet=True)    # the grange the environment named as the viewer
                                                      # started, read once: the line under the fields is
                                                      # drawn every second, and it does not change
@@ -130,13 +188,26 @@ class SettingsScreen(Screen):
                 yield Input(value=str(self.settings.grange_port), max_length=5, restrict=r"[0-9]*",
                             id="grange-port", placeholder=str(DEFAULT_PORT))
             yield Static("", id="status")
-            yield Static(f"Saved to {settings_module.Settings.path().name} as you change them · the viewer "
-                         "reads the grange they name at once", classes="hint")
+            yield Static("The key the viewer signs its calls with", classes="section second")
+            with Horizontal(classes="row"):
+                yield Label("Its file: a read-only agent's private key  (Enter opens it)")
+                yield Input(value=self.settings.grange_key_file, max_length=settings_module.Settings.KEY_FILE_MOST,
+                            id="grange-key", placeholder="~/agent-grange-keys/default/<id>/<id>-private.pem")
+            with Horizontal(classes="row"):
+                kept = self.signer.store
+                yield Label(f"Its passphrase: kept in {kept} once it opens the key  (Enter tries it)" if kept else
+                            "Its passphrase: asked for at each start, with nowhere here to keep it  (Enter tries it)")
+                yield Input(password=True, max_length=PASSPHRASE_MOST, id="grange-passphrase")
+            yield Static("", id="signing")
+            yield Static(f"Saved to {settings_module.Settings.path().name} as you change them, but for the "
+                         "passphrase · the viewer reads the grange they name at once", classes="hint")
         yield hints.Bar(lambda width: hints.hint_text(self.KEYS), id="settings-foot")
 
     def on_mount(self) -> None:
         self._show()
         self._each_second = self.set_interval(1.0, self._show)     # "nothing answers there for 12s" moves with the clock
+        if self.signer.status.state == "unopened":   # a key file is named and nothing has tried it: the demo, which
+            self._open("")                           # reads no grange and so opened none
 
     # ---------------------------------------------------------------- what it says
     def status(self) -> Text:
@@ -151,12 +222,18 @@ class SettingsScreen(Screen):
                                               "that, over what is saved here.", style=MUTED)])
         return out
 
+    def key_status(self) -> Text:
+        """The line under the key's two fields: why what was typed was not taken, else what
+        became of the key."""
+        return self._key_note or signing(self.signer.status)
+
     def _show(self) -> None:
         try:
-            line = self.query_one("#status", Static)
+            line, key = self.query_one("#status", Static), self.query_one("#signing", Static)
         except NoMatches:                            # closing: its parts go before its clock has stopped
             return
         line.update(self.status())
+        key.update(self.key_status())
 
     def _say(self, words: Optional[str]) -> None:
         self._note = Text(words, style=CRIT) if words else None
@@ -169,6 +246,10 @@ class SettingsScreen(Screen):
         `asked` is whether Enter said so. A field that was only left is read when it holds
         something else than it did, and not otherwise: the viewer may have been started on
         another grange than the settings name, and is not to leave it for a Tab."""
+        if box.id == "grange-key":
+            return self._commit_key(box, asked)
+        if box.id == "grange-passphrase":
+            return self._try(box) if asked else None
         typed = box.value.strip()
         back = one_line(typed)[:SHOWN_MOST]
         if box.id == "grange-host":
@@ -195,6 +276,78 @@ class SettingsScreen(Screen):
                              "log says why. It is lost when the viewer stops. Enter tries again.")
         self._show()
 
+    # ---------------------------------------------------------------- the key
+    def _say_key(self, words: Optional[str]) -> None:
+        self._key_note = Text(words, style=CRIT) if words else None
+        self._show()
+
+    def _commit_key(self, box: Input, asked: bool) -> None:
+        """The key file's field is done: its name is saved, and the key in it is opened. An
+        emptied field names none, and the calls go unsigned again. A field that was only left
+        is read when it holds something else than it did, as the address is. Enter on the name
+        of the key that is open leaves it open: it would be let go to be opened again, and where
+        its passphrase is in no store that takes typing it again. One that is not open is tried
+        again, which is how a file that was put right is read."""
+        named = settings_module.key_file_of(box.value)
+        if named is None:
+            return self._say_key("That is not the name of a file: it is too long, or holds a character that is "
+                                 "not seen. Nothing was changed.")
+        changed = named != self.settings.grange_key_file
+        if not (changed or asked):
+            return
+        self.settings.grange_key_file = named
+        box.value = named
+        if changed or self._unsaved:
+            self._unsaved = not self.settings.save()
+        self._key_note = None
+        status = self.signer.status
+        if changed or status.key_file != named or status.state != "ready":
+            self.signer.name(named)
+            self._open("")
+        else:
+            self._show()
+        if self._unsaved:
+            self._say(f"Not saved: {settings_module.Settings.path().name} could not be written, and the "
+                      "log says why. It is lost when the viewer stops. Enter tries again.")
+
+    def _try(self, box: Input) -> None:
+        """The passphrase's field is done: what it holds is tried on the key file, and the field
+        is emptied whatever comes of it. It is held no longer than that, and is drawn nowhere."""
+        typed, box.value = box.value, ""
+        if not typed:
+            return
+        if not self.settings.grange_key_file:
+            return self._say_key("Name the key file first: a passphrase is some file's.")
+        self._key_note = None
+        self._open(typed)
+
+    def _open(self, passphrase: str) -> None:
+        """Open the key file that is named, off the thread that draws: it reads files, and may
+        wait on the system's store of secrets, which may be asking the user."""
+        signer = self.signer
+
+        def work() -> None:
+            signer.open(passphrase)
+            try:
+                self.app.call_from_thread(self._opened)
+            except Exception:                        # the window closed while the store was asked: nobody to tell
+                pass
+
+        self._show()
+        self.run_worker(work, thread=True, group="key")
+
+    def _opened(self) -> None:
+        """The key was tried. A key that wants its passphrase has the keys go to that field."""
+        self._show()
+        if self._leaving or self.signer.status.state != "locked":
+            return
+        try:
+            field = self.query_one("#grange-passphrase", Input)
+        except NoMatches:
+            return
+        if self.focused is None or self.focused.id == "grange-key":
+            field.focus()
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         self._commit(event.input)
 
@@ -207,7 +360,10 @@ class SettingsScreen(Screen):
         self._commit(event.input, asked=False)
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if self._note is not None:                   # typing another: what was said of the last is over
+        if event.input.id in self.KEY_FIELDS:        # typing another: what was said of the last is over
+            if self._key_note is not None and (event.value or event.input.id != "grange-passphrase"):
+                self._say_key(None)                  # (the passphrase's field emptied is this screen's own doing)
+        elif self._note is not None:
             self._say(None)
 
     def action_close(self) -> None:

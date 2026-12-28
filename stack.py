@@ -707,6 +707,92 @@ def unreachable(snap: Snapshot, width: int) -> Text:
     return _facts("the grange can't be reached", rows, width)
 
 
+def refusal_words(snap: Snapshot) -> tuple:
+    """(why, so, fix) for a grange that turns the viewer's calls away, each a few words: why
+    it does, what that comes to, and what puts it right. By the code the grange gives
+    (agent-grange R5.42), with the numbers it gives beside it; a code that is not known here
+    is said in the grange's own words, as that rule asks."""
+    no, key = snap.refusal, snap.signing
+    who = key.agent or "the viewer"
+    group = f"the group {key.group}" if key.group else "its group"
+    mine = f"serial {key.key_serial}" if key.key_serial else "its serial"
+    theirs = no.key_serial_remembered
+    new_key = f"the group's super user makes one: make new-key ID={key.agent or '<id>'} READ_ONLY=1"
+    if no.reason == "call_not_signed":
+        if key.state == "none":
+            return ("it answers signed calls only, and the viewer has no key",
+                    "a grange of agent-grange 1.3.0 answers nothing that is not signed (R5.44)",
+                    "name a read-only agent's key file in the settings: s · " + new_key)
+        if key.state in ("unopened", "locked"):
+            return ("it answers signed calls only, and the viewer's key is not open",
+                    key.words or "the key file needs its passphrase", "its passphrase, in the settings: s")
+        if key.state == "problem":
+            return ("it answers signed calls only, and the viewer's key file cannot be used",
+                    key.words or "the settings say why", "another key file, in the settings: s")
+        return "it says the call is not signed", no.words, "the settings: s"
+    if no.reason == "group_not_carried":
+        return (f"it does not carry {group}, which this key is for",
+                "a key is signed into one group, and reads a grange of that group and no other (R5.47)",
+                "the address of a grange of that group, or a key for a group this one carries: s")
+    if no.reason == "group_without_superuser_key":
+        return (f"it carries {group} with no super user key, so it can check no call for it",
+                "nothing can be read of that group from this grange", "GRANGE_GROUPS in its .env names the key")
+    if no.reason == "no_key_entry":
+        return (f"it remembers no key for the read-only agent {who} in {group}",
+                "the key's entry has not reached this grange, or it has only just started: it comes by gossip "
+                "within seconds, and the viewer asks again each second",
+                "if it lasts, the entry was never put: " + new_key)
+    if no.reason == "key_removed":
+        return (f"{who}'s key was removed" + (f" (serial {theirs})" if theirs is not None else ""),
+                "every grange of the group turns this key away from now on (R4.23)",
+                "a new key for it: " + new_key)
+    if no.reason == "key_serial_mismatch":
+        newer = theirs is not None and key.key_serial and theirs > key.key_serial
+        return (f"it remembers serial {theirs if theirs is not None else '?'} for {who}, and this key is {mine}",
+                "a newer key was made for it, and this one is its key no longer" if newer else
+                "the entry of this key has not reached this grange yet: it comes by gossip within seconds",
+                "the newer key's file, in the settings: s" if newer else "nothing, unless it lasts: then " + new_key)
+    if no.reason == "signature_invalid":
+        return (f"the signature does not check against the key it remembers for {who}",
+                f"the key file is not the key that was signed for {who} with {mine}",
+                "the key file that came with that entry, in the settings: s")
+    if no.reason in ("signed_too_long_ago", "signed_too_far_ahead"):
+        behind = no.reason == "signed_too_long_ago"
+        apart = (f"{age(abs(no.grange_clock - no.signed_at) / 1000)} " if no.signed_at is not None
+                 and no.grange_clock is not None else "more than 60 s ")
+        return (f"this computer's clock is {apart}{'behind' if behind else 'ahead of'} the grange's",
+                "a grange takes a call signed within 60 s of its own clock, and no other (R5.46)",
+                "set this computer's clock, or the grange's")
+    if no.reason == "not_the_signers_group":
+        return (f"the viewer asked about another group than {group}, which its key is for",
+                "a call is answered for the group it is signed for (R5.47)", "g shows the key's own group")
+    return (no.words or f"it answers {no.status}, and says {no.reason or 'no more'}",
+            f"the grange's own words, for a reason this viewer does not know ({no.reason or no.status})",
+            "the settings: s")
+
+
+def turned_away(snap: Snapshot, width: int, shows: bool = True) -> Text:
+    """The diagnosis while the grange answers and turns the viewer's calls away: why, who the
+    viewer signs as, what follows, what is not shown, and the fix. Five rows, so the fix is in
+    view in the smallest window. `shows` is whether the window still draws what the grange
+    said before: it does not when the last it said was that its image was out of date."""
+    no, key = snap.refusal, snap.signing
+    why, so, fix = refusal_words(snap)
+    since = f" for {age(snap.unreachable_for)}" if snap.unreachable_for else ""
+    signs = (f"{key.agent}, a read-only agent of the group {key.group} · key serial {key.key_serial}"
+             if key.state == "ready" else "nobody: no key file is named" if key.state == "none"
+             else "nobody yet: the key file is not open")
+    held = ("anything it holds: nothing was read of it" if not snap.ever_reached else
+            f"what it holds now · the window shows what it said {age(snap.unreachable_for or 0.0)} ago" if shows
+            else "anything it holds: nothing was read of it since its image was out of date")
+    rows = [("✗", CRIT, snap.where, f"answers {no.status} to every call{since} · {why}", INK2),
+            ("", MUTED, "signing as", signs, INK2),
+            ("", MUTED, "so", so, INK2),
+            ("", MUTED, "not shown", held, INK2),
+            ("▲", WAITING, "fix", fix, WAITING)]
+    return _facts("the grange turns the viewer's calls away", rows, width)
+
+
 def not_running(snap: Snapshot, width: int) -> Text:
     """The diagnosis while the grange refuses every request because its image is out of date:
     what it answers, what follows, what is not shown and why, and the fix. Five rows at most,
@@ -1277,5 +1363,6 @@ def recent(snap: Snapshot, kinds: tuple, within: float = 300.0) -> list:
     return [e for e in snap.events if e.kind in kinds and e.age <= within]
 
 
-__all__ = ["Cell", "Column", "View", "build", "grid", "diagnosis", "unreachable", "not_running", "tip_for",
+__all__ = ["Cell", "Column", "View", "build", "grid", "diagnosis", "unreachable", "not_running", "turned_away",
+           "refusal_words", "tip_for",
            "fit_height", "layout", "strangers", "recent", "Event"]

@@ -5,7 +5,7 @@ What the viewer draws: one Snapshot of the communication plane, as this Mac's gr
 and its Tailscale sidecar, which the grange relays. Sources build Snapshots (live.py from the
 grange's local API, demo.py from a simulation); the views read Snapshots and nothing else.
 
-It is the picture of a grange of agent-grange 1.3.0, which speaks `proto` 4. A grange says of
+It is the picture of a grange of agent-grange 1.3.0, which speaks `proto` 5. A grange says of
 itself only that it is there: when it started, and how many heartbeats on it is. Who the
 agents are is said by lead agents: each signs the list of its agents as a statement, with the
 time it expires, and puts it to any grange of its group. A grange may carry several groups,
@@ -45,7 +45,7 @@ from typing import Optional, Protocol
 from address import written
 
 # The grange's defaults (agent-grange content/grange/config.py); the views measure against them.
-PROTO = 4                        # the protocol version this viewer reads,
+PROTO = 5                        # the protocol version this viewer reads,
 RELEASE = "1.3.0"                # and the release of agent-grange that speaks it
 EXPIRE_S = 60.0                  # R6.4: a grange not heard from for this long is taken off the group's list
 FORGET_S = 600.0                 # R6.6: how long a grange taken off the list is remembered
@@ -264,6 +264,35 @@ class Raw:
 
 
 @dataclass
+class Refusal:
+    """A grange that turns the viewer's calls away: for their signature, or for what the key
+    that signed them may ask (agent-grange R5.42, R5.46, R5.47). It answers, and says no."""
+    status: int = 401
+    reason: str = ""                     # its code for why: call_not_signed, no_key_entry, key_removed, ...
+    words: str = ""                      # and its own words, which are shown for a code not known here
+    key_serial_remembered: Optional[int] = None    # the serial it remembers for the signer, where it says one
+    signed_at: Optional[int] = None      # when the call was signed, and what the grange's clock said as it
+    grange_clock: Optional[int] = None   # refused it, both in milliseconds: how far apart the two clocks are.
+                                         # The source hands on words of a bounded length, and numbers from 1
+                                         # to 2**53 - 1 (grangeapi.Refused): they are drawn, and reckoned with
+
+
+@dataclass
+class Signing:
+    """The key the viewer signs its calls with, as far as it has got with it (signing.py)."""
+    state: str = "none"                  # none: no key file is named. unopened: one is, and has not been
+                                         # tried yet. locked: it needs its passphrase. problem: it cannot be
+                                         # used, and `words` says why. ready: calls are signed with it
+    words: str = ""                      # why not, for locked and problem; else nothing
+    key_file: str = ""                   # the file that is named, as it was named
+    agent: str = ""                      # whose key it is, of which group and with which serial, by the entry
+    group: str = ""                      # file beside it: what a call is signed under
+    key_serial: int = 0
+    kept: str = ""                       # where its passphrase is kept ("the Keychain"); "": nowhere, or the
+                                         # key has none
+
+
+@dataclass
 class Snapshot:
     me: Me = field(default_factory=Me)
     sidecar: Sidecar = field(default_factory=Sidecar)
@@ -276,7 +305,10 @@ class Snapshot:
     news: list = field(default_factory=list)         # [Change], oldest first, of that group
     watched: Optional[float] = None                  # how long answers have been compared; None: not yet
     raw: Optional[Raw] = None            # the gossip message for the lead agent the source was told to watch
-    reachable: bool = True               # the grange answered on its local API
+    reachable: bool = True               # the grange answered on its local API, with something to read:
+                                         # False as well while it turns the viewer's calls away (`refusal`)
+    refusal: Optional[Refusal] = None    # it answers, and only to turn the viewer's calls away: why
+    signing: Signing = field(default_factory=Signing)    # the key the calls are signed with
     unreachable_for: Optional[float] = None   # how long nothing has answered
     ever_reached: bool = True            # False until the first answer: "not started" reads differently
     has_mesh: bool = False               # GET /v1/mesh answered: gossip, bindings and reports are real
