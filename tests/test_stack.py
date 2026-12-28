@@ -1952,6 +1952,15 @@ def test_a_viewer_with_no_key_open_says_it_asks_nothing_and_that_the_grange_is_t
     assert stack.unsent_words(sent_nothing("unsigned", state))[0] == what
 
 
+def test_a_fingerprint_is_shown_to_its_last_digit_in_a_window_of_80_columns():
+    """It is there to be compared, and two may differ in no more than their ends."""
+    for width in (78, 88, 89, 90, 120):          # 78 is what such a window has for the diagnosis
+        assert rows_of(sent_nothing(), width)[2].endswith(PRINT), width
+        changed = rows_of(sent_nothing("changed"), width)
+        assert changed[2].endswith(PRINT) and changed[3].endswith(OTHER_PRINT), width
+    assert [row.split()[0] for row in rows_of(sent_nothing("changed"), 78)[2:4]] == ["was", "now"]
+
+
 def test_a_row_of_the_diagnosis_is_cut_and_never_wrapped_however_narrow_the_window():
     for kind in ("unconfirmed", "changed", "plain", "unfit", "unsigned"):
         for width in (60, 100):
