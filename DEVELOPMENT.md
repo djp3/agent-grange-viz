@@ -4,8 +4,9 @@ The viewer is a Python [Textual](https://textual.textualize.io) program. The Mac
 are thin native shells around it: a window with a terminal in it that runs a PyInstaller build of
 the Python code. On the Mac that is [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), with
 [Sparkle](https://sparkle-project.org) for updates; on Linux GTK 4 and VTE. Everything the viewer
-does happens in Python, so day-to-day development touches neither. Beyond Textual it uses only
-Python's standard library.
+does happens in Python, so day-to-day development touches neither. Beyond Textual, which draws,
+and the [cryptography](https://cryptography.io) library, which opens the key the viewer signs
+with and signs with it (`signkey.py`), it uses only Python's standard library.
 
 ## Layout
 
@@ -30,6 +31,7 @@ Python's standard library.
 | `address.py` | what is taken for the address and the port of a grange, wherever they come from, and how the two are written |
 | `apppaths.py` | where the log and the settings live: next to the code from a checkout, where the platform says in the packaged app |
 | `desktop.py`, `mac_desktop.py`, `linux_desktop.py` | what differs from one system to another, behind one interface ([Platforms](#platforms)) |
+| `signkey.py` | opens the file of the key the viewer signs with: an ML-DSA-44 private key in PEM, under a passphrase, as agent-grange's `make new-key` writes one. It is the half of agent-farm's `grange_key.py` that reads a key |
 | `docs/` | `openapi.yaml`, the specification of the grange's routes, the four the viewer reads the mesh and the tailnet from among them; `data-sources.md`, the survey that came before them; `screenshot.png`, for the README |
 | `macos/` | the SwiftPM package for the host app (`Package.swift`, `Sources/AgentGrangeViz`, `Info.plist`) |
 | `linux/` | Linux's window (`host.py`), its command and its menu entry |
@@ -69,7 +71,13 @@ What differs between the Mac and Linux is behind `desktop.py`, and no other modu
 
 - where the packaged app keeps its log and its settings (`app_log_dir`, `app_data_dir`);
 - the signals it is to end cleanly on (`quit_signals`);
-- what to call the computer on screen: "this Mac".
+- what to call the computer on screen: "this Mac";
+- where a secret is kept, and under what name it is told to the user (`keep_secret`,
+  `read_secret`, `secret_store`): the Keychain on the Mac, through Apple's `security`, and the
+  desktop's keyring on Linux, through libsecret's `secret-tool`, which the Linux package
+  recommends (`libsecret-tools`) and does not need. A secret goes to either on its
+  standard input and never on a command line. No test reaches the real one
+  (`no_secret_store` in `tests/conftest.py`).
 
 `mac_desktop.py` and `linux_desktop.py` each provide it, and `current()` picks one. On a system
 that has none it raises, and does not take it for one of these. A platform module imports

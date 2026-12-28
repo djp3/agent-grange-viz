@@ -123,6 +123,151 @@ def test_nor_does_the_strip_a_pane_a_panel_or_the_bar_of_keys(monkeypatch):
         assert all(said) and "Mac" not in " ".join(said)
 
 
+# ---- the secrets the viewer keeps for itself: the Mac's Keychain -------------------------------------
+REAL_READ_SECRET, REAL_KEEP_SECRET = mac_desktop.read_secret, mac_desktop.keep_secret   # conftest bars the module's
+NAME = "sign-key/mira-reader"
+
+
+def _security(monkeypatch, code=0, out=""):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, code, out, "")
+    monkeypatch.setattr(mac_desktop.subprocess, "run", run)
+    return calls
+
+
+def test_a_secret_goes_to_security_on_its_standard_input_as_hex_never_on_a_command_line(monkeypatch):
+    calls = _security(monkeypatch)
+    secret = 'pâté "quoted" \\back; rm -rf'
+    assert REAL_KEEP_SECRET(NAME, secret) == ""
+    [(cmd, kwargs)] = calls
+    assert cmd == ["/usr/bin/security", "-i"]             # nothing of the secret, in any form
+    assert kwargs["input"] == f"add-generic-password -U -s agent-grange-viz -a {NAME} -X {secret.encode().hex()}\n"
+    assert kwargs["input"].count("\n") == 1 and "pâté" not in kwargs["input"]
+
+
+@pytest.mark.parametrize("name", ["", "two words", 'a"b', "a;b", "a\nb", "a\\b", "$HOME", "ü", "a" * 201,
+                                  "-a", "--help", "-", "/etc", ".hidden"])
+def test_a_name_that_would_not_go_into_a_command_as_one_word_is_refused_unrun(monkeypatch, name):
+    """Nor one a command could take for an option of its own: a name begins with a letter or a digit."""
+    calls = _security(monkeypatch)
+    assert REAL_KEEP_SECRET(name, "hay") != "" and REAL_READ_SECRET(name)[0] == ()
+    assert REAL_KEEP_SECRET(NAME, "") != ""               # and nothing is not a secret
+    assert calls == []
+    assert REAL_KEEP_SECRET("a" * 200, "hay") == "" and REAL_KEEP_SECRET("7/a-b.c", "hay") == ""
+    assert len(calls) == 2                                # the longest name, and every character one may hold
+
+
+def test_a_secret_too_long_for_one_line_of_securitys_is_refused_unrun(monkeypatch):
+    """`security -i` takes 4095 characters of a line and runs the rest as another command: the
+    first part of a longer secret would be kept, in place of the one there, and the rest fail."""
+    calls = _security(monkeypatch)
+    room = (4095 - len(f"add-generic-password -U -s agent-grange-viz -a {NAME} -X \n")) // 2
+    assert room > 1900
+    assert REAL_KEEP_SECRET(NAME, "h" * room) == ""
+    [(_, kwargs)] = calls
+    assert len(kwargs["input"]) <= 4095 and kwargs["input"].count("\n") == 1
+    assert REAL_KEEP_SECRET(NAME, "h" * (room + 1)) == "it is too long to keep"
+    assert REAL_KEEP_SECRET(NAME, "牧" * (room // 3 + 1)) == "it is too long to keep"    # bytes, not characters
+    assert REAL_KEEP_SECRET("a" * 200, "h" * 1900) == ""                                # the longest name has room
+    assert len(calls) == 2
+
+
+@pytest.mark.skipif(not os.access(mac_desktop.SECURITY, os.X_OK), reason="the Mac's security tool is not here")
+def test_the_line_security_takes_is_as_long_as_the_viewer_holds_it_to():
+    """Its `error` command says the words for an error's number and reads no keychain. A line
+    of the most characters is one command; two more and what is past them is another."""
+    def said(length):
+        line = "error " + "0" * (length - 7) + "\n"
+        assert len(line) == length
+        done = subprocess.run([mac_desktop.SECURITY, "-i"], input=line, capture_output=True, text=True, timeout=30)
+        return done.stdout + done.stderr
+    assert "unknown command" not in said(mac_desktop.SECURITY_LINE_MOST)
+    assert "unknown command" in said(mac_desktop.SECURITY_LINE_MOST + 2)
+
+
+def test_a_secret_that_cannot_be_written_is_said_not_raised(monkeypatch):
+    calls = _security(monkeypatch)
+    assert REAL_KEEP_SECRET(NAME, "hay\ud800") == "it holds a character that cannot be written"
+    assert calls == []
+
+
+def test_keeping_a_secret_says_when_the_keychain_would_not_take_it(monkeypatch):
+    _security(monkeypatch, code=2)
+    assert REAL_KEEP_SECRET(NAME, "hay") == "the Keychain would not take it"
+
+    def gone(cmd, **kwargs):
+        raise FileNotFoundError(cmd[0])
+    monkeypatch.setattr(mac_desktop.subprocess, "run", gone)
+    assert REAL_KEEP_SECRET(NAME, "hay") == "the security tool is missing"
+    assert REAL_READ_SECRET(NAME) == ((), "the security tool is missing")
+
+    def silent(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+    monkeypatch.setattr(mac_desktop.subprocess, "run", silent)
+    assert REAL_KEEP_SECRET(NAME, "hay") == "the Keychain did not answer"
+    assert REAL_READ_SECRET(NAME) == ((), "the Keychain did not answer")
+
+
+def test_keeping_a_secret_waits_for_the_keychain_as_long_as_reading_one_does(monkeypatch):
+    """A locked Keychain asks for its password before either, and the user is given the same
+    time to type it: two minutes, where keeping once gave up after half of one."""
+    calls = _security(monkeypatch, out="hay\n")
+    assert REAL_KEEP_SECRET(NAME, "hay") == "" and REAL_READ_SECRET(NAME) == (("hay",), "")
+    assert [kwargs["timeout"] for _, kwargs in calls] == [120, 120]
+    assert mac_desktop.KEYCHAIN_TIMEOUT_S == 120 and not hasattr(mac_desktop, "SECRET_TIMEOUT_S")
+
+
+def test_a_secret_is_read_back_in_each_form_security_may_print_it(monkeypatch):
+    calls = _security(monkeypatch, out="plain ascii words\n")
+    assert REAL_READ_SECRET(NAME) == (("plain ascii words",), "")
+    assert calls[0][0] == ["/usr/bin/security", "find-generic-password", "-s", "agent-grange-viz", "-a", NAME, "-w"]
+    _security(monkeypatch, out="pâté 牧场".encode().hex() + "\n")       # not plain ASCII: printed as hex
+    forms, why = REAL_READ_SECRET(NAME)
+    assert forms == ("pâté 牧场".encode().hex(), "pâté 牧场") and why == ""
+    _security(monkeypatch, out="6869\n")                               # hex digits that may be the secret itself
+    assert REAL_READ_SECRET(NAME)[0] == ("6869", "hi")
+    _security(monkeypatch, out="cafe\n")                               # hex that is not text: the one form
+    assert REAL_READ_SECRET(NAME)[0] == ("cafe",)
+    _security(monkeypatch, out="abc\n")                                # an odd count is not hex of anything
+    assert REAL_READ_SECRET(NAME)[0] == ("abc",)
+
+
+def test_no_secret_kept_and_a_keychain_that_would_not_give_it_are_told_apart(monkeypatch):
+    _security(monkeypatch, code=44)
+    assert REAL_READ_SECRET(NAME) == ((), "the Keychain holds none")
+    for nothing in ("\n", ""):                            # an item that is there with nothing in it
+        _security(monkeypatch, out=nothing)
+        assert REAL_READ_SECRET(NAME) == ((), "the Keychain holds none")
+    _security(monkeypatch, code=51)
+    assert REAL_READ_SECRET(NAME) == ((), "the Keychain would not give it")
+
+
+def test_the_mac_keeps_secrets_in_the_keychain_and_a_test_cannot_reach_it():
+    mac = mac_desktop.MacDesktop()
+    assert mac.secret_store == "the Keychain"
+    with pytest.raises(pytest.fail.Exception):
+        mac.read_secret(NAME)
+    with pytest.raises(pytest.fail.Exception):
+        mac.keep_secret(NAME, "hay")
+
+
+def test_a_desktop_with_no_store_says_there_is_nowhere_to_keep_a_secret():
+    """What a system's Desktop says until it has one: nothing is kept, and nothing is claimed."""
+    class Bare(desktop.Desktop):
+        def app_log_dir(self, app):
+            return Path(app)
+
+        def app_data_dir(self, app):
+            return Path(app)
+
+    bare = Bare()
+    assert bare.secret_store == "" and bare.read_secret(NAME) == ((), "there is nowhere on this system that keeps one")
+    assert bare.keep_secret(NAME, "hay") == "there is nowhere on this system for the viewer to keep it"
+
+
 def test_a_system_without_sighup_is_left_with_the_signals_it_has(monkeypatch):
     here = mac_desktop.MacDesktop()
     assert here.quit_signals() == (signal.SIGTERM, signal.SIGHUP)
