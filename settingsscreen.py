@@ -284,7 +284,10 @@ class SettingsScreen(Screen):
     def _commit_key(self, box: Input, asked: bool) -> None:
         """The key file's field is done: its name is saved, and the key in it is opened. An
         emptied field names none, and the calls go unsigned again. A field that was only left
-        is read when it holds something else than it did, as the address is."""
+        is read when it holds something else than it did, as the address is. Enter on the name
+        of the key that is open leaves it open: it would be let go to be opened again, and where
+        its passphrase is in no store that takes typing it again. One that is not open is tried
+        again, which is how a file that was put right is read."""
         named = settings_module.key_file_of(box.value)
         if named is None:
             return self._say_key("That is not the name of a file: it is too long, or holds a character that is "
@@ -297,8 +300,12 @@ class SettingsScreen(Screen):
         if changed or self._unsaved:
             self._unsaved = not self.settings.save()
         self._key_note = None
-        self.signer.name(named)
-        self._open("")
+        status = self.signer.status
+        if changed or status.key_file != named or status.state != "ready":
+            self.signer.name(named)
+            self._open("")
+        else:
+            self._show()
         if self._unsaved:
             self._say(f"Not saved: {settings_module.Settings.path().name} could not be written, and the "
                       "log says why. It is lost when the viewer stops. Enter tries again.")

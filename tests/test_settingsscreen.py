@@ -453,6 +453,44 @@ async def test_a_key_whose_passphrase_is_kept_opens_as_soon_as_its_file_is_named
 
 
 @drive
+async def test_enter_on_the_name_of_a_key_that_is_open_leaves_it_open(isolated, tmp_path):
+    """Where no store keeps the passphrase, a key that was let go could only be opened again by
+    typing it again, and the calls would go unsigned until then."""
+    path, store = keys(tmp_path, "keys", an_entry()), Store(takes=False)
+    key = signing.Signer("", here=lambda: store)
+    app, _ = window(signer=key)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await to_the_key(app, pilot, path)
+        await pilot.press(*PASSPHRASE, "enter")
+        await settled(app, pilot)
+        assert key.status.state == "ready" and store.kept == {}
+        asked = len(store.asked)
+        field(app, "key").focus()
+        await pilot.press("enter")
+        await settled(app, pilot)
+        assert key.status.state == "ready" and key_says(app).startswith(READY)
+        assert key.headers("GET", "/v1/mesh")["Grange-Signer-Id"] == "mira-reader", "the calls are signed as before"
+        assert len(store.asked) == asked, "and the store is not asked again for what is in hand"
+
+
+@drive
+async def test_enter_on_the_name_of_a_key_that_is_not_open_tries_it_again(isolated, tmp_path):
+    """The way to have a file read again once it was put right: here, its entry file put beside it."""
+    path = keys(tmp_path, "keys")                        # the key file, and no entry file beside it
+    store = Store({signing.secret_name(path): PASSPHRASE})
+    key = signing.Signer("", here=lambda: store)
+    app, _ = window(signer=key)
+    async with app.run_test(size=(150, 46)) as pilot:
+        await to_the_key(app, pilot, path)
+        assert key.status.state == "problem"
+        (path.parent / "mira-reader-entry-1.json").write_bytes(an_entry())
+        field(app, "key").focus()
+        await pilot.press("enter")
+        await settled(app, pilot)
+        assert key.status.state == "ready" and key_says(app).startswith(READY)
+
+
+@drive
 async def test_a_passphrase_that_is_not_the_keys_is_said_and_not_kept(isolated, tmp_path):
     path, store = keys(tmp_path, "keys", an_entry()), Store()
     app, _ = window(signer=signing.Signer("", here=lambda: store))
