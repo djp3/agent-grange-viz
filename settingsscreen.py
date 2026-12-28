@@ -69,6 +69,8 @@ SETTLE_S = 2.0                           # how long the fingerprint's button mus
                                          # would do has changed, before it does that: the second click of a
                                          # double click, and an Enter held down, land on a button that has since
                                          # become another. A held key first repeats after up to 1.8 s on a Mac
+ADDRESS_MOST = len("https://[]:65535/") + address.NAME_MOST      # characters taken of an address: the longest
+                                         # name, with all that may be written around it
 PASSPHRASE_MOST = 1024                   # characters of a passphrase that are taken: a secret's bytes are
                                          # bounded by what each system's store takes of one
 
@@ -256,7 +258,7 @@ class SettingsScreen(Screen):
             yield Static("The grange to read", classes="section")
             with Horizontal(classes="row"):
                 yield Label(f"Its address: {address.ADDRESS_WORDS}  (Enter saves it)")
-                yield Input(value=self.settings.grange_host, max_length=address.NAME_MOST + 2, id="grange-host",
+                yield Input(value=self.settings.grange_host, max_length=ADDRESS_MOST, id="grange-host",
                             placeholder=DEFAULT_HOST)
             with Horizontal(classes="row"):
                 yield Label(f"Its port: {address.PORT_WORDS}  (Enter saves it)")
@@ -369,6 +371,8 @@ class SettingsScreen(Screen):
     def _commit(self, box: Input, asked: bool = True) -> None:
         """A field is done: what it holds is saved when it is an address, or a port, and the
         viewer reads the grange the two fields name. An emptied field is the usual one again.
+        An address may be typed as it is often given, https://grange:7788: a port that comes with
+        it goes to the port's field. One with http:// is refused, as address.parse says why.
         `asked` is whether Enter said so. A field that was only left is read when it holds
         something else than it did, and not otherwise: the viewer may have been started on
         another grange than the settings name, and is not to leave it for a Tab."""
@@ -379,12 +383,23 @@ class SettingsScreen(Screen):
         typed = box.value.strip()
         back = one_line(typed)[:SHOWN_MOST]
         if box.id == "grange-host":
-            host = address.host_of(typed) if typed else DEFAULT_HOST
+            port = None                              # one comes with the address only when that is written whole
+            if "://" in typed:
+                try:
+                    host, port = address.parse(typed)
+                except ValueError as why:
+                    return self._say(f"“{back}” is not taken: {why}. Nothing was changed, and the address is still "
+                                     f"{self.settings.grange_host}.")
+            else:
+                host = address.host_of(typed) if typed else DEFAULT_HOST
             if host is None:
                 return self._say(f"“{back}” is not an address: {address.ADDRESS_WORDS} is one. Nothing was "
                                  f"changed, and the address is still {self.settings.grange_host}.")
-            changed, self.settings.grange_host = host != self.settings.grange_host, host
-            box.value = host                         # as it is kept: a name in lower case, no brackets
+            port = port or self.settings.grange_port
+            changed = (host, port) != (self.settings.grange_host, self.settings.grange_port)
+            self.settings.grange_host, self.settings.grange_port = host, port
+            box.value = host                         # as it is kept: a name in lower case, no brackets, no https://
+            self.query_one("#grange-port", Input).value = str(port)
         else:
             port = address.port_of(typed) if typed else DEFAULT_PORT
             if port is None:

@@ -515,8 +515,10 @@ two ways to tell it.
 
   It wins over the settings as the viewer starts, and the settings screen says what was taken
   from it: without the brackets, `::1:7788` is one address and no port. `--port N`, from a
-  checkout, still names another port. An address may begin with `https://`, which is how a
-  grange is read whether that is said or not; one that begins with `http://` is refused.
+  checkout, still names another port.
+
+Either way an address may begin with `https://`, which is how a grange is read whether that is
+said or not. One that begins with `http://` is refused.
 
 A grange opens its port to its own computer only, until its user opens it further:
 `GRANGE_PUBLISH_ADDRESS` in the grange's `.env` names the address of its computer the port is

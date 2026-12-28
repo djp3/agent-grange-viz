@@ -129,6 +129,33 @@ async def test_what_is_no_address_or_no_port_is_not_saved_and_the_screen_says_wh
 
 
 @drive
+async def test_an_address_may_be_typed_with_https_in_front_and_not_with_http(isolated):
+    """As AGENT_GRANGE_VIZ_GRANGE takes it: a grange is asked over an encrypted connection alone."""
+    app, made = window()
+    async with app.run_test(size=(150, 60)) as pilot:
+        await opened(pilot, app)
+
+        async def typed(text: str) -> None:
+            field(app, "host").value = text
+            await pilot.press("enter")
+            await pilot.pause()
+
+        await typed("http://grange.local")
+        assert says(app) == ("“http://grange.local” is not taken: http:// is not encrypted, and no grange is asked "
+                             "without that: give it as https://. Nothing was changed, and the address is still "
+                             "127.0.0.1.")
+        await typed("https://:17981")
+        assert "is not an address" in says(app)
+        assert not made and not (isolated / "settings.json").exists()
+        await typed("https://Grange.Local/")
+        assert (field(app, "host").value, field(app, "port").value) == ("grange.local", "7788"), "as it is kept"
+        await typed("https://[fd7a::5]:17981")
+        assert (field(app, "host").value, field(app, "port").value) == ("fd7a::5", "17981"), "its port goes with it"
+        assert (saved(isolated)["grange_host"], saved(isolated)["grange_port"]) == ("fd7a::5", 17981)
+        assert [(s.snap.host, s.snap.port) for s in made] == [("grange.local", 7788), ("fd7a::5", 17981)]
+
+
+@drive
 async def test_what_was_refused_is_shown_back_on_one_line_and_cut_short(isolated):
     app, made = window()
     async with app.run_test(size=(150, 46)) as pilot:
