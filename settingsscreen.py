@@ -65,9 +65,12 @@ from model import DEFAULT_HOST, DEFAULT_PORT, Signing, Snapshot
 from theme import CRIT, DIVIDER, GOOD, INK, INK2, MUTED, PLANE, RAISED, SURFACE, WARN
 
 SHOWN_MOST = 40                          # how much of what was refused is shown back
-SETTLE_S = 1.0                           # how long the fingerprint's button does nothing after what it would do
-                                         # has changed: the second click of a double click, and an Enter held
-                                         # down, land on a button that has since become another
+SETTLE_S = 2.0                           # how long the fingerprint's button must be left alone, after what it
+                                         # would do has changed, before it does that: the second click of a
+                                         # double click, and an Enter held down, land on a button that has since
+                                         # become another. A held key first repeats after up to 1.8 s on a Mac
+ADDRESS_MOST = len("https://[]:65535/") + address.NAME_MOST      # characters taken of an address: the longest
+                                         # name, with all that may be written around it
 PASSPHRASE_MOST = 1024                   # characters of a passphrase that are taken: a secret's bytes are
                                          # bounded by what each system's store takes of one
 
@@ -120,6 +123,15 @@ def fingerprint(snap: Snapshot, reads: bool = True) -> tuple:
     if snap.demo or not reads:
         return Text("The demo reads no grange, and holds none to a fingerprint.", style=MUTED), ""
     no, out = snap.unsent, Text()
+    if stack.looked_at_again(snap):                  # what was seen of it is from before what was just done here
+        if snap.held:
+            out.append("● ", style=GOOD)
+            out.append("This fingerprint is confirmed, and the grange is being looked at again:\n", style=INK)
+            out.append(f"  {snap.held}", style=f"bold {INK}")
+            return out, FORGET
+        out.append("The one confirmed is forgotten, and the grange is being looked at again. What it shows is then "
+                   "asked about here.", style=INK2)
+        return out, FORGET_OLD if no.kind == "changed" else FORGET
     if no is not None and no.kind == "unconfirmed":
         out.append("? ", style=WARN)
         out.append("It shows this fingerprint, which nobody has confirmed here. Nothing is sent to it until "
@@ -235,9 +247,10 @@ class SettingsScreen(Screen):
                                                      # (the grange, what it shows that it is not held to, what it
                                                      # is held to, what the button says). The button answers for
         self._seen_at = 0.0                          # that, and for nothing newer, and not within SETTLE_S of
-                                                     # when it came to say it
+                                                     # when it came to say it, or of the last press since then
         self._print_note: Optional[Text] = None      # what came of the button, until the part says another thing;
-        self._note_stays = False                     # that it could not be saved stays until the button is next used
+        self._note_stays = False                     # that it could not be saved stays until the button is next used,
+                                                     # or another grange is read
         self.signer = signer if signer is not None else signing_module.Signer("")
         self._key_note: Optional[Text] = None        # why what was typed of the key was not taken, until more is
         self._named = settings_module.named(quiet=True)    # the grange the environment named as the viewer
@@ -255,7 +268,7 @@ class SettingsScreen(Screen):
             yield Static("The grange to read", classes="section")
             with Horizontal(classes="row"):
                 yield Label(f"Its address: {address.ADDRESS_WORDS}  (Enter saves it)")
-                yield Input(value=self.settings.grange_host, max_length=address.NAME_MOST + 2, id="grange-host",
+                yield Input(value=self.settings.grange_host, max_length=ADDRESS_MOST, id="grange-host",
                             placeholder=DEFAULT_HOST)
             with Horizontal(classes="row"):
                 yield Label(f"Its port: {address.PORT_WORDS}  (Enter saves it)")
@@ -315,6 +328,8 @@ class SettingsScreen(Screen):
         snap = self.reading()
         said, does = fingerprint(snap, self.reads)
         seen = (snap.where, snap.unsent.shown if snap.unsent is not None else "", snap.held, does)
+        if self._seen and seen[0] != self._seen[0]:  # another grange: nothing said of the last is said of it
+            self._note_stays = False
         if seen != self._seen:                       # it says another thing: what the button did is over, and
             if not self._note_stays:                 # for a moment it does nothing. Not as the settings open:
                 self._print_note = None              # nothing was under the pointer before
@@ -337,20 +352,17 @@ class SettingsScreen(Screen):
         if event.button.id != "fingerprint-do" or not self._seen or self.hold is None:
             return
         if time.monotonic() - self._seen_at < SETTLE_S:
-            return                                   # the button has only just come to say this
+            self._seen_at = time.monotonic()         # the button has only just come to say this, and is still being
+            return                                   # pressed: an Enter held down does nothing however long it is held
         where, shown, held, does = self._seen
         snap = self.reading()
         now = (snap.where, snap.unsent.shown if snap.unsent is not None else "", snap.held,
                fingerprint(snap, self.reads)[1])
         if now != self._seen or not does:
             return self._show()
-        keys = self.settings.grange_tls_keys
-        if does == CONFIRM:
-            keys[where] = shown
-        else:
-            keys.pop(where, None)
-        saved = self.settings.save()
-        self.hold(keys.get(where, ""))
+        print_ = shown if does == CONFIRM else ""
+        saved = self.settings.hold(where, print_)
+        self.hold(print_)
         words = "Confirmed." if does == CONFIRM else "Forgotten."
         self._print_note = Text(f"{words} The grange is being looked at again." if saved else
                                 f"{words} It holds for this run alone: {settings_module.Settings.path().name} "
@@ -367,6 +379,8 @@ class SettingsScreen(Screen):
     def _commit(self, box: Input, asked: bool = True) -> None:
         """A field is done: what it holds is saved when it is an address, or a port, and the
         viewer reads the grange the two fields name. An emptied field is the usual one again.
+        An address may be typed as it is often given, https://grange:7788: a port that comes with
+        it goes to the port's field. One with http:// is refused, as address.parse says why.
         `asked` is whether Enter said so. A field that was only left is read when it holds
         something else than it did, and not otherwise: the viewer may have been started on
         another grange than the settings name, and is not to leave it for a Tab."""
@@ -377,12 +391,23 @@ class SettingsScreen(Screen):
         typed = box.value.strip()
         back = one_line(typed)[:SHOWN_MOST]
         if box.id == "grange-host":
-            host = address.host_of(typed) if typed else DEFAULT_HOST
+            port = None                              # one comes with the address only when that is written whole
+            if "://" in typed:
+                try:
+                    host, port = address.parse(typed)
+                except ValueError as why:
+                    return self._say(f"“{back}” is not taken: {why}. Nothing was changed, and the address is still "
+                                     f"{self.settings.grange_host}.")
+            else:
+                host = address.host_of(typed) if typed else DEFAULT_HOST
             if host is None:
                 return self._say(f"“{back}” is not an address: {address.ADDRESS_WORDS} is one. Nothing was "
                                  f"changed, and the address is still {self.settings.grange_host}.")
-            changed, self.settings.grange_host = host != self.settings.grange_host, host
-            box.value = host                         # as it is kept: a name in lower case, no brackets
+            port = port or self.settings.grange_port
+            changed = (host, port) != (self.settings.grange_host, self.settings.grange_port)
+            self.settings.grange_host, self.settings.grange_port = host, port
+            box.value = host                         # as it is kept: a name in lower case, no brackets, no https://
+            self.query_one("#grange-port", Input).value = str(port)
         else:
             port = address.port_of(typed) if typed else DEFAULT_PORT
             if port is None:

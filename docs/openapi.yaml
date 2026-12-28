@@ -1835,7 +1835,7 @@ components:
       properties:
         proto:
           type: integer
-          description: 'The protocol version this grange speaks: 4 in release 1.3.0.'
+          description: 'The protocol version this grange speaks: 5 in release 1.3.0.'
         group:
           $ref: '#/components/schemas/GossipGroup'
 

@@ -801,11 +801,25 @@ def compare_with(snap: Snapshot) -> str:
             f"for a grange a tunnel brings here, {sent}" if is_here(snap.host) else sent)
 
 
+PRINT_LONG = len("sha256:") + 64         # characters of a fingerprint
+
+
+def looked_at_again(snap: Snapshot) -> bool:
+    """Whether what was seen of a grange's fingerprint is from before a person confirmed one, or
+    forgot it: the grange is held to another by now than it was then, and is being asked again."""
+    no = snap.unsent
+    return no is not None and no.kind in ("unconfirmed", "changed") and snap.held != no.held
+
+
 def unsent_words(snap: Snapshot) -> tuple:
     """(what, so, fix) for a grange the viewer sends nothing to, each a few words: what was
     seen of it, what that comes to, and what puts it right (agent-grange R5.50 to R5.52)."""
     no, key = snap.unsent, snap.signing
     there = "" if is_here(snap.host) else ", on its computer"
+    if looked_at_again(snap):
+        return ("its fingerprint was confirmed just now" if snap.held else
+                "the fingerprint confirmed for it was forgotten just now",
+                "it is being looked at again, and what it shows is held to that", "nothing: it goes on by itself")
     if no.kind == "unconfirmed":
         return ("it shows a fingerprint that nobody has confirmed here",
                 "a grange is held to the key a person confirmed for its address, and is sent nothing until one "
@@ -854,12 +868,17 @@ def sent_nothing(snap: Snapshot, width: int, shows: bool = True) -> Text:
     before = " · the window shows what it said before" if stays and no.kind in ("unconfirmed", "changed", "unsigned") \
         else ""
     rows = [("✗", CRIT, snap.where, f"{what} · nothing is sent to it{since}{before}", INK2)]
+    # A fingerprint is there to be compared, to its last digit: where it does not fit beside the keys'
+    # column its own key is a short one, right before it, and it fits in a window of 80 columns, which
+    # leaves 78 here
+    narrow = width < 19 + PRINT_LONG
+    shows_, was, now = ("now", "was", "now") if narrow else ("it shows", "confirmed", "it shows now")
     if no.kind == "unconfirmed":
-        rows += [("", MUTED, "it shows", no.shown, INK),
+        rows += [("", MUTED, shows_, no.shown, INK),
                  ("", MUTED, "compare with", compare_with(snap), INK2)]
     elif no.kind == "changed":
-        rows += [("", MUTED, "confirmed", no.held, INK),
-                 ("", MUTED, "it shows now", no.shown, INK)]
+        rows += [("", MUTED, was, no.held, INK),
+                 ("", MUTED, now, no.shown, INK)]
     elif no.kind == "unsigned":
         rows += [("", MUTED, "signing as", "nobody: no key file is named" if key.state == "none" else
                   "nobody yet: the key file is not open", INK2),
@@ -868,7 +887,7 @@ def sent_nothing(snap: Snapshot, width: int, shows: bool = True) -> Text:
         rows += [("", MUTED, "not shown", held, INK2)]
     rows += [("", MUTED, "so", so, INK2),
              ("▲", WAITING, "fix", fix, WAITING)]
-    return _facts("nothing is sent to the grange", rows, width)
+    return _facts("nothing is sent to the grange", rows, width, close=(shows_, was, now) if narrow else ())
 
 
 def not_running(snap: Snapshot, width: int) -> Text:
@@ -890,8 +909,9 @@ def not_running(snap: Snapshot, width: int) -> Text:
     return _facts("your grange is not running: its image is out of date", rows, width)
 
 
-def _facts(subtitle: str, rows: list, width: int) -> Text:
-    """A diagnosis that is about the grange itself: (mark, its style, key, text, its style) rows."""
+def _facts(subtitle: str, rows: list, width: int, close: tuple = ()) -> Text:
+    """A diagnosis that is about the grange itself: (mark, its style, key, text, its style) rows.
+    A key in `close` stands right before its text and not in the keys' column."""
     head = Text()
     head.append("diagnosis", style=f"bold {INK2}")
     head.append("  " + subtitle, style=MUTED)
@@ -900,7 +920,7 @@ def _facts(subtitle: str, rows: list, width: int) -> Text:
         line = Text(f" {mark or ' '} ", style=mstyle)
         # the keys stand in a column of their own, 16 wide; an address that would fill it, or is too long
         # for it, pushes its own row along. One of 15 fits, with a space after it: 127.0.0.1:17788
-        line.append(f"{key:<16}" if len(key) < 16 else f"{key}  ", style=f"bold {INK}" if mark else MUTED)
+        line.append(f"{key} " if key in close else f"{key:<16}" if len(key) < 16 else f"{key}  ", style=f"bold {INK}" if mark else MUTED)
         line.append(text, style=tstyle)
         lines.append(line)
     for line in lines:                                # a row is cut, never wrapped: the fix stays in view
@@ -1442,5 +1462,5 @@ def recent(snap: Snapshot, kinds: tuple, within: float = 300.0) -> list:
 
 
 __all__ = ["Cell", "Column", "View", "build", "grid", "diagnosis", "unreachable", "not_running", "turned_away",
-           "refusal_words", "sent_nothing", "unsent_words", "compare_with", "tip_for",
+           "refusal_words", "sent_nothing", "unsent_words", "looked_at_again", "compare_with", "tip_for",
            "fit_height", "layout", "strangers", "recent", "Event"]
