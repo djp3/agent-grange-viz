@@ -240,6 +240,8 @@ class LiveSource:
         self._refusal: Optional[Refusal] = None      # it turns the viewer's calls away: why (R5.42)
         self._stale: Optional[dict] = None           # the 503 body while the image is out of date
         self._stale_at: Optional[float] = None       # since when, as far as this source saw
+        self._void = False                           # the image was out of date, and the grange has not been
+                                                     # read since: what it said before is handed on no more
         self._mesh: Optional[dict] = None
         self._mesh_at = now
         self._mesh_due = now                         # when a grange that answered 404 is asked again
@@ -499,6 +501,11 @@ class LiveSource:
             return value if isinstance(value, int) and not isinstance(value, bool) else None
 
         with self._lock:
+            # A grange looks at a signature only once its image is current (R5.46): one that was out
+            # of date is so no longer. What it said before that is no more known to be true than it
+            # was (_on_stale), and stays out of the Snapshots until the grange is read again.
+            if self._stale is not None:
+                self._stale, self._stale_at, self._void = None, None, True
             self._gone(Refusal(refused.status, refused.reason, refused.message, number("key_serial_remembered"),
                                number("signed_at"), number("grange_clock")))
             self._api_note = ""
@@ -570,10 +577,10 @@ class LiveSource:
             now, wall = self._clock(), self._there()
             first = self._picture is None
             self._reachable, self._ever, self._lost_at, self._refusal = True, True, None, None
-            if self._stale is not None:              # it runs again: ask what it serves now
+            if self._stale is not None or self._void:        # it runs again: ask what it serves now
                 self._mesh_due = self._tailnet_due = now
                 self._epoch += 1
-            self._stale, self._stale_at, self._frozen_at = None, None, None
+            self._stale, self._stale_at, self._frozen_at, self._void = None, None, None, False
             incarnation, cursor = body.get("incarnation"), body.get("cursor")
             # A restart starts the cursor again from 1 with a new incarnation (R5.8). A new
             # incarnation with the cursor carrying on, and no gap in contact, is a correction (R4.8).
@@ -855,21 +862,23 @@ class LiveSource:
             snap.signing = self.signer.status if self.signer is not None else Signing()
             snap.ever_reached = self._ever
             snap.unreachable_for = None if self._reachable or self._lost_at is None else now - self._lost_at
-            stale = self._stale is not None           # 503 on every route: nothing it said is handed on
+            stale = self._stale is not None           # 503 on every route: nothing it said is handed on,
+            void = stale or self._void                # nor when it then turns the calls away, until it is read
             group = self._group()
-            answered = self._has_mesh and self._mesh is not None and not stale
+            answered = self._has_mesh and self._mesh is not None and not void
             snap.has_mesh = answered and group is not None and self._mesh.get("group") == group    # of the group shown
             # It was asked for the group shown, or for none where the board lists none, and is not of it
             snap.mesh_unread = answered and not snap.has_mesh and self._mesh_asked == group
-            snap.has_tailnet = self._has_tailnet and self._tailnet is not None and not stale
-            snap.me = self._me_stale(now) if stale else self._me(now, group, snap.has_mesh, snap.has_tailnet)
+            snap.has_tailnet = self._has_tailnet and self._tailnet is not None and not void
+            snap.me = (self._me_stale(now) if stale else Me(gid=self._gid()) if void else
+                       self._me(now, group, snap.has_mesh, snap.has_tailnet))
             snap.sidecar = self._sidecar(now) if snap.has_tailnet else Sidecar()
-            if not stale:
+            if not void:
                 snap.peers = (self._peers_mesh(now, snap.has_tailnet) if snap.has_mesh else
                               self._peers_devices(now, snap.has_tailnet))
             snap.events = [Event(now - at, kind, peer, ok, status, note)
                            for at, kind, peer, ok, status, note in self._events if now - at <= EVENTS_S]
-            if not stale and group is not None:       # as of the picture: its times stop where it froze
+            if not void and group is not None:        # as of the picture: its times stop where it froze
                 as_of = self._frozen_at or now
                 snap.leads = self._leads(group, self._there() - (now - as_of), snap.has_mesh)
                 watch = self._watches.get(group)
@@ -883,7 +892,7 @@ class LiveSource:
                                         one_line(r.get("note") or r.get("kind") or ""))
                                   for r in self._mesh.get("refusals") or ()
                                   if isinstance(r, dict) and not r.get("address")]
-            if self._watched and not stale:
+            if self._watched and not void:
                 held = self._raw if self._raw is not None and self._raw[0] == self._watched else None
                 if held is not None:
                     snap.raw = Raw(held[0], held[1], held[2], now - held[3], held[4], held[5])

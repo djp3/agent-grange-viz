@@ -771,18 +771,20 @@ def refusal_words(snap: Snapshot) -> tuple:
             "the settings: s")
 
 
-def turned_away(snap: Snapshot, width: int) -> Text:
+def turned_away(snap: Snapshot, width: int, shows: bool = True) -> Text:
     """The diagnosis while the grange answers and turns the viewer's calls away: why, who the
     viewer signs as, what follows, what is not shown, and the fix. Five rows, so the fix is in
-    view in the smallest window."""
+    view in the smallest window. `shows` is whether the window still draws what the grange
+    said before: it does not when the last it said was that its image was out of date."""
     no, key = snap.refusal, snap.signing
     why, so, fix = refusal_words(snap)
     since = f" for {age(snap.unreachable_for)}" if snap.unreachable_for else ""
     signs = (f"{key.agent}, a read-only agent of the group {key.group} · key serial {key.key_serial}"
              if key.state == "ready" else "nobody: no key file is named" if key.state == "none"
              else "nobody yet: the key file is not open")
-    held = (f"what it holds now · the window shows what it said {age(snap.unreachable_for or 0.0)} ago"
-            if snap.ever_reached else "anything it holds: nothing was read of it")
+    held = ("anything it holds: nothing was read of it" if not snap.ever_reached else
+            f"what it holds now · the window shows what it said {age(snap.unreachable_for or 0.0)} ago" if shows
+            else "anything it holds: nothing was read of it since its image was out of date")
     rows = [("✗", CRIT, snap.where, f"answers {no.status} to every call{since} · {why}", INK2),
             ("", MUTED, "signing as", signs, INK2),
             ("", MUTED, "so", so, INK2),

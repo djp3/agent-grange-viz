@@ -2598,6 +2598,51 @@ def test_a_stale_image_is_said_before_any_signature_is_looked_at(grange):
     assert snap.refusing and snap.refusal is None
 
 
+def test_a_grange_that_was_out_of_date_and_now_turns_the_viewer_away_is_out_of_date_no_longer(grange, tmp_path):
+    """A grange is updated to 1.3.0 while the viewer is open: 503 while its image is out of date,
+    then 401 to a viewer whose key is not open. It looks at a signature only once its image is
+    current (R5.46), so the 503 is over. What it said before the 503 is still not handed on."""
+    grange.set_leads([lead("alice-web", 3)])
+    devices(grange, dev("alice", 6))
+    key = a_signer(grange, tmp_path)                     # named, and not opened: the calls go unsigned
+    src, clock = source(grange, signer=key)
+    assert src.poll_api() and src.poll_tailnet() and len(src.snapshot().leads) == 1
+    grange.stale = STALE_BODY                            # the tag moved
+    assert not src.poll_api()
+    clock.tick(600)
+    assert src.snapshot().refusing
+    grange.stale, grange.signers = None, {"mira-reader": (1, PUBLIC)}     # make update, to agent-grange 1.3.0
+    assert not src.poll_api()
+    clock.tick(5)
+    snap = src.snapshot()
+    assert snap.refusal.reason == "call_not_signed" and not snap.reachable and snap.unreachable_for == 5.0
+    assert not snap.refusing and not snap.me.image_stale and snap.me.stale_for is None
+    assert snap.me.gid == "djp3" and snap.me.cursor == 0 and snap.me.groups == (), "who it is, and no more"
+    assert snap.leads == [] and snap.peers == [] and snap.news == [] and not snap.has_tailnet
+    grange.close()                                       # nor when nothing answers after that
+    assert not src.poll_api()
+    snap = src.snapshot()
+    assert snap.refusal is None and not snap.me.image_stale and snap.leads == []
+
+
+def test_a_grange_that_was_out_of_date_is_read_again_once_the_viewer_has_its_key(grange, tmp_path):
+    grange.set_leads([lead("alice-web", 3)])
+    devices(grange, dev("alice", 6))
+    key = a_signer(grange, tmp_path)
+    src, clock = source(grange, signer=key)
+    assert src.poll_api() and src.poll_tailnet()
+    grange.stale = STALE_BODY
+    assert not src.poll_api()
+    grange.stale, grange.signers = None, {"mira-reader": (1, PUBLIC)}
+    assert not src.poll_api() and src.snapshot().refusal is not None
+    assert key.open(PASSPHRASE).state == "ready"
+    assert src.poll_api()
+    assert src.poll_tailnet(), "asked again the moment it is read, not a minute later"
+    snap = src.snapshot()
+    assert snap.reachable and snap.refusal is None and not snap.refusing
+    assert [(la.name, la.count) for la in snap.leads] == [("alice-web", 3)] and snap.has_tailnet
+
+
 def test_no_reader_asks_before_the_key_was_tried_so_no_call_goes_unsigned(grange, tmp_path):
     """Opening the key waits on the system's store, which may be asking the user. A reader that
     went ahead would be turned away, and the window would say so of a key that is fine."""
