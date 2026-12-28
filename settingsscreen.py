@@ -123,6 +123,15 @@ def fingerprint(snap: Snapshot, reads: bool = True) -> tuple:
     if snap.demo or not reads:
         return Text("The demo reads no grange, and holds none to a fingerprint.", style=MUTED), ""
     no, out = snap.unsent, Text()
+    if stack.looked_at_again(snap):                  # what was seen of it is from before what was just done here
+        if snap.held:
+            out.append("● ", style=GOOD)
+            out.append("This fingerprint is confirmed, and the grange is being looked at again:\n", style=INK)
+            out.append(f"  {snap.held}", style=f"bold {INK}")
+            return out, FORGET
+        out.append("The one confirmed is forgotten, and the grange is being looked at again. What it shows is then "
+                   "asked about here.", style=INK2)
+        return out, FORGET_OLD if no.kind == "changed" else FORGET
     if no is not None and no.kind == "unconfirmed":
         out.append("? ", style=WARN)
         out.append("It shows this fingerprint, which nobody has confirmed here. Nothing is sent to it until "

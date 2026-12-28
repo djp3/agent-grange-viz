@@ -801,11 +801,22 @@ def compare_with(snap: Snapshot) -> str:
             f"for a grange a tunnel brings here, {sent}" if is_here(snap.host) else sent)
 
 
+def looked_at_again(snap: Snapshot) -> bool:
+    """Whether what was seen of a grange's fingerprint is from before a person confirmed one, or
+    forgot it: the grange is held to another by now than it was then, and is being asked again."""
+    no = snap.unsent
+    return no is not None and no.kind in ("unconfirmed", "changed") and snap.held != no.held
+
+
 def unsent_words(snap: Snapshot) -> tuple:
     """(what, so, fix) for a grange the viewer sends nothing to, each a few words: what was
     seen of it, what that comes to, and what puts it right (agent-grange R5.50 to R5.52)."""
     no, key = snap.unsent, snap.signing
     there = "" if is_here(snap.host) else ", on its computer"
+    if looked_at_again(snap):
+        return ("its fingerprint was confirmed just now" if snap.held else
+                "the fingerprint confirmed for it was forgotten just now",
+                "it is being looked at again, and what it shows is held to that", "nothing: it goes on by itself")
     if no.kind == "unconfirmed":
         return ("it shows a fingerprint that nobody has confirmed here",
                 "a grange is held to the key a person confirmed for its address, and is sent nothing until one "
@@ -1442,5 +1453,5 @@ def recent(snap: Snapshot, kinds: tuple, within: float = 300.0) -> list:
 
 
 __all__ = ["Cell", "Column", "View", "build", "grid", "diagnosis", "unreachable", "not_running", "turned_away",
-           "refusal_words", "sent_nothing", "unsent_words", "compare_with", "tip_for",
+           "refusal_words", "sent_nothing", "unsent_words", "looked_at_again", "compare_with", "tip_for",
            "fit_height", "layout", "strangers", "recent", "Event"]

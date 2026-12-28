@@ -708,6 +708,24 @@ async def test_the_settings_show_the_fingerprint_a_grange_shows_and_a_button_con
         assert print_says(app).endswith("Confirmed. The grange is being looked at again.")
 
 
+def test_what_was_seen_before_a_fingerprint_was_confirmed_or_forgotten_is_not_said_of_it_after():
+    """The grange is asked again at once, and until it has been the last thing seen of it is old."""
+    snap = sent_nothing()
+    snap.held = PRINT
+    said, does = settingsscreen.fingerprint(snap)
+    assert said.plain == f"● This fingerprint is confirmed, and the grange is being looked at again:\n  {PRINT}"
+    assert does == "Forget it", "and the button is not the one that was just pressed"
+    assert settingsscreen.reading(snap).plain == ("✗ Reading 127.0.0.1:7788: nothing is sent to it. Its fingerprint "
+                                                  "was confirmed just now.")
+    snap = sent_nothing("changed")
+    snap.held = ""
+    said, does = settingsscreen.fingerprint(snap)
+    assert said.plain.startswith("The one confirmed is forgotten") and does == "Forget the old one"
+    assert "was forgotten just now" in settingsscreen.reading(snap).plain
+    for kind in ("unconfirmed", "changed"):          # and once it has been asked, what it shows is what counts
+        assert "just now" not in settingsscreen.reading(sent_nothing(kind)).plain
+
+
 @drive
 async def test_the_button_is_reached_by_tab_and_pressed_by_enter(isolated):
     source = Holds(sent_nothing())
